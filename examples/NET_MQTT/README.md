@@ -19,3 +19,9 @@ cmake --build --preset FX1_FPGA --target run-fpga   # load + run through the UAR
 
 Validation without a network: the same file with `NET_TLS_REMOTE=n` runs a minimal broker on its own
 address; on the VP (`--eth-peer loopback`) 10/10 checks PASS (2026-11-30).
+
+## Result on the board (2026-11-30)
+
+fx1_v2_fpga ETH PDI `eth_bringup_3011_1440`, lab switch with Internet through `172.27.54.10`: 10/10 PASS.
+DNS `broker.emqx.io` → 44.232.241.40, CONNECT 581 ms, SUBSCRIBE QoS 1, three PUBLISH QoS 1 acknowledged
+and delivered back by the broker (207–441 ms), DISCONNECT, clean stop, verdict `0x00005555`.

@@ -81,7 +81,8 @@ pinged the gateway 3/4 and the dev PC 3/3 (3 ms):
 
 Run 2, static `172.27.54.20/26` on the lab switch, no gateway: the board pinged the peer
 `172.27.54.56` 4/4 (3.0–3.5 ms), served until `q` on the console, stopped cleanly, verdict PASS.
-The host test from the peer is still to be run (the board was needed by another team).
+Run 3, the committed static `172.27.54.12/26`: gateway `172.27.54.10` 4/4 and peer `.56` 4/4 (3.0–3.7 ms),
+7/7 checks. The host test from the peer (`net_lan_host.py 172.27.54.12` on `.56`) is still to be run.
 
 Board counters: 0 RX CRC errors, 0 descriptor errors, 0 lwIP buffer drops. The rate is bound by
 the CPU (CVA6 without caches at 100 MHz, every instruction fetched over AXI, byte-wise copies),

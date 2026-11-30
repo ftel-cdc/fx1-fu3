@@ -60,8 +60,18 @@ neon-mdf/tools/fx1_fpga/fx1_fpga_uart.py --port /dev/ttyUSB0 run build/FX1_FPGA/
 `run app`, in console, dừng ở `FX1 APP EXIT`; mã thoát 0 khi verdict pass. Ảnh 46 KiB nạp trong
 khoảng 6 s. `/dev/ttyUSB0` là CP2102N của UART0 trên board.
 
-Nếu ứng dụng treo (không trả về monitor): nhấn reset board, hoặc nạp lại PDI qua JTAG
-(`fx1_v2_fpga/scripts/eth/README.md`).
+Nếu ứng dụng treo (không trả về monitor), hoặc UART im lặng sau khi board tắt/bật nguồn (PDI nạp qua JTAG
+không được giữ; JTAG báo `DONE = 0`): nạp lại PDI bằng Vivado, như nhóm FPGA làm:
+
+```tcl
+# vivado -mode batch -source prog_eth.tcl   (hw_server localhost:3121, cáp JTAG của board)
+open_hw_manager
+connect_hw_server -url localhost:3121
+open_hw_target
+set dev [lindex [get_hw_devices xcvp1902*] 0]
+set_property PROGRAM.FILE <đường dẫn>/fx1_eth.pdi $dev
+program_hw_devices $dev        ;# "DONE bit: HIGH", rồi prompt eth> trên UART0
+```
 
 ## 4. Ethernet trên ảnh này
 
