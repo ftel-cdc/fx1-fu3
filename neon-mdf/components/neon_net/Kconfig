@@ -74,6 +74,20 @@ config NEON_MDF_NET_LINK_POLL_MS
     default 500
     range 50 10000
 
+config NEON_MDF_NET_MQTT
+    bool "lwIP MQTT 3.1.1 client (apps/mqtt, raw API)"
+    default n
+    help
+        mqtt_client_connect/subscribe/publish of lwIP. Over TLS (MQTTS) when
+        Neon TLS provides the altcp TLS layer (bare metal).
+
+config NEON_MDF_NET_HTTPC
+    bool "lwIP HTTP client (apps/http/http_client, raw API)"
+    default n
+    help
+        httpc_get_file/httpc_get_file_dns of lwIP; HTTPS with an altcp TLS
+        allocator (bare metal + Neon TLS).
+
 config NEON_MDF_NET_DEBUG
     bool "lwIP assertions report through the console, statistics on"
     default n

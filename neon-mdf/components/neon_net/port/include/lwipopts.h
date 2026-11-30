@@ -248,6 +248,24 @@
 #endif
 
 /*==================================================================================================
+*                                    ALTCP TLS, MQTT, HTTP CLIENT
+==================================================================================================*/
+#if defined(CONFIG_NEON_MDF_TLS) && defined(CONFIG_NEON_MDF_NET_NO_SYS)
+/* Bare metal: Neon TLS provides lwIP's altcp TLS layer on mbedTLS 3.6 (components/neon_tls). */
+#define LWIP_ALTCP 1
+#define LWIP_ALTCP_TLS 1
+#define LWIP_ALTCP_TLS_MBEDTLS 1
+/* One-way TLS: a client must verify the server chain (lwIP's default is OPTIONAL). */
+#define ALTCP_MBEDTLS_AUTHMODE MBEDTLS_SSL_VERIFY_REQUIRED
+#endif
+#ifndef MQTT_OUTPUT_RINGBUF_SIZE
+#define MQTT_OUTPUT_RINGBUF_SIZE 512
+#endif
+#ifndef LWIP_HTTPC_HAVE_FILE_IO
+#define LWIP_HTTPC_HAVE_FILE_IO 0
+#endif
+
+/*==================================================================================================
 *                                      CHECKSUMS, STATISTICS, DEBUG
 ==================================================================================================*/
 /* Software generates and checks every checksum. The MAC re-inserts the same IPv4/TCP/UDP values

@@ -92,6 +92,33 @@ over the MAC/DMA/PHY line loopback: PSK session, certificate session
 (RSA root → ECDSA P-256 server, ECDHE-ECDSA), host name mismatch and untrusted
 root rejections, heap accounting.
 
+## Bare metal: lwIP altcp TLS (`CONFIG_NEON_MDF_NET_NO_SYS=y`)
+
+Without FreeRTOS there are no sockets, so `neon_tls.h` is not built. The component builds mbedTLS
+3.6.8 and **lwIP's altcp TLS layer** instead (`lwip/altcp_tls.h`: `altcp_tls_create_config_client`,
+`altcp_tls_new`, `altcp_tls_context`, server configs), used by raw-API code such as the lwIP MQTT
+client (`CONFIG_NEON_MDF_NET_MQTT`) and HTTP client (`CONFIG_NEON_MDF_NET_HTTPC`):
+
+```cmake
+neon_mdf_add_net()      # CONFIG_NEON_MDF_NET_NO_SYS=y
+neon_mdf_add_tls()      # mbedTLS + altcp TLS; lwipopts.h turns LWIP_ALTCP_TLS on
+target_link_libraries(app PRIVATE neon_mdf::net neon_mdf::tls)
+```
+
+- `port/altcp_tls_mbedtls3.c` is lwIP 2.2.1 `src/apps/altcp_tls/altcp_tls_mbedtls.c` (BSD-3-Clause,
+  written for mbedTLS 2.x; lwIP master has no 3.x version either) adapted to mbedTLS 3.6; every
+  change carries a `Neon:` comment: removed 2.x headers, `MBEDTLS_ALLOW_PRIVATE_ACCESS` for
+  `out_left`, `mbedtls_ssl_flush_output` declared, `mbedtls_pk_parse_key` with an RNG,
+  `MBEDTLS_SSL_IN_CONTENT_LEN`, `mbedtls_ssl_get_max_out_record_payload`, session restore without
+  the 2.x `start` field, and servers never request a client certificate.
+- Clients verify the server: lwipopts.h sets `ALTCP_MBEDTLS_AUTHMODE` to
+  `MBEDTLS_SSL_VERIFY_REQUIRED` (lwIP's default is OPTIONAL). The application must also set the
+  server name, `mbedtls_ssl_set_hostname(altcp_tls_context(pcb), name)`, before the handshake
+  (mbedTLS >= 3.6.3 fails a CA-verified handshake without it); see `examples/NET_TLS`.
+- Heap: mbedTLS allocates from the lwIP heap (`MEM_SIZE` = `CONFIG_NEON_MDF_NET_MEM_SIZE`), about
+  48 KiB per session at the ECDHE peak.
+- Validation: `examples/NET_TLS` (HTTPS GET + MQTTS against built-in servers on the VP, 13 checks).
+
 ## Third party and support window
 
 `third_party/mbedtls` is Mbed TLS 3.6.8 from the release archive

@@ -57,9 +57,10 @@ host pinged at start (`NET_LAN_PEER_IP`, for a segment without gateway), pings c
 and `NET_LAN_SNIFF_FRAMES` (prints source MAC/IP of the first received frames, for an unknown
 segment).
 
-The committed `sdkconfig` is the lab setup of 2026-11-30: no DHCP, static `172.27.54.20/26`, no
-gateway, peer `172.27.54.56` (the test PC on the same switch; that switch is on another VLAN than
-the dev PC, so the host test runs on the peer). For a LAN with DHCP set `CONFIG_NET_LAN_DHCP=y`.
+The committed `sdkconfig` is the lab setup of 2026-11-30: no DHCP, static `172.27.54.12/26`,
+gateway `172.27.54.10`, peer `172.27.54.56` (the test PC on the same switch; that switch is on
+another VLAN than the dev PC, so the host test runs on the peer). For a LAN with DHCP set
+`CONFIG_NET_LAN_DHCP=y`.
 
 ## Result on the board (2026-11-30)
 

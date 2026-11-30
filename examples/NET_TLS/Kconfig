@@ -1,0 +1,78 @@
+menu "NET_TLS example"
+
+config NET_TLS_REMOTE
+    bool "Use remote servers (HTTPS host, MQTT broker such as EMQX) instead of the self test"
+    default n
+    help
+        n: self test. The example runs a minimal HTTPS server and MQTT broker
+        over TLS on its own address with the TEST ONLY PKI of Src/test_pki.c
+        (VP --eth-peer loopback: through MAC, DMA and PHY).
+        y: one-way TLS to the servers below; their chain must lead to the
+        CA in NET_TLS_CA_FILE and match the host name.
+
+config NET_TLS_DHCP
+    bool "DHCP (else the static address below)"
+    default n
+    depends on NEON_MDF_NET_DHCP
+
+config NET_TLS_STATIC_IP
+    string "Static IPv4 address"
+    default "192.168.10.2"
+    help
+        The self test needs 192.168.10.2 or any address: the test server
+        certificate names fx1-tls.test, which the clients verify.
+
+config NET_TLS_STATIC_NETMASK
+    string "Static netmask"
+    default "255.255.255.0"
+
+config NET_TLS_STATIC_GATEWAY
+    string "Static gateway (0.0.0.0 for none)"
+    default "0.0.0.0"
+
+config NET_TLS_DNS_SERVER
+    string "DNS server for the static address (0.0.0.0 for none)"
+    default "8.8.8.8" if NET_TLS_REMOTE
+    default "0.0.0.0"
+
+config NET_TLS_HTTPS_HOST
+    string "Remote HTTPS host (name checked against its certificate)"
+    default "assets.emqx.com"
+    depends on NET_TLS_REMOTE
+
+config NET_TLS_HTTPS_PORT
+    int "Remote HTTPS port"
+    default 443
+    depends on NET_TLS_REMOTE
+
+config NET_TLS_HTTPS_PATH
+    string "Remote HTTPS path"
+    default "/data/broker.emqx.io-ca.crt"
+    depends on NET_TLS_REMOTE
+
+config NET_TLS_MQTT_HOST
+    string "Remote MQTT broker host (EMQX), name or IPv4 in its certificate"
+    default "broker.emqx.io"
+    depends on NET_TLS_REMOTE
+
+config NET_TLS_MQTT_PORT
+    int "Remote MQTT over TLS port"
+    default 8883
+    depends on NET_TLS_REMOTE
+
+config NET_TLS_MQTT_TOPIC
+    string "MQTT topic (subscribed, then published to; remote: /<client id> is appended)"
+    default "fx1/net_tls"
+
+config NET_TLS_CA_FILE
+    string "PEM file of the CA(s) for the remote servers (relative to the example)"
+    default "certs/broker.emqx.io-ca.crt"
+    depends on NET_TLS_REMOTE
+    help
+        Embedded at build time. Default: DigiCert Global Root CA, the CA
+        EMQX publishes for broker.emqx.io
+        (https://assets.emqx.com/data/broker.emqx.io-ca.crt); it also
+        anchors assets.emqx.com. certs/test_ca.pem is the TEST ONLY root;
+        tools/make_broker_cert.sh issues certificates for a lab EMQX.
+
+endmenu

@@ -1,18 +1,26 @@
 /**
  * @file    neon_tls_port.c
- * @brief   mbedTLS platform services on FX1: FreeRTOS heap, entropy source, C library helpers.
+ * @brief   mbedTLS platform services on FX1: heap, entropy source, C library helpers.
  * @details Entropy: mbedtls_hardware_poll() (MBEDTLS_ENTROPY_HARDWARE_ALT) calls
  *          neon_tls_port_entropy(), a weak function. A board with a TRNG overrides it. Without an
  *          override, CONFIG_NEON_MDF_TLS_DEV_ENTROPY supplies timer-jitter bytes that are predictable
  *          (deterministic on the VP); otherwise seeding fails and no TLS session can start.
+ *          Heap: FreeRTOS heap_4, or in bare metal (CONFIG_NEON_MDF_NET_NO_SYS) the lwIP heap
+ *          (MEM_SIZE, CONFIG_NEON_MDF_NET_MEM_SIZE): size it for TCP plus about 48 KiB per TLS
+ *          session at the peak of an ECDHE handshake.
  */
 
 /*==================================================================================================
 *                                          INCLUDE FILES
 ==================================================================================================*/
 #include "neon_tls_port.h"
-#include "FreeRTOS.h"
 #include "fx1_fw.h"
+#include "lwip/opt.h"
+#if NO_SYS
+#include "lwip/mem.h"
+#else
+#include "FreeRTOS.h"
+#endif
 #include "sdkconfig.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -38,14 +46,26 @@ void *neon_tls_port_calloc(size_t count, size_t size) {
     if (count == 0U || size == 0U) {
         return NULL;
     }
+#if NO_SYS
+    /* lwIP mem_calloc zeroes the block; reject a count * size overflow first. */
+    if (count > (size_t)-1 / size) {
+        return NULL;
+    }
+    return mem_calloc((mem_size_t)count, (mem_size_t)size);
+#else
     /* heap_4 pvPortCalloc checks count * size for overflow and zeroes the block. */
     return pvPortCalloc(count, size);
+#endif
 }
 
 /** @copydoc neon_tls_port_free */
 void neon_tls_port_free(void *pointer) {
     if (pointer != NULL) {
+#if NO_SYS
+        mem_free(pointer);
+#else
         vPortFree(pointer);
+#endif
     }
 }
 

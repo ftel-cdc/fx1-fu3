@@ -76,7 +76,9 @@ Nếu ứng dụng treo (không trả về monitor): nhấn reset board, hoặc 
 
 ## 5. Hạn chế
 
-- 48 KiB code: không đủ cho TLS (mbedTLS). Cần ảnh FPGA cho chạy lệnh ở SYSRAM (PMA của CVA6)
-  hoặc ISRAM lớn hơn nhiều.
+- 48 KiB code: không đủ cho TLS. Bản TLS client của `examples/NET_TLS` (chế độ remote, `-Os`,
+  RV32IMC) cỡ 180 KiB (`.text` 147 KiB, `.rodata` 31 KiB; mbedTLS ~97 KiB, lwIP ~42 KiB). Cần ảnh FPGA
+  có khoảng 256 KiB bộ nhớ chạy được lệnh: ISRAM được back đủ dải decode và cửa sổ app của monitor
+  nới ra, hoặc SYSRAM `0xC0000000` được đánh dấu executable trong PMA của CVA6.
 - Không ngắt: không FreeRTOS; mọi việc trong vòng lặp chính.
 - Tốc độ bị CPU giới hạn (khoảng 3–5 Mbit/s TCP), không phải MAC.

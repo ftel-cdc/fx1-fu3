@@ -19,6 +19,7 @@
 #include "task.h"
 #endif
 #include "fx1_fw.h"
+#include "sdkconfig.h"
 #include <stdarg.h>
 #include <stddef.h>
 
@@ -175,6 +176,23 @@ int *__errno(void) {
     return &port_errno;
 #endif
 }
+
+#ifdef CONFIG_NEON_MDF_NET_HTTPC
+/**
+ * @brief C library snprintf() for lwIP's HTTP client request line (the FX1 image links no C library).
+ * @param[out] buffer Output, always terminated when size > 0.
+ * @param[in] size Buffer size in bytes.
+ * @param[in] format Format string (subset of neon_net_port_vsnprintf).
+ * @return Length the full output would have, excluding the terminator.
+ */
+int snprintf(char *buffer, size_t size, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    int length = neon_net_port_vsnprintf(buffer, size, format, args);
+    va_end(args);
+    return length;
+}
+#endif
 
 /**
  * @brief C library atoi() for lwIP's netif_find() (the FX1 image links no C library).

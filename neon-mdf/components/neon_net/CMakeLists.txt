@@ -21,6 +21,12 @@ if(NOT CONFIG_NEON_MDF_NET_NO_SYS)
     api/api_lib.c api/api_msg.c api/if_api.c api/netbuf.c api/netdb.c api/netifapi.c
     api/sockets.c api/tcpip.c)
 endif()
+if(CONFIG_NEON_MDF_NET_MQTT)
+  list(APPEND NEON_NET_LWIP_SOURCES apps/mqtt/mqtt.c)
+endif()
+if(CONFIG_NEON_MDF_NET_HTTPC)
+  list(APPEND NEON_NET_LWIP_SOURCES apps/http/http_client.c)
+endif()
 list(TRANSFORM NEON_NET_LWIP_SOURCES PREPEND ${LWIP_DIR}/src/)
 
 if(CONFIG_NEON_MDF_NET_NO_SYS)
