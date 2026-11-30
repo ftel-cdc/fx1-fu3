@@ -1,6 +1,6 @@
 /**
  * @file    lwipopts.h
- * @brief   lwIP 2.2.1 options for the Neon network manager on FreeRTOS.
+ * @brief   lwIP 2.2.1 options for the Neon network manager (FreeRTOS, or bare metal NO_SYS).
  * @details Sizes come from Kconfig (sdkconfig.h). An application may override any option by placing
  *          `lwipopts_app.h` on its include path: it is included first and every default below is
  *          guarded with #ifndef. Options that the manager's threading model depends on (NO_SYS,
@@ -23,12 +23,21 @@
 /*==================================================================================================
 *                                  FIXED BY THE MANAGER (neon_net.c)
 ==================================================================================================*/
+#ifdef CONFIG_NEON_MDF_NET_NO_SYS
+/* Bare metal: the main loop (neon_net_poll) is the single owner of neon_eth and of lwIP; no
+ * interrupt handler touches either, so no protection is needed. */
+#define NO_SYS 1
+#define SYS_LIGHTWEIGHT_PROT 0
+#define LWIP_NETCONN 0
+#define LWIP_SOCKET 0
+#else
 /* The tcpip thread, or a task holding the core lock, is the single owner of neon_eth. */
 #define NO_SYS 0
 #define SYS_LIGHTWEIGHT_PROT 1
 #define LWIP_TCPIP_CORE_LOCKING 1
 /* RX goes through the tcpip mailbox: the driver delivers frames from inside linkoutput too. */
 #define LWIP_TCPIP_CORE_LOCKING_INPUT 0
+#endif
 /* RX buffers start 2 bytes into a slot so the IPv4 header is 4-byte aligned (rx_lead 2). */
 #define ETH_PAD_SIZE 2
 #define LWIP_ETHERNET 1
@@ -44,6 +53,7 @@
 /*==================================================================================================
 *                                       THREADS AND MAILBOXES
 ==================================================================================================*/
+#ifndef CONFIG_NEON_MDF_NET_NO_SYS
 #define TCPIP_THREAD_NAME "tcpip"
 #ifndef TCPIP_THREAD_STACKSIZE
 #define TCPIP_THREAD_STACKSIZE CONFIG_NEON_MDF_NET_TCPIP_STACK_BYTES
@@ -72,6 +82,7 @@
 #ifndef DEFAULT_ACCEPTMBOX_SIZE
 #define DEFAULT_ACCEPTMBOX_SIZE 4
 #endif
+#endif /* !CONFIG_NEON_MDF_NET_NO_SYS */
 
 /*==================================================================================================
 *                                              MEMORY

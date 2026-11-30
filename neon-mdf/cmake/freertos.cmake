@@ -41,6 +41,11 @@ function(neon_mdf_add_freertos TARGET_NAME CONFIG_DIR)
     set(_freertos_port GCC_ARM_CM4F)
     set(_freertos_fpu ${NEON_MDF_TARGET_${TARGET_NAME}_FPU})
   elseif(_family STREQUAL "FX1")
+    if(TARGET_NAME STREQUAL "FX1_FPGA")
+      # fx1/fx1_platform_fpga.h: no CLINT (tick), no PLIC, no A extension in that image.
+      message(FATAL_ERROR "FreeRTOS needs the CLINT timer interrupt, which the FX1_FPGA image "
+                          "lacks; use bare metal (e.g. CONFIG_NEON_MDF_NET_NO_SYS) on FX1_FPGA")
+    endif()
     # FX1 has CLINT/PLIC, separate from the existing WCH PFIC backend.
     set(_freertos_port GCC_RISC_V_GENERIC)
     set(FREERTOS_RISCV_EXTENSION RISCV_MTIME_CLINT_no_extensions CACHE STRING "" FORCE)

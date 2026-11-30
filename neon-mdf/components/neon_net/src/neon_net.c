@@ -6,6 +6,9 @@
  *          LOCK_TCPIP_CORE() (this API, lwIP sockets reaching linkoutput). The PLIC handler only takes
  *          the MAC status (neon_eth_irq_handler) and posts one service message to the tcpip mailbox.
  *          The driver's returned poll interval and the PHY link poll are lwIP sys_timeouts.
+ *          Bare metal (NO_SYS): the application's main loop is the only context. neon_net_poll()
+ *          runs the driver service, then feeds the frames it queued to lwIP, then the lwIP timers
+ *          (link poll included); no interrupt is used.
  */
 
 /*==================================================================================================
@@ -14,8 +17,13 @@
 #include "neon_net.h"
 #include "neon_net_internal.h"
 #include "neon_net_port_internal.h"
+#if NO_SYS
+#include "lwip/init.h"
+#include "netif/ethernet.h"
+#else
 #include "neon_freertos_fx1.h"
 #include "task.h"
+#endif
 #include "lwip/dhcp.h"
 #include "lwip/dns.h"
 #include "lwip/ip4_addr.h"
@@ -35,20 +43,24 @@
 ==================================================================================================*/
 static neon_net_handle_t net_handle;
 static uint32_t net_tcpip_started;
+#if !NO_SYS
 static sys_sem_t net_tcpip_ready;
+#endif
 
 /*==================================================================================================
 *                                   PRIVATE FUNCTION PROTOTYPES
 ==================================================================================================*/
 static int net_valid(const neon_net_handle_t *handle);
+#if !NO_SYS
 static void net_tcpip_init_done(void *arg);
 static void net_service_message(void *arg);
+static BaseType_t net_irq(void *user);
+#endif
 static void net_service_timer(void *arg);
 static void net_link_timer(void *arg);
 static void net_link_poll(neon_net_handle_t *handle);
 static void net_status_changed(struct netif *netif);
 static void net_notify(neon_net_handle_t *handle, uint32_t events);
-static BaseType_t net_irq(void *user);
 static int net_ipv4_nonzero(const uint8_t address[4]);
 static int net_terminated(const char *text, uint32_t size_bytes);
 static void net_copy_ipv4(uint8_t out[4], const ip4_addr_t *address);
@@ -69,7 +81,19 @@ neon_status_t neon_net_get_default_config(neon_net_config_t *config) {
 
 /** @copydoc neon_net_init */
 neon_status_t neon_net_init(neon_net_handle_t **handle, neon_net_t instance) {
-    if (handle == NULL || instance != NEON_NET0 || xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) {
+    if (handle == NULL || instance != NEON_NET0) {
+        return NEON_INVALID_PARAM;
+    }
+#if NO_SYS
+    if (net_handle.acquired != 0U) {
+        return NEON_BUSY;
+    }
+    if (net_tcpip_started == 0U) {
+        lwip_init();
+        net_tcpip_started = 1U;
+    }
+#else
+    if (xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) {
         return NEON_INVALID_PARAM;
     }
     if (net_handle.acquired != 0U) {
@@ -89,7 +113,8 @@ neon_status_t neon_net_init(neon_net_handle_t **handle, neon_net_t instance) {
             return NEON_ERROR;
         }
     }
-    LOCK_TCPIP_CORE();
+#endif
+    NET_LOCK();
     neon_status_t status = neon_eth_init(&net_handle.eth, NEON_ETH0);
     if (status == NEON_OK) {
         (void)neon_net_get_default_config(&net_handle.config);
@@ -100,7 +125,7 @@ neon_status_t neon_net_init(neon_net_handle_t **handle, neon_net_t instance) {
         net_handle.acquired = 1U;
         *handle = &net_handle;
     }
-    UNLOCK_TCPIP_CORE();
+    NET_UNLOCK();
     return status;
 }
 
@@ -120,7 +145,7 @@ neon_status_t neon_net_set_config(neon_net_handle_t *handle, const neon_net_conf
         return NEON_NOT_SUPPORTED;
     }
 #endif
-    LOCK_TCPIP_CORE();
+    NET_LOCK();
     neon_status_t status = NEON_BUSY;
     if (handle->state == NEON_NET_STATE_READY) {
         /* The Ethernet handle is in its initial state here (stop re-acquires it). */
@@ -129,7 +154,7 @@ neon_status_t neon_net_set_config(neon_net_handle_t *handle, const neon_net_conf
             handle->config = *config;
         }
     }
-    UNLOCK_TCPIP_CORE();
+    NET_UNLOCK();
     return status;
 }
 
@@ -138,10 +163,10 @@ neon_status_t neon_net_register_callback(neon_net_handle_t *handle, neon_net_eve
     if (!net_valid(handle)) {
         return NEON_INVALID_PARAM;
     }
-    LOCK_TCPIP_CORE();
+    NET_LOCK();
     handle->callback = callback;
     handle->callback_context = context;
-    UNLOCK_TCPIP_CORE();
+    NET_UNLOCK();
     return NEON_OK;
 }
 
@@ -150,9 +175,9 @@ neon_status_t neon_net_start(neon_net_handle_t *handle) {
     if (!net_valid(handle)) {
         return NEON_INVALID_PARAM;
     }
-    LOCK_TCPIP_CORE();
+    NET_LOCK();
     if (handle->state != NEON_NET_STATE_READY) {
-        UNLOCK_TCPIP_CORE();
+        NET_UNLOCK();
         return NEON_BUSY;
     }
     neon_net_port_seed(handle->config.eth.mac_address, sizeof(handle->config.eth.mac_address));
@@ -164,7 +189,7 @@ neon_status_t neon_net_start(neon_net_handle_t *handle) {
         if (neon_eth_get_state(handle->eth) == NEON_ETH_STATE_FAULTED) {
             handle->state = NEON_NET_STATE_FAULTED;
         }
-        UNLOCK_TCPIP_CORE();
+        NET_UNLOCK();
         return status;
     }
     ip4_addr_t address;
@@ -182,8 +207,14 @@ neon_status_t neon_net_start(neon_net_handle_t *handle) {
     handle->link_up = 0U;
     handle->ipv4_up = 0U;
     handle->speed_mbps = handle->config.eth.speed_mbps;
+#if NO_SYS
+    handle->rx_head = 0U;
+    handle->rx_count = 0U;
+    (void)netif_add(&handle->netif, &address, &netmask, &gateway, handle, neon_net_netif_init, ethernet_input);
+#else
     handle->service_pending = 0U;
     (void)netif_add(&handle->netif, &address, &netmask, &gateway, handle, neon_net_netif_init, tcpip_input);
+#endif
     handle->netif_added = 1U;
     netif_set_status_callback(&handle->netif, net_status_changed);
     netif_set_default(&handle->netif);
@@ -203,10 +234,12 @@ neon_status_t neon_net_start(neon_net_handle_t *handle) {
     }
 #endif
     handle->state = NEON_NET_STATE_RUNNING;
+#if !NO_SYS
     (void)NEON_FX1_IRQ_Register((uint32_t)FX1_IRQ_ETH, NET_IRQ_PRIORITY, net_irq, handle);
+#endif
     net_link_poll(handle);
     neon_net_service(handle);
-    UNLOCK_TCPIP_CORE();
+    NET_UNLOCK();
     return NEON_OK;
 }
 
@@ -217,10 +250,10 @@ neon_status_t neon_net_wait_ready(neon_net_handle_t *handle, uint32_t timeout_ms
     }
     const uint32_t start_ms = sys_now();
     for (;;) {
-        LOCK_TCPIP_CORE();
+        NET_LOCK();
         const neon_net_state_t state = handle->state;
         const uint32_t ready = handle->link_up != 0U && handle->ipv4_up != 0U;
-        UNLOCK_TCPIP_CORE();
+        NET_UNLOCK();
         if (state != NEON_NET_STATE_RUNNING) {
             return NEON_BUSY;
         }
@@ -231,8 +264,29 @@ neon_status_t neon_net_wait_ready(neon_net_handle_t *handle, uint32_t timeout_ms
         if (elapsed_ms >= timeout_ms) {
             return NEON_TIMEOUT;
         }
+#if NO_SYS
+        (void)neon_net_poll(handle);
+#else
         (void)sys_arch_sem_wait(&handle->ready_sem, timeout_ms - elapsed_ms);
+#endif
     }
+}
+
+/** @copydoc neon_net_poll */
+neon_status_t neon_net_poll(neon_net_handle_t *handle) {
+    if (!net_valid(handle)) {
+        return NEON_INVALID_PARAM;
+    }
+#if NO_SYS
+    if (handle->state == NEON_NET_STATE_RUNNING) {
+        neon_net_service(handle);
+        neon_net_netif_input_queued(handle);
+        sys_check_timeouts();
+    }
+    return handle->state == NEON_NET_STATE_FAULTED ? NEON_ERROR : NEON_OK;
+#else
+    return NEON_NOT_SUPPORTED;
+#endif
 }
 
 /** @copydoc neon_net_get_info */
@@ -241,7 +295,7 @@ neon_status_t neon_net_get_info(neon_net_handle_t *handle, neon_net_info_t *info
         return NEON_INVALID_PARAM;
     }
     memset(info, 0, sizeof(*info));
-    LOCK_TCPIP_CORE();
+    NET_LOCK();
     info->link_up = handle->link_up;
     info->speed_mbps = handle->speed_mbps;
     info->ipv4_up = handle->ipv4_up;
@@ -251,7 +305,7 @@ neon_status_t neon_net_get_info(neon_net_handle_t *handle, neon_net_info_t *info
         net_copy_ipv4(info->ipv4_netmask, netif_ip4_netmask(&handle->netif));
         net_copy_ipv4(info->ipv4_gateway, netif_ip4_gw(&handle->netif));
     }
-    UNLOCK_TCPIP_CORE();
+    NET_UNLOCK();
     return NEON_OK;
 }
 
@@ -260,10 +314,10 @@ neon_status_t neon_net_get_stats(neon_net_handle_t *handle, neon_net_stats_t *st
     if (!net_valid(handle) || stats == NULL) {
         return NEON_INVALID_PARAM;
     }
-    LOCK_TCPIP_CORE();
+    NET_LOCK();
     *stats = handle->counters;
     neon_status_t status = neon_eth_get_stats(handle->eth, &stats->eth);
-    UNLOCK_TCPIP_CORE();
+    NET_UNLOCK();
     return status;
 }
 
@@ -272,9 +326,9 @@ neon_net_state_t neon_net_get_state(neon_net_handle_t *handle) {
     if (!net_valid(handle)) {
         return NEON_NET_STATE_RESET;
     }
-    LOCK_TCPIP_CORE();
+    NET_LOCK();
     neon_net_state_t state = handle->state;
-    UNLOCK_TCPIP_CORE();
+    NET_UNLOCK();
     return state;
 }
 
@@ -283,9 +337,9 @@ neon_status_t neon_net_stop(neon_net_handle_t *handle) {
     if (!net_valid(handle)) {
         return NEON_INVALID_PARAM;
     }
-    LOCK_TCPIP_CORE();
+    NET_LOCK();
     if (handle->state == NEON_NET_STATE_READY) {
-        UNLOCK_TCPIP_CORE();
+        NET_UNLOCK();
         return NEON_OK;
     }
     sys_untimeout(net_service_timer, handle);
@@ -301,7 +355,11 @@ neon_status_t neon_net_stop(neon_net_handle_t *handle) {
     }
     handle->link_up = 0U;
     handle->ipv4_up = 0U;
+#if NO_SYS
+    neon_net_netif_flush_queued(handle);
+#else
     SDK_IRQ_Disable((int32_t)FX1_IRQ_ETH);
+#endif
     if (neon_eth_get_state(handle->eth) == NEON_ETH_STATE_FAULTED) {
         (void)neon_eth_recover(handle->eth);
     }
@@ -317,7 +375,7 @@ neon_status_t neon_net_stop(neon_net_handle_t *handle) {
         }
     }
     handle->state = status == NEON_OK ? NEON_NET_STATE_READY : NEON_NET_STATE_FAULTED;
-    UNLOCK_TCPIP_CORE();
+    NET_UNLOCK();
     return status == NEON_OK ? NEON_OK : NEON_TIMEOUT;
 }
 
@@ -326,7 +384,7 @@ neon_status_t neon_net_deinit(neon_net_handle_t *handle) {
     if (!net_valid(handle)) {
         return NEON_INVALID_PARAM;
     }
-    LOCK_TCPIP_CORE();
+    NET_LOCK();
     neon_status_t status = NEON_BUSY;
     if (handle->state == NEON_NET_STATE_READY) {
         status = neon_eth_deinit(handle->eth);
@@ -336,7 +394,7 @@ neon_status_t neon_net_deinit(neon_net_handle_t *handle) {
             handle->acquired = 0U;
         }
     }
-    UNLOCK_TCPIP_CORE();
+    NET_UNLOCK();
     return status;
 }
 
@@ -345,8 +403,10 @@ void neon_net_service(neon_net_handle_t *handle) {
     if (handle->state != NEON_NET_STATE_RUNNING) {
         return;
     }
+#if !NO_SYS
     /* Clear first: an interrupt during the pass posts the message again. */
     handle->service_pending = 0U;
+#endif
     uint32_t next_poll_ms = 0U;
     neon_status_t status = neon_eth_process(handle->eth, &next_poll_ms);
     if (status == NEON_ERROR) {
@@ -360,10 +420,15 @@ void neon_net_service(neon_net_handle_t *handle) {
         }
         (void)neon_eth_process(handle->eth, &next_poll_ms);
     }
+#if NO_SYS
+    /* neon_net_poll() runs the service on every call; no timer needed. */
+    (void)net_service_timer;
+#else
     sys_untimeout(net_service_timer, handle);
     if (next_poll_ms != 0U) {
         sys_timeout(next_poll_ms, net_service_timer, handle);
     }
+#endif
 }
 
 /*==================================================================================================
@@ -373,6 +438,7 @@ static int net_valid(const neon_net_handle_t *handle) {
     return handle == &net_handle && net_handle.acquired != 0U;
 }
 
+#if !NO_SYS
 static void net_tcpip_init_done(void *arg) {
     (void)arg;
     sys_sem_signal(&net_tcpip_ready);
@@ -381,6 +447,7 @@ static void net_tcpip_init_done(void *arg) {
 static void net_service_message(void *arg) {
     neon_net_service((neon_net_handle_t *)arg);
 }
+#endif
 
 static void net_service_timer(void *arg) {
     neon_net_service((neon_net_handle_t *)arg);
@@ -429,9 +496,11 @@ static void net_status_changed(struct netif *netif) {
     if (up != handle->ipv4_up) {
         handle->ipv4_up = up;
         net_notify(handle, up != 0U ? NEON_NET_EVENT_IPV4_UP : NEON_NET_EVENT_IPV4_DOWN);
+#if !NO_SYS
         if (up != 0U) {
             sys_sem_signal(&handle->ready_sem);
         }
+#endif
     }
 }
 
@@ -441,6 +510,7 @@ static void net_notify(neon_net_handle_t *handle, uint32_t events) {
     }
 }
 
+#if !NO_SYS
 /* PLIC source 6. Take/ack the MAC status (lines fall before PLIC complete), post the service once. */
 static BaseType_t net_irq(void *user) {
     neon_net_handle_t *handle = (neon_net_handle_t *)user;
@@ -459,6 +529,7 @@ static BaseType_t net_irq(void *user) {
     }
     return pdFALSE;
 }
+#endif
 
 static int net_ipv4_nonzero(const uint8_t address[4]) {
     return (address[0] | address[1] | address[2] | address[3]) != 0U;

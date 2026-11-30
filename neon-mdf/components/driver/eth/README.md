@@ -16,8 +16,9 @@ eth/
 The reference files are copied from `duyphan95z/fx1`, dev commit
 `3b368050398947c420f6d5f4504700e92fa0fa9c`, directory
 `sw/bootloader/sources/VP_FX1_V3.0/drivers/eth/`:
-`eth_drv.[ch]` and `fx1_eth.[ch]` are unchanged (the PHY and the live rate
-switch are implemented outside them). Their names, comments and
+`eth_drv.[ch]` and `fx1_eth.[ch]` are unchanged except the two FPGA
+adaptations listed under "FX1_FPGA" (the PHY and the live rate switch are
+implemented outside them). Their names, comments and
 format are retained under the convention's third-party-wrapper exception.
 `reference/eth_regs.h` is a compatibility layer: it maps the original names
 to the header generated from `mcu-description/devices/FX1.yaml`. None of these
@@ -85,6 +86,30 @@ A DONE interrupt can precede the descriptor's OWN write-back. The service
 keeps polling and never reuses hardware-owned memory. Stop/recover have bounded
 waits; a timeout retains ownership in FAULTED. Do not free/reset/reinitialize
 that memory. `recover` retries quiescence and may restart the MAC.
+
+`get_stats` also returns the MAC's RMON counters (frames on the line, CRC
+errors, frames filtered or dropped for lack of a descriptor), useful to tell a
+dead line from traffic for another station during board bring-up.
+
+## FX1_FPGA (fx1_v2_fpga Ethernet image)
+
+`neon-mdf/guide/FX1_FPGA.md`. Differences the driver handles:
+
+- `ETH_DMA_BUILDCFG` = `0x29AC2406`: AXI data width 64 bits. `probe` and the
+  reference `eth_init` accept width 32 or 64 (BUILDCFG[4:0] = 5 or 6) with
+  every other field as `ETH_DRV_BUILDCFG`; MAS 6.10.3 lets the DMA take any
+  buffer byte offset with either width (RX `rx_lead` 2 stays).
+- The MAC's DMA issues system addresses: `fx1/fx1_platform_fpga.h` sets
+  `FX1_ETH_DMA_BASE` 0 (IP offset = CPU address); `.eth_dma` lies in the
+  shared SYSRAM `0xC0000000`. The VP keeps DDR-relative offsets
+  (`FX1_ETH_DMA_BASE` defaults to `FX1_DDR_BASE` in `reference/fx1_eth.c`).
+- No PLIC: the lifecycle calls do not touch interrupt enables; the owner
+  polls `process`.
+- PHY: VSC8531-02 unmanaged (strapped RMII), MDIO address 0. Measured on the
+  board: autonegotiation 100BASE-TX full duplex with a switch, 0 RX CRC errors.
+
+Changes to the imported reference files (otherwise unchanged): the BUILDCFG
+data-width check in `eth_drv.c` and `FX1_ETH_DMA_BASE/SIZE` in `fx1_eth.c`.
 
 See [ETH_Loopback](../../../../examples/ETH_Loopback/README.md) for validation.
 There is no TCP/IP stack, TAP/host networking or claim of silicon/throughput

@@ -1,10 +1,12 @@
 /**
  * @file    neon_net_netif.c
  * @brief   lwIP Ethernet netif on neon_eth.
- * @details Runs in the tcpip thread or under the core lock, the serialized owner neon_eth needs.
- *          TX copies the pbuf chain into one frame (neon_eth copies it again into its DMA slot);
- *          RX copies the borrowed frame into a PBUF_POOL buffer and queues it through tcpip_input,
- *          so a frame delivered while linkoutput reclaims the ring never reenters the stack.
+ * @details Runs in the tcpip thread or under the core lock (bare metal: in the main loop), the
+ *          serialized owner neon_eth needs. TX copies the pbuf chain into one frame (neon_eth copies
+ *          it again into its DMA slot); RX copies the borrowed frame into a PBUF_POOL buffer and
+ *          queues it through tcpip_input (bare metal: into the manager's RX queue, drained after the
+ *          driver pass), so a frame delivered while linkoutput reclaims the ring never reenters the
+ *          stack.
  */
 
 /*==================================================================================================
@@ -67,12 +69,51 @@ void neon_net_netif_receive(void *context, const uint8_t *frame, uint32_t size_b
     }
     (void)pbuf_take_at(p, frame, (u16_t)size_bytes, ETH_PAD_SIZE);
     LINK_STATS_INC(link.recv);
+#if NO_SYS
+    if (handle->rx_count >= NET_RX_QUEUE_LENGTH) {
+        ++handle->counters.rx_queue_full;
+        LINK_STATS_INC(link.drop);
+        pbuf_free(p);
+        return;
+    }
+    handle->rx_queue[(handle->rx_head + handle->rx_count) % NET_RX_QUEUE_LENGTH] = p;
+    ++handle->rx_count;
+#else
     if (handle->netif.input(p, &handle->netif) != ERR_OK) {
         ++handle->counters.rx_queue_full;
         LINK_STATS_INC(link.drop);
         pbuf_free(p);
     }
+#endif
 }
+
+#if NO_SYS
+/** @copydoc neon_net_netif_input_queued */
+void neon_net_netif_input_queued(neon_net_handle_t *handle) {
+    /* Only the frames queued so far: lwIP may transmit, the service may queue more. */
+    for (uint32_t n = handle->rx_count; n > 0U && handle->rx_count > 0U; --n) {
+        struct pbuf *p = handle->rx_queue[handle->rx_head];
+        handle->rx_queue[handle->rx_head] = NULL;
+        handle->rx_head = (handle->rx_head + 1U) % NET_RX_QUEUE_LENGTH;
+        --handle->rx_count;
+        if (handle->netif.input(p, &handle->netif) != ERR_OK) {
+            LINK_STATS_INC(link.drop);
+            pbuf_free(p);
+        }
+    }
+}
+
+/** @copydoc neon_net_netif_flush_queued */
+void neon_net_netif_flush_queued(neon_net_handle_t *handle) {
+    while (handle->rx_count > 0U) {
+        pbuf_free(handle->rx_queue[handle->rx_head]);
+        handle->rx_queue[handle->rx_head] = NULL;
+        handle->rx_head = (handle->rx_head + 1U) % NET_RX_QUEUE_LENGTH;
+        --handle->rx_count;
+    }
+    handle->rx_head = 0U;
+}
+#endif
 
 /*==================================================================================================
 *                                        PRIVATE FUNCTIONS

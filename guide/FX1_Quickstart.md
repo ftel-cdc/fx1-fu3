@@ -3,6 +3,8 @@
 Bắt đầu tại gốc SDK, nơi chứa `examples/`, `neon-mdf/`, `guide/`.
 Tên thư mục clone và vị trí trên máy không ảnh hưởng các lệnh.
 
+- [Board FPGA (target `FX1_FPGA`)](FX1_FPGA.md): ảnh Ethernet của `fx1_v2_fpga`, nạp qua
+  UART monitor, example `NET_LAN`.
 - [Chuẩn bị công cụ và terminal](FX1_FREERTOS.md#1-chuẩn-bị-terminal):
   Python local, PATH toolchain, `SDK_ROOT`, `VP_ROOT`, `RAW_FILE`.
 - [Ảnh Bare-metal](FX1_NEON_ISP_RUN.md): app `FX1_ISP_Image`.

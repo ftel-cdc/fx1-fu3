@@ -64,6 +64,18 @@
         "NEON_MDF_TARGET": "FX1",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       }
+    },
+    {
+      "name": "FX1_FPGA",
+      "displayName": "FX1 FPGA (fx1_v2_fpga ETH image: RV32IMC, 48 KiB ISRAM app, no IRQ)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/FX1_FPGA",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${fileDir}/../toolchain/fx1.cmake",
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "NEON_MDF_TARGET": "FX1_FPGA",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -86,6 +98,10 @@
     {
       "name": "FX1",
       "configurePreset": "FX1"
+    },
+    {
+      "name": "FX1_FPGA",
+      "configurePreset": "FX1_FPGA"
     }
   ]
 }

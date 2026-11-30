@@ -1,12 +1,17 @@
 /**
  * @file    neon_net.h
- * @brief   Neon network manager: one Ethernet interface on lwIP 2.2.1 and FreeRTOS.
- * @details The manager owns the lwIP tcpip thread, the neon_eth handle and the lwIP netif. Every
- *          driver call runs in the tcpip thread or under the lwIP core lock, which is the single
- *          serialized owner neon_eth requires. The PHY link is polled; on link up the MAC rate
- *          follows the PHY and DHCP (or the static address) brings IPv4 up. Applications then use the
- *          lwIP socket (`lwip_*`), netconn or raw APIs. All functions are for FreeRTOS tasks on
- *          hart 0 after the scheduler started; none is ISR-safe. One instance (NEON_NET0).
+ * @brief   Neon network manager: one Ethernet interface on lwIP 2.2.1, FreeRTOS or bare metal.
+ * @details FreeRTOS (default): the manager owns the lwIP tcpip thread, the neon_eth handle and the
+ *          lwIP netif. Every driver call runs in the tcpip thread or under the lwIP core lock, which
+ *          is the single serialized owner neon_eth requires. Applications use the lwIP socket
+ *          (`lwip_*`), netconn or raw APIs. All functions are for FreeRTOS tasks on hart 0 after the
+ *          scheduler started.
+ *          Bare metal (CONFIG_NEON_MDF_NET_NO_SYS, lwIP NO_SYS=1): no thread and no interrupt; the
+ *          application's main loop is the owner and calls neon_net_poll() often (every few ms),
+ *          which services the driver, feeds received frames to lwIP and runs the lwIP timers.
+ *          Applications use the lwIP raw/altcp APIs from that loop only.
+ *          In both modes the PHY link is polled; on link up the MAC rate follows the PHY and DHCP (or
+ *          the static address) brings IPv4 up. None is ISR-safe. One instance (NEON_NET0).
  */
 #ifndef __NEON_NET_H__
 #define __NEON_NET_H__
@@ -75,7 +80,7 @@ typedef struct neon_net_info_s {
 typedef struct neon_net_stats_s {
     neon_eth_stats_t eth;   /**< Driver counters. */
     uint32_t rx_no_buffer;  /**< RX frames dropped: no lwIP pbuf. */
-    uint32_t rx_queue_full; /**< RX frames dropped: tcpip mailbox full. */
+    uint32_t rx_queue_full; /**< RX frames dropped: tcpip mailbox (bare metal: RX queue) full. */
     uint32_t tx_ring_full;  /**< TX frames dropped: descriptor ring still full after reclaim. */
     uint32_t tx_errors;     /**< TX frames refused by the driver otherwise. */
     uint32_t link_changes;  /**< Link up/down transitions seen by the poll. */
@@ -83,7 +88,8 @@ typedef struct neon_net_stats_s {
 } neon_net_stats_t;
 
 /**
- * @brief Event callback, called from the tcpip thread with the core lock held.
+ * @brief Event callback, called from the tcpip thread with the core lock held (bare metal: from
+ *        neon_net_poll() or neon_net_start()).
  * @param[in] context Opaque value given at registration.
  * @param[in] events  NEON_NET_EVENT_* bits that just happened.
  * @warning Must not block or call neon_net_*; may use lwIP raw APIs.
@@ -100,11 +106,12 @@ typedef void (*neon_net_event_callback_t)(void *context, uint32_t events);
  */
 neon_status_t neon_net_get_default_config(neon_net_config_t *config);
 /**
- * @brief Start the lwIP tcpip thread once and acquire the Ethernet driver.
+ * @brief Start the lwIP tcpip thread (bare metal: lwip_init) once and acquire the Ethernet driver.
  * @param[out] handle Receives the manager handle.
  * @param[in] instance NEON_NET0.
  * @return NEON_OK, NEON_BUSY if already acquired, NEON_ERROR or NEON_INVALID_PARAM.
- * @note Task context, scheduler running. The tcpip thread is never deleted (lwIP has no deinit).
+ * @note Task context, scheduler running (bare metal: main loop). The tcpip thread is never deleted
+ *       (lwIP has no deinit).
  */
 neon_status_t neon_net_init(neon_net_handle_t **handle, neon_net_t instance);
 /**
@@ -133,10 +140,19 @@ neon_status_t neon_net_start(neon_net_handle_t *handle);
 /**
  * @brief Wait until the link is up and the interface has an IPv4 address.
  * @param[in] handle Running handle.
- * @param[in] timeout_ms Maximum wait; 0 only checks.
+ * @param[in] timeout_ms Maximum wait; 0 only checks. Bare metal: calls neon_net_poll() meanwhile.
  * @return NEON_OK, NEON_TIMEOUT, NEON_BUSY if not running, or NEON_INVALID_PARAM.
  */
 neon_status_t neon_net_wait_ready(neon_net_handle_t *handle, uint32_t timeout_ms);
+/**
+ * @brief Bare metal only: run the network once (driver service, received frames, lwIP timers).
+ * @param[in,out] handle Initialized handle; does nothing unless running.
+ * @return NEON_OK, NEON_ERROR once the driver faulted (state FAULTED: stop, then start again),
+ *         NEON_NOT_SUPPORTED with FreeRTOS (the tcpip thread does this), or NEON_INVALID_PARAM.
+ * @note Call from the main loop only, every few milliseconds: without interrupts the RX ring
+ *       (16 frames) is drained only here. lwIP raw callbacks run inside this call.
+ */
+neon_status_t neon_net_poll(neon_net_handle_t *handle);
 /**
  * @brief Read the interface state.
  * @param[in] handle Initialized handle.

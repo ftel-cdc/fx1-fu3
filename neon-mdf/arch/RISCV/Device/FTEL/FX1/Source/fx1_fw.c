@@ -1,9 +1,24 @@
 #include "fx1_fw.h"
 
+#if defined(FX1_PLATFORM_FPGA)
+/* 16550-compatible UART0 of the FPGA image (fx1/fx1_platform_fpga.h). */
+#define UART_DR   FX1_UART_16550_THR_OFF
+#define UART_FR   FX1_UART_16550_LSR_OFF
+/* LSR.THRE = 1 when the transmitter can take a byte (inverse of PL011 TXFF). */
+#define UART_TX_BUSY(status) (((status) & FX1_UART_16550_LSR_THRE) == 0u)
+/* LSR.DR = 1 when a received byte waits in RBR (offset 0). */
+#define UART_RX_READY(status) (((status) & 0x01u) != 0u)
+/* Start-up code: restore the monitor's context and return `code` to it. */
+void fx1_fpga_return(uint32_t code) __attribute__((noreturn));
+#else
 /* PL011-style UART (components/uart2_tlm). */
 #define UART_DR   0x000u
 #define UART_FR   0x018u
 #define UART_TXFF 0x20u
+#define UART_RXFE 0x10u
+#define UART_TX_BUSY(status) (((status) & UART_TXFF) != 0u)
+#define UART_RX_READY(status) (((status) & UART_RXFE) == 0u)
+#endif
 
 /* Forced into .data: the flag must be 0 in the loaded image and must not rely
  * on hart 0's .bss clear having run. */
@@ -21,6 +36,12 @@ static volatile uint32_t console_owner;
 
 static int cas32(volatile uint32_t* word, uint32_t expected, uint32_t desired)
 {
+#if !FX1_HAS_ATOMICS
+    /* One hart and no A extension: callers already masked interrupts. */
+    if (*word != expected) return 0;
+    *word = desired;
+    return 1;
+#else
     uint32_t old, failed;
     __asm__ volatile("1: lr.w.aq %0, (%2)\n"
                      "   bne %0, %3, 2f\n"
@@ -31,6 +52,7 @@ static int cas32(volatile uint32_t* word, uint32_t expected, uint32_t desired)
                      : "r"(word), "r"(expected), "r"(desired)
                      : "memory");
     return old == expected;
+#endif
 }
 
 enum console_grant { CONSOLE_ACQUIRED, CONSOLE_NESTED, CONSOLE_UNLOCKED };
@@ -49,12 +71,18 @@ static enum console_grant console_take(uint32_t tries)
 
 static void console_give(enum console_grant grant)
 {
-    if (grant == CONSOLE_ACQUIRED)
-        __asm__ volatile("amoswap.w.rl zero, zero, (%0)" ::"r"(&console_owner) : "memory");
+    if (grant != CONSOLE_ACQUIRED) return;
+#if FX1_HAS_ATOMICS
+    __asm__ volatile("amoswap.w.rl zero, zero, (%0)" ::"r"(&console_owner) : "memory");
+#else
+    fx1_release();
+    console_owner = 0;
+#endif
 }
 
 void fx1_lock(fx1_lock_t* lock)
 {
+#if FX1_HAS_ATOMICS
     uint32_t taken;
     do {
         __asm__ volatile("amoswap.w.aq %0, %1, (%2)"
@@ -62,16 +90,28 @@ void fx1_lock(fx1_lock_t* lock)
                          : "r"(1u), "r"(&lock->word)
                          : "memory");
     } while (taken);
+#else
+    /* One hart: the lock only documents ownership; nesting would be a bug. */
+    while (lock->word) {
+    }
+    lock->word = 1;
+    fx1_acquire();
+#endif
 }
 
 void fx1_unlock(fx1_lock_t* lock)
 {
+#if FX1_HAS_ATOMICS
     __asm__ volatile("amoswap.w.rl zero, zero, (%0)" ::"r"(&lock->word) : "memory");
+#else
+    fx1_release();
+    lock->word = 0;
+#endif
 }
 
 static void uart_tx(char c)
 {
-    while (fx1_read32(FX1_UART_BASE + UART_FR) & UART_TXFF) {
+    while (UART_TX_BUSY(fx1_read32(FX1_UART_BASE + UART_FR))) {
     }
     fx1_write32(FX1_UART_BASE + UART_DR, (uint8_t)c);
 }
@@ -82,6 +122,12 @@ void fx1_putc(char c)
 {
     if (c == '\n') uart_tx('\r');
     uart_tx(c);
+}
+
+int fx1_getc(void)
+{
+    if (!UART_RX_READY(fx1_read32(FX1_UART_BASE + UART_FR))) return -1;
+    return (int)(fx1_read32(FX1_UART_BASE + UART_DR) & 0xFFu);
 }
 
 void fx1_puts(const char* s)
@@ -137,8 +183,13 @@ void fx1_log_hex(const char* text, uint32_t value) { log_line(text, 1, value, 0)
 static void __attribute__((noreturn)) finish(uint32_t verdict)
 {
     fx1_mb(); /* everything before the verdict, including UART writes */
+#if FX1_HAS_SIM_CTRL
     fx1_write32(FX1_SIM_CTRL_BASE + FX1_SIM_CTRL_FINISH_OFF, verdict);
     for (;;) fx1_wfi();
+#else
+    /* The monitor prints "FX1 APP EXIT <verdict>": 0x5555 pass, (code << 16) | 0x3333 fail. */
+    fx1_fpga_return(verdict);
+#endif
 }
 
 void fx1_pass(void)
@@ -170,8 +221,26 @@ void fx1_check(int condition, uint32_t code, const char* what)
     fx1_fail(code);
 }
 
+#if !FX1_HAS_INTERRUPTS
+/* No CLINT and no time CSR on the FPGA image: the cycle counter at the system
+ * clock (FX1_MTIME_HZ) is the time base. */
+static uint64_t cycle64(void)
+{
+    uint32_t hi, lo, hi2;
+    do {
+        __asm__ volatile("csrr %0, mcycleh" : "=r"(hi));
+        __asm__ volatile("csrr %0, mcycle" : "=r"(lo));
+        __asm__ volatile("csrr %0, mcycleh" : "=r"(hi2));
+    } while (hi != hi2);
+    return ((uint64_t)hi << 32) | lo;
+}
+#endif
+
 uint64_t fx1_mtime(void)
 {
+#if !FX1_HAS_INTERRUPTS
+    return cycle64();
+#else
     const uintptr_t base = FX1_CLINT_BASE + FX1_CLINT_MTIME_OFF;
     uint32_t hi, lo;
     do {
@@ -179,10 +248,14 @@ uint64_t fx1_mtime(void)
         lo = fx1_read32(base);
     } while (hi != fx1_read32(base + 4));
     return ((uint64_t)hi << 32) | lo;
+#endif
 }
 
 uint64_t fx1_rdtime(void)
 {
+#if !FX1_HAS_INTERRUPTS
+    return cycle64();
+#else
     uint32_t hi, lo, hi2;
     do {
         __asm__ volatile("csrr %0, timeh" : "=r"(hi));
@@ -190,8 +263,70 @@ uint64_t fx1_rdtime(void)
         __asm__ volatile("csrr %0, timeh" : "=r"(hi2));
     } while (hi != hi2);
     return ((uint64_t)hi << 32) | lo;
+#endif
 }
 
+/* Without interrupt hardware (FPGA image) the CLINT, PLIC and sim-control
+ * accessors below do nothing and read 0: those addresses would fault. */
+#if !FX1_HAS_INTERRUPTS
+void fx1_set_mtimecmp(uint32_t hart, uint64_t value)
+{
+    (void)hart;
+    (void)value;
+}
+
+void fx1_set_msip(uint32_t hart, uint32_t value)
+{
+    (void)hart;
+    (void)value;
+}
+
+void fx1_plic_set_priority(uint32_t source, uint32_t priority)
+{
+    (void)source;
+    (void)priority;
+}
+
+void fx1_plic_enable(uint32_t context, uint32_t source, int on)
+{
+    (void)context;
+    (void)source;
+    (void)on;
+}
+
+void fx1_plic_set_threshold(uint32_t context, uint32_t threshold)
+{
+    (void)context;
+    (void)threshold;
+}
+
+uint32_t fx1_plic_pending(void)
+{
+    return 0;
+}
+
+uint32_t fx1_plic_claim(uint32_t context)
+{
+    (void)context;
+    return 0;
+}
+
+void fx1_plic_complete(uint32_t context, uint32_t source)
+{
+    (void)context;
+    (void)source;
+}
+
+void fx1_sim_irq_set(uint32_t mask)
+{
+    (void)mask;
+}
+
+uint32_t fx1_sim_irq_get(void)
+{
+    return 0;
+}
+#else
 void fx1_set_mtimecmp(uint32_t hart, uint64_t value)
 {
     /* Raise the high word first so no intermediate value lies in the past. */
@@ -255,6 +390,7 @@ uint32_t fx1_sim_irq_get(void)
 {
     return fx1_read32(FX1_SIM_CTRL_BASE + FX1_SIM_CTRL_IRQ_OFF);
 }
+#endif /* FX1_HAS_INTERRUPTS */
 
 void fx1_release_secondaries(void)
 {

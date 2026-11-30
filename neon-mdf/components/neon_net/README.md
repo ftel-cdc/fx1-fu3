@@ -1,8 +1,9 @@
 # Neon network manager (`neon_net`)
 
-One Ethernet interface on lwIP 2.2.1 and FreeRTOS, over the `neon_eth` driver.
+One Ethernet interface on lwIP 2.2.1 over the `neon_eth` driver, on FreeRTOS
+(default) or bare metal (`CONFIG_NEON_MDF_NET_NO_SYS`, see "Bare metal").
 Include `neon_net.h`; use the lwIP socket (`lwip_*`), netconn or raw APIs for
-traffic.
+traffic (bare metal: raw/altcp only).
 
 ```text
 neon_net/
@@ -92,12 +93,54 @@ no `neon_net_*` calls.
 
 ## Testing
 
+`examples/NET_LAN` (bare metal) runs the same kind of self test on the VP and
+serves ICMP/UDP/TCP tests on a real LAN on the FPGA board (`FX1_FPGA`).
+
 `examples/NET_Loopback` (VP, `--eth-peer loopback`) builds with
 `CONFIG_NEON_MDF_NET_LOOPBACK=n`: traffic to the own address leaves through the
 MAC/DMA/PHY and comes back from the line, so ARP, ICMP echo, UDP (with IPv4
 fragmentation) and a TCP echo run over the real driver. The VP has no host
 network (`vp_fx1/vp/doc/VP_FX1_V3.0/eth/README.md`, "Limits"): DHCP, LAN peers
 and the Internet need the FPGA.
+
+## Bare metal (`CONFIG_NEON_MDF_NET_NO_SYS=y`)
+
+lwIP `NO_SYS=1`: no tcpip thread, sockets or netconn, no FreeRTOS and no
+interrupt. The application's main loop is the single owner of the driver and
+of lwIP and calls `neon_net_poll()` every few milliseconds:
+
+```cmake
+include(${NEON_MDF_PATH}/cmake/neon_net.cmake)
+neon_mdf_add_net()                         # no neon_mdf_add_freertos()
+target_link_libraries(app PRIVATE neon_mdf::net)
+```
+
+```c
+neon_net_init(&net, NEON_NET0);            /* lwip_init() once, acquires ETH0 */
+neon_net_set_config(net, &config);
+neon_net_start(net);
+neon_net_wait_ready(net, 45000U);          /* polls meanwhile */
+for (;;) {
+    neon_net_poll(net);                    /* driver service, RX to lwIP, lwIP timers */
+    /* lwIP raw API (udp_*, tcp_*, raw_*) callbacks run inside neon_net_poll() */
+}
+```
+
+- `neon_net_poll()` runs `neon_eth_process()` (RX ring, TX reclaim, error
+  watch), then hands the frames that pass queued (16 at most) to
+  `ethernet_input`, then `sys_check_timeouts()` (DHCP, ARP, TCP, link poll).
+  Frames are never fed to lwIP from inside the driver callback, so lwIP may
+  transmit from its callbacks.
+- `sys_now()` comes from `fx1_mtime()` (CLINT on the VP, `mcycle` on
+  `FX1_FPGA`) as accumulated 32-bit deltas: no 64-bit division; call
+  `neon_net_poll()` (or anything calling `sys_now`) at least every 42 s.
+- `neon_net_wait_ready()` polls; event callbacks run inside `neon_net_poll()`
+  or `neon_net_start()`.
+- Without interrupts the RX ring (16 frames) is drained only by the poll:
+  while the loop blocks (for example printing many lines at 115200 baud), the
+  MAC drops frames (`neon_eth_stats_t.mac_rx_dropped`).
+- Code: about 30 KiB of lwIP (TCP, UDP, ICMP, raw, ARP, DHCP, IPv4 fragments)
+  at `-Os`; see `examples/NET_LAN` (46 KiB image on `FX1_FPGA`).
 
 ## Third party
 

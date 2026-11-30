@@ -148,7 +148,12 @@ int eth_init(eth_dev_t *d, const eth_hal_t *hal, const eth_cfg_t *cfg)
                              ETH_DMA_TX_STAT_IDLE_MASK | ETH_DMA_TX_STAT_SUSPENDED_MASK;
     if ((RD(ETH_DMA_TX_STAT) & st_mask) != DMA_IDLE || (RD(ETH_DMA_RX_STAT) & st_mask) != DMA_IDLE)
         return ETH_E_STATE;
-    if (RD(ETH_DMA_BUILDCFG) != ETH_DRV_BUILDCFG) return ETH_E_BUILDCFG;
+    /* Neon: the AXI4 data width (BUILDCFG[4:0], 5 = 32 bits on the VP, 6 = 64 bits on the
+     * fx1_v2_fpga image) only changes the beat size; the DMA takes any buffer byte offset with
+     * either width (MAS 6.10.3). Every other build parameter must match. */
+    const uint32_t buildcfg = RD(ETH_DMA_BUILDCFG);
+    if ((buildcfg & ~0x1Fu) != (ETH_DRV_BUILDCFG & ~0x1Fu) || ((buildcfg & 0x1Fu) != 5u && (buildcfg & 0x1Fu) != 6u))
+        return ETH_E_BUILDCFG;
 
     /* rings: DES1[29:16] = 0 everywhere; RX DES2 then OWN; TX OWN = 0 */
     ring_init(d, 1, 1);

@@ -113,6 +113,8 @@ void fx1_putc(char c);
 void fx1_puts(const char* s);
 void fx1_puthex(uint32_t value);
 void fx1_putdec(uint32_t value);
+/* One received console byte, or -1 when none is waiting (never blocks). */
+int fx1_getc(void);
 void fx1_log(const char* text);
 void fx1_log_hex(const char* text, uint32_t value);
 

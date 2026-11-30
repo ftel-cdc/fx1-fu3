@@ -14,6 +14,110 @@
 #define MIE_MSIE   (1 << 3)
 #define MSTATUS_FS_INITIAL (1 << 13)
 
+#if defined(FX1_PLATFORM_FPGA)
+/*
+ * FPGA (fx1_v2_fpga UART monitor). The monitor's `run app` calls the image at
+ * FX1_FPGA_APP_BASE as a function (fw/npu/uart_app_loader.h): one hart, the
+ * monitor's sp/ra, its mtvec. The entry saves the monitor's callee-saved
+ * registers and trap CSRs, runs main() on the image's own stack and
+ * fx1_fpga_return(code) (fx1_fw.c: fx1_pass/fx1_fail/default trap) restores
+ * them and returns the code to the monitor, which prints "FX1 APP EXIT".
+ * .text/.rodata/.data are loaded in place (ISRAM, no copy); .bss is cleared.
+ */
+#define CTX_RA      0
+#define CTX_SP      4
+#define CTX_GP      8
+#define CTX_TP      12
+#define CTX_S0      16 /* s0..s11: 16..60 */
+#define CTX_MTVEC   64
+#define CTX_MSTATUS 68
+#define CTX_MIE     72
+#define CTX_BYTES   76
+
+    .section .text.init, "ax"
+    .globl  _start
+_start:
+    la      t0, fx1_fpga_monitor_ctx
+    sw      ra,  CTX_RA(t0)
+    sw      sp,  CTX_SP(t0)
+    sw      gp,  CTX_GP(t0)
+    sw      tp,  CTX_TP(t0)
+    sw      s0,  CTX_S0 + 0(t0)
+    sw      s1,  CTX_S0 + 4(t0)
+    sw      s2,  CTX_S0 + 8(t0)
+    sw      s3,  CTX_S0 + 12(t0)
+    sw      s4,  CTX_S0 + 16(t0)
+    sw      s5,  CTX_S0 + 20(t0)
+    sw      s6,  CTX_S0 + 24(t0)
+    sw      s7,  CTX_S0 + 28(t0)
+    sw      s8,  CTX_S0 + 32(t0)
+    sw      s9,  CTX_S0 + 36(t0)
+    sw      s10, CTX_S0 + 40(t0)
+    sw      s11, CTX_S0 + 44(t0)
+    csrr    t1, mtvec
+    sw      t1,  CTX_MTVEC(t0)
+    csrr    t1, mstatus
+    sw      t1,  CTX_MSTATUS(t0)
+    csrr    t1, mie
+    sw      t1,  CTX_MIE(t0)
+    csrci   mstatus, 8
+    csrw    mie, zero
+    .option push
+    .option norelax
+    la      gp, __global_pointer$
+    .option pop
+    la      sp, __stack_end
+    la      t1, fx1_trap_entry
+    csrw    mtvec, t1
+    la      a0, __bss_start
+    la      a1, __bss_end
+1:  bgeu    a0, a1, 2f
+    sw      zero, 0(a0)
+    addi    a0, a0, 4
+    j       1b
+2:  call    main
+    call    fx1_exit
+
+/* void fx1_fpga_return(uint32_t code): back to the monitor, never returns. */
+    .text
+    .globl  fx1_fpga_return
+    .type   fx1_fpga_return, @function
+fx1_fpga_return:
+    csrci   mstatus, 8
+    fence   iorw, iorw
+    la      t0, fx1_fpga_monitor_ctx
+    lw      t1,  CTX_MIE(t0)
+    csrw    mie, t1
+    lw      t1,  CTX_MTVEC(t0)
+    csrw    mtvec, t1
+    lw      ra,  CTX_RA(t0)
+    lw      sp,  CTX_SP(t0)
+    lw      gp,  CTX_GP(t0)
+    lw      tp,  CTX_TP(t0)
+    lw      s0,  CTX_S0 + 0(t0)
+    lw      s1,  CTX_S0 + 4(t0)
+    lw      s2,  CTX_S0 + 8(t0)
+    lw      s3,  CTX_S0 + 12(t0)
+    lw      s4,  CTX_S0 + 16(t0)
+    lw      s5,  CTX_S0 + 20(t0)
+    lw      s6,  CTX_S0 + 24(t0)
+    lw      s7,  CTX_S0 + 28(t0)
+    lw      s8,  CTX_S0 + 32(t0)
+    lw      s9,  CTX_S0 + 36(t0)
+    lw      s10, CTX_S0 + 40(t0)
+    lw      s11, CTX_S0 + 44(t0)
+    /* mstatus last: MPP/MPIE and the monitor's MIE (0 there) as they were. */
+    lw      t1,  CTX_MSTATUS(t0)
+    csrw    mstatus, t1
+    ret
+    .size   fx1_fpga_return, . - fx1_fpga_return
+
+    .section .data
+    .balign 4
+fx1_fpga_monitor_ctx:
+    .space  CTX_BYTES
+
+#else /* VP */
     .section .text.init, "ax"
     .globl  _start
 _start:
@@ -71,6 +175,7 @@ _start:
 .Lpark:
     wfi
     j       .Lpark
+#endif /* FX1_PLATFORM_FPGA */
 
 /*
  * Machine trap entry. Saves the caller-saved integer registers, calls

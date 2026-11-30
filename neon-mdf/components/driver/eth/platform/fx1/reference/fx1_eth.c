@@ -22,13 +22,21 @@ static void (*hal_yield)(void);
 static uint32_t hal_range_errors;
 static uint32_t hal_waited_us;
 
-uint32_t fx1_eth_offset(const volatile void* cpu) { return (uint32_t)(uintptr_t)cpu - FX1_DDR_BASE; }
-void* fx1_eth_cpu(uint32_t offset) { return (void*)(uintptr_t)(FX1_DDR_BASE + offset); }
+/* Neon: the CPU address the MAC sees as IP offset 0, and the size of its
+ * aperture. The VP models DDR-relative DMA; a platform header may override
+ * (fx1/fx1_platform_fpga.h: system addresses, offset = CPU address). */
+#ifndef FX1_ETH_DMA_BASE
+#define FX1_ETH_DMA_BASE FX1_DDR_BASE
+#define FX1_ETH_DMA_SIZE FX1_DDR_SIZE
+#endif
+
+uint32_t fx1_eth_offset(const volatile void* cpu) { return (uint32_t)(uintptr_t)cpu - FX1_ETH_DMA_BASE; }
+void* fx1_eth_cpu(uint32_t offset) { return (void*)(uintptr_t)(FX1_ETH_DMA_BASE + offset); }
 
 /* [offset, offset + n) inside the DDR aperture, in 64-bit arithmetic */
 static int in_ddr(uint32_t offset, uint32_t n)
 {
-    return (uint64_t)offset + n <= (uint64_t)FX1_DDR_SIZE;
+    return (uint64_t)offset + n <= (uint64_t)FX1_ETH_DMA_SIZE;
 }
 
 static uint32_t hal_rd(void* ctx, uint32_t off)
@@ -164,7 +172,7 @@ void fx1_eth_setup(fx1_eth* e)
     c->int_en = ETH_INT_USED;
     c->filt_ctrl = ETH_FILT_CTRL_BCAST_ACCEPT_MASK;
     c->dma_base = 0;
-    c->dma_size = FX1_DDR_SIZE;
+    c->dma_size = FX1_ETH_DMA_SIZE;
 }
 
 int fx1_eth_probe(fx1_eth* e, fx1_eth_probe_info* info)

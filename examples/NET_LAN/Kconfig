@@ -1,0 +1,59 @@
+menu "NET_LAN example"
+
+config NET_LAN_DHCP
+    bool "FX1_FPGA: try DHCP before the static address"
+    default y
+    depends on NEON_MDF_NET_DHCP
+    help
+        On the FPGA the example first asks a DHCP server of the LAN; without
+        a lease in NET_LAN_DHCP_TIMEOUT_MS it falls back to the static
+        address below. The VP self test always uses the static address.
+
+config NET_LAN_DHCP_TIMEOUT_MS
+    int "DHCP wait before the static fallback (ms)"
+    default 45000
+    range 1000 120000
+    depends on NET_LAN_DHCP
+    help
+        Covers a switch port running classic spanning tree, which forwards
+        about 30 s after the link comes up (seen on the lab LAN: no lease
+        within 15 s).
+
+config NET_LAN_STATIC_IP
+    string "Static IPv4 address"
+    default "192.168.10.2"
+
+config NET_LAN_STATIC_NETMASK
+    string "Static netmask"
+    default "255.255.255.0"
+
+config NET_LAN_STATIC_GATEWAY
+    string "Static gateway (0.0.0.0 for none)"
+    default "192.168.10.1"
+
+config NET_LAN_PEER_IP
+    string "FX1_FPGA: also ping this LAN host at start (empty: none)"
+    default ""
+    help
+        A host on the board's segment, typically the one that runs
+        tools/net_lan_host.py; useful when the segment has no gateway.
+
+config NET_LAN_PING_COUNT
+    int "FX1_FPGA: pings to the gateway/peer at start"
+    default 4
+    range 1 20
+
+config NET_LAN_SERVE_SECONDS
+    int "FX1_FPGA: serve the host test this long without a 'quit' (s)"
+    default 600
+    range 10 86400
+
+config NET_LAN_SNIFF_FRAMES
+    int "Print source/type of the first N received frames (0: off)"
+    default 0
+    range 0 64
+    help
+        Bring-up aid on an unknown segment: who sends ARP/IPv4 to the
+        board, from which address.
+
+endmenu

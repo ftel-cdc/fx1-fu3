@@ -3,6 +3,8 @@
 #define NEON_DEVICE_FX1_H
 #include "fx1/fx1_memory_map.h"
 #define NEON_MDF_DEVICE_NAME "FX1"
+/* FX1.yaml describes the VP map; fx1/fx1_platform_fpga.h overrides part of it. */
+#if !defined(FX1_PLATFORM_FPGA)
 #if FX1_NUM_HARTS != 0x2
 #error "FX1.yaml khong khop BSP: FX1_NUM_HARTS"
 #endif
@@ -95,6 +97,7 @@
 #endif
 #if FX1_IRQ_I2C0 != 0x9
 #error "FX1.yaml khong khop BSP: FX1_IRQ_I2C0"
+#endif
 #endif
 #ifndef __ASSEMBLER__
 #include "fx1_registers.h"

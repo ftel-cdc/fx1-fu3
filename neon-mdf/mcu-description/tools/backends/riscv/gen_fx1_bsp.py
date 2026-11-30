@@ -38,11 +38,13 @@ def generate(device, repo_root):
     directory.mkdir(parents=True, exist_ok=True)
     lines = ["/* Sinh tu mcu-description/devices/FX1.yaml; khong sua truc tiep. */",
              "#ifndef NEON_DEVICE_FX1_H", "#define NEON_DEVICE_FX1_H",
-             '#include "fx1/fx1_memory_map.h"', '#define NEON_MDF_DEVICE_NAME "FX1"']
+             '#include "fx1/fx1_memory_map.h"', '#define NEON_MDF_DEVICE_NAME "FX1"',
+             "/* FX1.yaml describes the VP map; fx1/fx1_platform_fpga.h overrides part of it. */",
+             "#if !defined(FX1_PLATFORM_FPGA)"]
     for macro, value in checks.items():
         lines.extend([f"#if {macro} != 0x{value:X}",
                       f'#error "FX1.yaml khong khop BSP: {macro}"', "#endif"])
-    lines.extend(["#ifndef __ASSEMBLER__", '#include "fx1_registers.h"', "#endif", "#endif", ""])
+    lines.extend(["#endif", "#ifndef __ASSEMBLER__", '#include "fx1_registers.h"', "#endif", "#endif", ""])
     header = directory / "FX1.h"
     alias = directory / "mcu_device.h"
     header.write_text("\n".join(lines), encoding="utf-8")

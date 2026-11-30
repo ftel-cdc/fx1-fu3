@@ -10,8 +10,19 @@ config NEON_MDF_NET
 
 if NEON_MDF_NET
 
+config NEON_MDF_NET_NO_SYS
+    bool "Bare metal (lwIP NO_SYS=1, polled, no FreeRTOS)"
+    default n
+    help
+        lwIP without an OS: no tcpip thread, sockets or netconn; the
+        application's main loop calls neon_net_poll() every few ms and uses
+        the raw/altcp APIs. No interrupt is used, so it also runs where the
+        Ethernet and timer interrupts are not wired (FX1_FPGA bring-up
+        image). Code is much smaller (no sequential APIs, no kernel).
+
 config NEON_MDF_NET_TCPIP_PRIORITY
     int "tcpip thread priority"
+    depends on !NEON_MDF_NET_NO_SYS
     default 3
     range 1 31
     help
@@ -21,6 +32,7 @@ config NEON_MDF_NET_TCPIP_PRIORITY
 
 config NEON_MDF_NET_TCPIP_STACK_BYTES
     int "tcpip thread stack (bytes)"
+    depends on !NEON_MDF_NET_NO_SYS
     default 4096
     range 2048 65536
 

@@ -86,6 +86,12 @@ typedef struct {
     uint32_t interrupts;
     uint32_t late_writebacks;
     uint32_t recoveries;
+    /* MAC RMON counters (line side, read live; 0 before the first start). */
+    uint32_t mac_tx_frames;     /**< RMON_TX_PKTS: frames the MAC put on the line. */
+    uint32_t mac_rx_frames;     /**< RMON_RX_PKTS: frames seen on the line, good and bad. */
+    uint32_t mac_rx_crc_errors; /**< RMON_RX_CRC_ALIGN_ERR: bad FCS (RMII timing, clock, cable). */
+    uint32_t mac_rx_filtered;   /**< RMON_RX_FILTER_DROP: addressed to another station. */
+    uint32_t mac_rx_dropped;    /**< RMON_RX_DROP_EVENTS: no RX FIFO space or descriptor. */
 } neon_eth_stats_t;
 
 typedef void (*neon_eth_rx_callback_t)(void *context, const uint8_t *frame, uint32_t size_bytes,

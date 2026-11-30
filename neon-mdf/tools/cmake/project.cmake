@@ -57,7 +57,7 @@ include(${NEON_MDF_PATH}/cmake/fu2_image.cmake)
 # that yet).
 function(neon_mdf_add_executable name)
   add_executable(${name} ${ARGN})
-  if(NEON_MDF_TARGET STREQUAL "FX1")
+  if(NEON_MDF_TARGET_${NEON_MDF_TARGET}_FAMILY STREQUAL "FX1")
     set_target_properties(${name} PROPERTIES SUFFIX ".elf")
   endif()
   target_link_libraries(${name} PRIVATE neon_mdf_driver)

@@ -1,9 +1,10 @@
 /**
  * @file    neon_net_port.c
- * @brief   lwIP platform services on FX1: random numbers, errno, diagnostics, assertions.
+ * @brief   lwIP platform services on FX1: random numbers, errno, diagnostics, assertions, time.
  * @details The FX1 image links no C library. errno follows the running FreeRTOS task when the
  *          application sets configUSE_POSIX_ERRNO (the kernel swaps FreeRTOS_errno at each context
- *          switch); otherwise one shared value is used.
+ *          switch); otherwise one shared value is used. Bare metal (NO_SYS) also takes sys_now()
+ *          from here: milliseconds of fx1_mtime() (CLINT on the VP, mcycle on the FPGA image).
  */
 
 /*==================================================================================================
@@ -11,8 +12,12 @@
 ==================================================================================================*/
 #include "arch/cc.h"
 #include "neon_net_port_internal.h"
+#include "lwip/opt.h"
+#include "lwip/sys.h"
+#if !NO_SYS
 #include "FreeRTOS.h"
 #include "task.h"
+#endif
 #include "fx1_fw.h"
 #include <stdarg.h>
 #include <stddef.h>
@@ -45,7 +50,7 @@ typedef struct {
 *                                        LOCAL VARIABLES
 ==================================================================================================*/
 static uint32_t port_rand_state;
-#if (configUSE_POSIX_ERRNO == 1)
+#if !NO_SYS && (configUSE_POSIX_ERRNO == 1)
 /* Defined by tasks.c, swapped at every context switch; no kernel header declares it. */
 extern int FreeRTOS_errno;
 #else
@@ -75,7 +80,9 @@ void neon_net_port_seed(const uint8_t *bytes, uint32_t size_bytes) {
 
 /** @copydoc neon_net_port_rand */
 uint32_t neon_net_port_rand(void) {
+#if !NO_SYS
     taskENTER_CRITICAL();
+#endif
     uint32_t x = port_rand_state;
     if (x == 0U) {
         x = (uint32_t)fx1_mtime() | 1U;
@@ -85,9 +92,34 @@ uint32_t neon_net_port_rand(void) {
     x ^= x >> 17;
     x ^= x << 5;
     port_rand_state = x;
+#if !NO_SYS
     taskEXIT_CRITICAL();
+#endif
     return x;
 }
+
+#if NO_SYS
+/**
+ * @brief lwIP NO_SYS time base.
+ * @return Milliseconds, wrapping at 2^32 (lwIP compares differences).
+ * @note Accumulates 32-bit mtime deltas (no 64-bit division, no libgcc): needs a call at least every
+ *       2^32 ticks (214 s on the VP, 42 s on the FPGA image), which the polling loop gives.
+ */
+u32_t sys_now(void) {
+    static uint32_t now_ms;
+    static uint32_t last_ticks;
+    static uint32_t pending_ticks;
+    const uint32_t ticks = (uint32_t)fx1_mtime();
+    pending_ticks += ticks - last_ticks;
+    last_ticks = ticks;
+    if (pending_ticks >= FX1_MTIME_HZ / 1000U) {
+        const uint32_t elapsed_ms = pending_ticks / (FX1_MTIME_HZ / 1000U);
+        now_ms += elapsed_ms;
+        pending_ticks -= elapsed_ms * (FX1_MTIME_HZ / 1000U);
+    }
+    return now_ms;
+}
+#endif
 
 /** @copydoc neon_net_port_printf */
 void neon_net_port_printf(const char *format, ...) {
@@ -137,7 +169,7 @@ void neon_net_port_assert(const char *message, const char *file, int line) {
  * @return Address of the running task's errno (configUSE_POSIX_ERRNO) or of a shared one.
  */
 int *__errno(void) {
-#if (configUSE_POSIX_ERRNO == 1)
+#if !NO_SYS && (configUSE_POSIX_ERRNO == 1)
     return &FreeRTOS_errno;
 #else
     return &port_errno;

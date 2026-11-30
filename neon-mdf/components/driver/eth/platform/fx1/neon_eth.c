@@ -142,7 +142,10 @@ neon_status_t neon_eth_probe(neon_eth_handle_t *handle, neon_eth_info_t *info) {
     }
     info->mac_id = fx1_read32(ETH_CSR(ETH_ID));
     info->build_config = fx1_read32(ETH_CSR(ETH_DMA_BUILDCFG));
-    if (info->mac_id != ETH_MAC_ID || info->build_config != ETH_DRV_BUILDCFG) {
+    /* AXI data width 32 (VP) or 64 bits (fx1_v2_fpga), the rest as the reference core expects. */
+    const uint32_t width_log2 = info->build_config & 0x1FU;
+    if (info->mac_id != ETH_MAC_ID || (info->build_config & ~0x1FUL) != (ETH_DRV_BUILDCFG & ~0x1FUL) ||
+        (width_log2 != 5U && width_log2 != 6U)) {
         return NEON_ERROR;
     }
     eth_release_mdio();
@@ -349,6 +352,14 @@ neon_status_t neon_eth_get_stats(const neon_eth_handle_t *handle, neon_eth_stats
     stats->interrupts = handle->interrupts;
     stats->late_writebacks = handle->mac.c.wb_timeouts;
     stats->recoveries = handle->mac.c.recoveries;
+    /* The counters run once the reference core released RMON (first start); reads have no side
+     * effect because RMON_CTRL.READ_CLEAR_EN stays 0 (fx1_eth_start). */
+    const int counting = handle->mac.state != FX1_ETH_UNINIT;
+    stats->mac_tx_frames = counting ? fx1_read32(ETH_CSR(RMON_TX_PKTS)) : 0U;
+    stats->mac_rx_frames = counting ? fx1_read32(ETH_CSR(RMON_RX_PKTS)) : 0U;
+    stats->mac_rx_crc_errors = counting ? fx1_read32(ETH_CSR(RMON_RX_CRC_ALIGN_ERR)) : 0U;
+    stats->mac_rx_filtered = counting ? fx1_read32(ETH_CSR(RMON_RX_FILTER_DROP)) : 0U;
+    stats->mac_rx_dropped = counting ? fx1_read32(ETH_CSR(RMON_RX_DROP_EVENTS)) : 0U;
     return NEON_OK;
 }
 
@@ -397,6 +408,10 @@ static neon_status_t eth_status(int result) {
 }
 
 static uint32_t eth_mask_irq(void) {
+#if !FX1_HAS_INTERRUPTS
+    /* No PLIC (FPGA image): the owner polls; nothing to mask or restore. */
+    return 0U;
+#endif
     uint32_t saved = SDK_IRQ_EnterCritical();
     uint32_t enabled = fx1_read32(FX1_PLIC_BASE + FX1_PLIC_ENABLE_OFF) & (1UL << FX1_IRQ_ETH);
     SDK_IRQ_Disable((int32_t)FX1_IRQ_ETH);
