@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the VP until the firmware reports inference PASS or FAIL."""
+"""Run the VP_FX1_V2.0 inference firmware and collect graph outputs."""
 from __future__ import annotations
 
 import os
@@ -9,55 +9,77 @@ import signal
 import subprocess
 import sys
 
-here = Path(__file__).resolve().parent
-app_root = here
-vp_dir = app_root / "platform/virtual_platform/fx1/vp/bin/VP_FX1_V2.0"
-vp_bin = vp_dir / "vp_fx1_full_soc"
-model = (app_root / "models/"
-         "mobilenet_nano_qat_int8_nchw_native/mobilenet_nano_qat_int8.nsm")
-out_dir = Path(os.getenv("NEON_FX1_V2_OUT_DIR",
-                         str(app_root / "build/FX1_V2_RUNTIME")))
-firmware = out_dir / "neon_graph_vp_v2.elf"
-log_path = out_dir / "vp_neon_graph.log"
-output_path = out_dir / "output.bin"
-output_values = None
-output_hash = None
-fragment_ends: list[tuple[int, int]] = []
+APP_ROOT = Path(__file__).resolve().parent
+VP_DIR = APP_ROOT / "platform/virtual_platform/fx1/vp/bin/VP_FX1_V2.0"
+VP_BIN = VP_DIR / "vp_fx1_full_soc"
+MODEL = Path(os.getenv("NEON_MODEL_NSM", str(APP_ROOT / "models/yolov8n_full_integer_quant.nsm"))).resolve()
+RGB_ENV = os.getenv("NEON_RUNTIME_INPUT_RGB", "").strip()
+RGB_INPUT = Path(RGB_ENV).resolve() if RGB_ENV else None
+OUT_DIR = Path(os.getenv("NEON_FX1_V2_OUT_DIR", str(APP_ROOT / "build/FX1_V2_RUNTIME"))).resolve()
+FIRMWARE = OUT_DIR / "neon_graph_vp_v2.elf"
+LOG_PATH = OUT_DIR / "vp_neon_graph.log"
 
-if not vp_bin.is_file() or not model.is_file() or not firmware.is_file():
-    print(f"Missing run input: vp={vp_bin} model={model} fw={firmware}", file=sys.stderr)
-    sys.exit(2)
+def fail(message: str) -> "None":
+    print(f"ERROR: {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+if not VP_BIN.is_file() or not MODEL.is_file() or not FIRMWARE.is_file():
+    fail(f"Missing run input: vp={VP_BIN} model={MODEL} fw={FIRMWARE}")
+if RGB_INPUT is None or not RGB_INPUT.is_file() or RGB_INPUT.stat().st_size != 640 * 640 * 3:
+    fail("RUNTIME_INPUT_RGB must point to a 640x640x3 RGB888 frame (1,228,800 bytes)")
+
+model_bytes = MODEL.stat().st_size
+with MODEL.open("rb") as model_file:
+    model_header = model_file.read(96)
+if len(model_header) != 96 or model_header[:8] != b"NEONGRF\0":
+    fail(f"Model has no valid 96-byte NEONGRF header: {MODEL}")
+declared_bytes = int.from_bytes(model_header[88:96], byteorder="little")
+if declared_bytes != model_bytes:
+    fail(f"Model header size {declared_bytes} does not match file size {model_bytes}: {MODEL}")
+
+print(f"VP: {VP_BIN}")
+print(f"Firmware: {FIRMWARE}")
+print(f"Model ELF PT_LOAD: {MODEL} ({model_bytes} bytes at BLOB 0x8C000000)")
+print(f"RGB ELF PT_LOAD: {RGB_INPUT} (1,228,800 bytes at CDC_RAW_IN0 0x81000000)")
 
 env = os.environ.copy()
-env["LD_LIBRARY_PATH"] = str(vp_dir) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
-cmd = [str(vp_bin), "-c", "default.yaml", "--fw", str(firmware),
-       "--int-flash", str(model), "--quantum", os.getenv("VP_QUANTUM", "5000"),
-       "--sim-ms", os.getenv("VP_SIM_MS", "20000000")]
+env["LD_LIBRARY_PATH"] = str(VP_DIR) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+cmd = [
+    str(VP_BIN), "-c", "default.yaml", "--fw", str(FIRMWARE),
+    "--quantum", os.getenv("VP_QUANTUM", "5000"),
+    "--sim-ms", os.getenv("VP_SIM_MS", "20000000"),
+]
 
-log_path.parent.mkdir(parents=True, exist_ok=True)
-proc = subprocess.Popen(cmd, cwd=vp_dir, env=env, stdout=subprocess.PIPE,
+OUT_DIR.mkdir(parents=True, exist_ok=True)
+proc = subprocess.Popen(cmd, cwd=VP_DIR, env=env, stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT, text=True, bufsize=1)
+fragment_ends: list[tuple[int, int]] = []
+output_markers: dict[int, tuple[int, int, int]] = {}
+graph_info: tuple[int, int, int] | None = None
 verdict = None
-with log_path.open("w", encoding="utf-8") as log:
+
+with LOG_PATH.open("w", encoding="utf-8") as log:
     assert proc.stdout is not None
     for line in proc.stdout:
         print(line, end="", flush=True)
         log.write(line)
         log.flush()
-        match = re.search(r"\[NEON_E2E\] FRAGMENT_END index=(\d+) status=(\d+) bytes=(\d+)", line)
+        match = re.search(r"\[NEON_RT_NPU_E2E\] FRAGMENT_END index=(\d+) status=(\d+) bytes=(\d+)", line)
         if match:
             fragment_ends.append((int(match.group(1)), int(match.group(2))))
+        match = re.search(r"\[NEON_RT_NPU_E2E\] GRAPH_INFO fragments=(\d+) inputs=(\d+) outputs=(\d+)", line)
+        if match:
+            graph_info = tuple(map(int, match.groups()))
         match = re.search(
-            r"\[NEON_E2E\] OUTPUT_OK addr=0x82000000 bytes=2 values=(-?\d+) (-?\d+) hash=(\d+)",
-            line,
+            r"\[NEON_RT_NPU_E2E\] OUTPUT_OK index=(\d+) addr=(\d+) bytes=(\d+) hash=(\d+)", line
         )
         if match:
-            output_values = (int(match.group(1)), int(match.group(2)))
-            output_hash = int(match.group(3))
-        if "[NEON_E2E] PASS " in line:
+            index, address, byte_count, digest = map(int, match.groups())
+            output_markers[index] = (address, byte_count, digest)
+        if "[NEON_RT_NPU_E2E] PASS " in line:
             verdict = "PASS"
             break
-        if "[NEON_E2E] FAIL " in line:
+        if "[NEON_RT_NPU_E2E] FAIL " in line:
             verdict = "FAIL"
             break
 
@@ -68,36 +90,24 @@ with log_path.open("w", encoding="utf-8") as log:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-
     if verdict is None:
         proc.wait()
 
 if verdict == "PASS":
-    expected_fragments = [(i, 0) for i in range(10)]
-    if fragment_ends != expected_fragments:
-        print(f"Fragment completion sequence mismatch: {fragment_ends}", file=sys.stderr)
-        sys.exit(1)
-    if output_values is None or output_hash is None:
-        print("VP reported PASS without a parseable output marker", file=sys.stderr)
-        sys.exit(1)
-    output_bytes = bytes(value & 0xFF for value in output_values)
-    actual_hash = 2166136261
-    for byte in output_bytes:
-        actual_hash = ((actual_hash ^ byte) * 16777619) & 0xFFFFFFFF
-    if actual_hash != output_hash:
-        print(f"Output hash mismatch: UART={output_hash} host={actual_hash}", file=sys.stderr)
-        sys.exit(1)
-    output_path.write_bytes(output_bytes)
-    values_path = out_dir / "output_int8.txt"
-    values_path.write_text(
-        f"address=0x82000000\nshape=[1,2]\ndtype=int8\nvalues={output_values[0]},{output_values[1]}\n"
-        f"fnv1a=0x{output_hash:08x}\n",
-        encoding="utf-8",
-    )
-    print(f"Saved output bytes from DDR 0x82000000 to {output_path}")
-    print(f"Decoded int8 output: {output_values}; details: {values_path}")
-    print(f"All 10 fragments completed; VP log: {log_path}")
-    sys.exit(0)
-print(f"VP did not report inference PASS (verdict={verdict}, exit={proc.returncode}); log: {log_path}",
+    if graph_info is None:
+        fail("VP reported PASS without graph metadata")
+    fragment_count, input_count, output_count = graph_info
+    if input_count != 1 or fragment_ends != [(i, 0) for i in range(fragment_count)]:
+        fail(f"Fragment completion sequence mismatch: {fragment_ends}")
+    if sorted(output_markers) != list(range(output_count)):
+        fail(f"Output marker sequence mismatch: {output_markers}")
+    for index, (address, byte_count, digest) in sorted(output_markers.items()):
+        if not byte_count or address < 0x82000000 or address + byte_count > 0x84000000:
+            fail(f"Invalid output buffer marker: index={index}, addr={address}, bytes={byte_count}")
+        print(f"Output {index}: DDR 0x{address:08x}, {byte_count} bytes, FNV-1a 0x{digest:08x}")
+    print(f"All {fragment_count} fragments completed; VP log: {LOG_PATH}")
+    raise SystemExit(0)
+
+print(f"VP did not report inference PASS (verdict={verdict}, exit={proc.returncode}); log: {LOG_PATH}",
       file=sys.stderr)
-sys.exit(1)
+raise SystemExit(1)

@@ -1,5 +1,6 @@
-/* Application tuning; RAW12 input, strided NV12 output in per-frame DDR slots. */
+/* Application tuning; RAW12 input, NV12 preview or NEON RGB888 runtime input. */
 #include "fx1_fw.h"
+#include "fx1/fx1_memory_map.h"
 #include "pipeline/ftel_isp_stream.h"
 #include "profile.h"
 #ifdef NEON_MDF_HAS_ISP_3A
@@ -16,15 +17,39 @@ static ftel_isp_auto_controls_t effective;
 #endif
 #define WIDTH 2688u
 #define HEIGHT 1520u
-#define RAW_BASE 0x81000000u
+#define RAW_SLOT_BYTES 0x00800000u
+#define RUNTIME_RGB_WIDTH 640u
+#define RUNTIME_RGB_HEIGHT 640u
+#define RUNTIME_RGB_STRIDE (RUNTIME_RGB_WIDTH * 3u)
+#define RUNTIME_RGB_SLOT_BYTES (RUNTIME_RGB_WIDTH * RUNTIME_RGB_HEIGHT * 3u)
+#ifndef FX1_ISP_RUNTIME_RGB_OUTPUT
+#define FX1_ISP_RUNTIME_RGB_OUTPUT 0
+#endif
+#if FX1_ISP_RUNTIME_RGB_OUTPUT
+#define RAW_BASE FX1_FW_TEST_AREA_BASE
+#define OUTPUT_BASE FX1_CDC_RAW_IN0_BASE
+#define OUTPUT_SLOT_BYTES RUNTIME_RGB_SLOT_BYTES
+#define OUTPUT_CHANNEL 2u
+#else
+#define RAW_BASE FX1_FW_RAW_BUF_BASE
 #define OUTPUT_BASE 0x88000000u
-#define SLOT_BYTES 0x00800000u
+#define OUTPUT_SLOT_BYTES RAW_SLOT_BYTES
+#define OUTPUT_CHANNEL 0u
+#endif
 #ifndef FRAME_COUNT
 #define FRAME_COUNT 2u
 #endif
-_Static_assert(WIDTH * HEIGHT * 2u < SLOT_BYTES, "RAW slot capacity");
-_Static_assert(RAW_BASE + 4u * SLOT_BYTES <= FX1_FW_YUV_BUF_BASE, "RAW region");
-_Static_assert(OUTPUT_BASE + 4u * SLOT_BYTES < FX1_FW_TEST_AREA_BASE, "output region");
+_Static_assert(WIDTH * HEIGHT * 2u <= RAW_SLOT_BYTES, "RAW slot capacity");
+#if FX1_ISP_RUNTIME_RGB_OUTPUT
+_Static_assert((uint64_t)RAW_BASE + 4u * RAW_SLOT_BYTES <= FX1_DDR_END,
+               "ISP RAW source slots must fit in DDR");
+_Static_assert((uint64_t)OUTPUT_BASE + 4u * OUTPUT_SLOT_BYTES <=
+               (uint64_t)FX1_CDC_RAW_IN0_BASE + FX1_CDC_RAW_IN0_SIZE / 2u,
+               "ISP RGB888 slots must not overlap the runtime preprocessing window");
+#else
+_Static_assert(RAW_BASE + 4u * RAW_SLOT_BYTES <= FX1_FW_YUV_BUF_BASE, "RAW region");
+_Static_assert(OUTPUT_BASE + 4u * OUTPUT_SLOT_BYTES < FX1_FW_TEST_AREA_BASE, "output region");
+#endif
 static uint64_t time_us(void *unused)
 {
     (void)unused;
@@ -42,6 +67,14 @@ int main(void)
     cfg.ifmt = (ifmt_config_t){WIDTH, HEIGHT, BAYER_BGGR, INPUT_DEPTH_RAW12};
     output_get_default_config(&cfg.output, WIDTH, HEIGHT);
     apply_profile(&cfg);
+#if FX1_ISP_RUNTIME_RGB_OUTPUT
+    /* Use the complete Bayer frame and resize it to the model's square RGB input. */
+    cfg.output.channel[0].enable = false;
+    cfg.output.channel[2].enable = true;
+    cfg.output.channel[2].crop.enable = false;
+    cfg.output.channel[2].resizer.enable = true;
+    cfg.output.channel[2].resizer.preset = 16u; /* 640x640 */
+#endif
 #ifdef NEON_MDF_HAS_ISP_3A
     uint32_t auto_flags = 0u;
 #if FX1_3A_REPLAY
@@ -66,18 +99,29 @@ int main(void)
     fx1_puts("[INFO] Application tuning via Neon legacy APIs\n");
 
     show("FRAME_COUNT", FRAME_COUNT);
+    show("RAW_INPUT_BASE", RAW_BASE);
     output_geometry_t geometry[3];
     for (unsigned c = 0; c < 3; ++c)
         if (output_compute_geometry(&cfg.output.channel[c], c, WIDTH, HEIGHT, &geometry[c]) != ISP_OK)
             return 1;
     dma_get_default_config(&cfg.dma, WIDTH, geometry);
     cfg.dma.input_stride = WIDTH * 2u;
+#if FX1_ISP_RUNTIME_RGB_OUTPUT
+    cfg.dma.output[2].y_stride = RUNTIME_RGB_STRIDE;
+    cfg.dma.output[2].uv_stride = 0u;
+    for (unsigned slot = 0; slot < 4; ++slot) {
+        cfg.dma.input[slot] = RAW_BASE + slot * RAW_SLOT_BYTES;
+        cfg.dma.output[2].y[slot] = OUTPUT_BASE + slot * OUTPUT_SLOT_BYTES;
+        cfg.dma.output[2].uv[slot] = 0u;
+    }
+#else
     cfg.dma.output[0].y_stride = cfg.dma.output[0].uv_stride = WIDTH;
     for (unsigned slot = 0; slot < 4; ++slot) {
-        cfg.dma.input[slot] = RAW_BASE + slot * SLOT_BYTES;
-        cfg.dma.output[0].y[slot] = OUTPUT_BASE + slot * SLOT_BYTES;
+        cfg.dma.input[slot] = RAW_BASE + slot * RAW_SLOT_BYTES;
+        cfg.dma.output[0].y[slot] = OUTPUT_BASE + slot * OUTPUT_SLOT_BYTES;
         cfg.dma.output[0].uv[slot] = cfg.dma.output[0].y[slot] + 0x00400000u;
     }
+#endif
     isp_wait_t wait = {time_us, NULL, 2000000, 10000000};
     isp_init_result_t init;
     isp_status_t st = isp_init(&cfg, &wait, &init);
@@ -118,31 +162,32 @@ int main(void)
     }
     fx1_puts("[PASS] WB/DG/CCM profile readback\n");
     fx1_dma_prepare((void *)(uintptr_t)RAW_BASE, WIDTH * HEIGHT * 2u, FX1_DMA_TO_DEVICE);
-    fx1_dma_prepare((void *)(uintptr_t)OUTPUT_BASE, SLOT_BYTES, FX1_DMA_FROM_DEVICE);
+    fx1_dma_prepare((void *)(uintptr_t)OUTPUT_BASE, OUTPUT_SLOT_BYTES, FX1_DMA_FROM_DEVICE);
     isp_stream_t stream = {0};
     st = isp_stream_start(&stream, &cfg, &wait);
     show("START_STATUS", st);
     if (st != ISP_OK) return 4;
-    show("OUTPUT_WIDTH", geometry[0].width);
-    show("OUTPUT_HEIGHT", geometry[0].height);
+    show("OUTPUT_WIDTH", geometry[OUTPUT_CHANNEL].width);
+    show("OUTPUT_HEIGHT", geometry[OUTPUT_CHANNEL].height);
     for (unsigned index = 0; index < FRAME_COUNT; ++index) {
         unsigned slot = index & 3u;
-        fx1_dma_prepare((void *)(uintptr_t)(RAW_BASE + slot * SLOT_BYTES), WIDTH * HEIGHT * 2u, FX1_DMA_TO_DEVICE);
-        fx1_dma_prepare((void *)(uintptr_t)(OUTPUT_BASE + slot * SLOT_BYTES), SLOT_BYTES, FX1_DMA_FROM_DEVICE);
+        fx1_dma_prepare((void *)(uintptr_t)(RAW_BASE + slot * RAW_SLOT_BYTES), WIDTH * HEIGHT * 2u, FX1_DMA_TO_DEVICE);
+        fx1_dma_prepare((void *)(uintptr_t)(OUTPUT_BASE + slot * OUTPUT_SLOT_BYTES), OUTPUT_SLOT_BYTES, FX1_DMA_FROM_DEVICE);
         st = isp_stream_submit(&stream, 0x1000u + index, 1000u + index);
         if (st != ISP_OK) return 5;
         isp_frame_result_t frame;
         st = isp_stream_wait(&stream, &wait, &frame);
         show("WAIT_STATUS", st);
         show("FRAME_SLOT", frame.slot); show("DMA_ERRORS", frame.dma.errors);
-        show("INPUT_COUNT", frame.dma.input_count); show("OUTPUT_COUNT", frame.dma.output_count[0]);
-        show("OUTPUT_TAG", frame.tag[0]);
+        show("INPUT_COUNT", frame.dma.input_count); show("OUTPUT_COUNT", frame.dma.output_count[OUTPUT_CHANNEL]);
+        show("OUTPUT_TAG", frame.tag[OUTPUT_CHANNEL]);
         if (st != ISP_OK || frame.slot != slot ||
             (frame.dma.errors & ~DMA_ERROR_INPUT_PAUSED) ||
-            frame.dma.input_count != index + 1 || frame.dma.output_count[0] != index + 1 ||
-            frame.tag[0] != 0x1000u + index) return 6;
-        uintptr_t completed_output = REG_RD(FX1_ISP_ODMA_Y_ADDR_L0_OFFSET + 16u * slot);
-        fx1_dma_complete((void *)completed_output, SLOT_BYTES, FX1_DMA_FROM_DEVICE);
+            frame.dma.input_count != index + 1 || frame.dma.output_count[OUTPUT_CHANNEL] != index + 1 ||
+            frame.tag[OUTPUT_CHANNEL] != 0x1000u + index) return 6;
+        uintptr_t completed_output = REG_RD(FX1_ISP_ODMA_Y_ADDR_L0_OFFSET +
+                                             0x200u * OUTPUT_CHANNEL + 16u * slot);
+        fx1_dma_complete((void *)completed_output, OUTPUT_SLOT_BYTES, FX1_DMA_FROM_DEVICE);
 #ifdef NEON_MDF_HAS_ISP_3A
         ftel_isp_auto_result_t auto_result;
         uint64_t stats_begin = time_us(NULL);
@@ -178,8 +223,15 @@ int main(void)
     if (isp_stream_stop(&stream, 100000) != ISP_OK) return 8;
     if ((REG_RD(R_BLC_CTRL) & 1u) != (uint32_t)cfg.blc.enable ||
         (REG_RD(R_LSC_CTRL) & 1u) != (uint32_t)cfg.lsc.enable || REG_RD(R_DMA_ERR)) return 9;
+#if FX1_ISP_RUNTIME_RGB_OUTPUT
+    show("RGB888_BASE", REG_RD(FX1_ISP_ODMA_Y_ADDR_L0_OFFSET +
+                               0x200u * OUTPUT_CHANNEL +
+                               16u * ((FRAME_COUNT - 1u) & 3u)));
+    show("RGB888_BYTES", RUNTIME_RGB_SLOT_BYTES);
+#else
     show("NV12_BASE", REG_RD(FX1_ISP_ODMA_Y_ADDR_L0_OFFSET + 16u * ((FRAME_COUNT - 1u) & 3u)));
     show("NV12_BYTES", (uint32_t)geometry[0].width * geometry[0].height * 3u / 2u);
+#endif
 #ifdef NEON_MDF_HAS_ISP_3A
     ftel_isp_auto_reset(&auto_handle);
     fx1_puts("3A_RESULT=PASS\n");

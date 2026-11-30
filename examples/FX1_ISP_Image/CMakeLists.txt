@@ -8,6 +8,8 @@ endif()
 
 neon_mdf_add_executable(fx1_isp_image Src/main.c)
 target_link_libraries(fx1_isp_image PRIVATE neon_mdf_ftel_isp)
+option(FX1_ISP_RUNTIME_RGB_OUTPUT "Write ISP channel-2 RGB888 640x640 frames to CDC_RAW_IN0 for NEON runtime input" OFF)
+target_compile_definitions(fx1_isp_image PRIVATE FX1_ISP_RUNTIME_RGB_OUTPUT=$<BOOL:${FX1_ISP_RUNTIME_RGB_OUTPUT}>)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(FX1_ISP_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/profile/profile.csrw" CACHE FILEPATH "Neon application tuning profile")
 set(_profile_header "${CMAKE_CURRENT_BINARY_DIR}/generated/profile.h")
