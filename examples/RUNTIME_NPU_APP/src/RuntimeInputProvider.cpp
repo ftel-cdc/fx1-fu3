@@ -117,33 +117,6 @@ extern "C" runtime_input_status_t runtime_input_publish_ready(
     return RUNTIME_INPUT_OK;
 }
 
-extern "C" runtime_input_status_t runtime_input_publish_preloaded_rgb888_frame(void)
-{
-    taskENTER_CRITICAL();
-    if (g_state != kFree) {
-        taskEXIT_CRITICAL();
-        return RUNTIME_INPUT_BAD_STATE;
-    }
-    g_state = kWriting;
-    taskEXIT_CRITICAL();
-
-    runtime_input_metadata_t metadata{};
-    metadata.data = reinterpret_cast<void *>(static_cast<uintptr_t>(FX1_CDC_RAW_IN0_BASE));
-    metadata.buffer_bytes = kInputSlotBytes;
-    metadata.data_bytes = kInputSlotBytes;
-    metadata.shape[0] = 1;
-    metadata.shape[1] = kInputHeight;
-    metadata.shape[2] = kInputWidth;
-    metadata.shape[3] = kInputChannels;
-    metadata.row_stride_bytes = kInputRowBytes;
-    metadata.dtype = RUNTIME_INPUT_UINT8;
-    metadata.layout = RUNTIME_INPUT_NHWC;
-    metadata.channel_order = RUNTIME_INPUT_RGB;
-    metadata.quant_scale = 1.0f;
-    metadata.zero_point = 0;
-    return runtime_input_publish_ready(&metadata);
-}
-
 extern "C" runtime_input_status_t runtime_input_wait_ready(TickType_t wait_ticks,
                                                             runtime_input_metadata_t *metadata)
 {

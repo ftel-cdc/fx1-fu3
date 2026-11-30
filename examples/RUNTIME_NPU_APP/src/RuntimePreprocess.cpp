@@ -11,6 +11,8 @@ constexpr uint32_t kInputBytes = RUNTIME_MODEL_INPUT_BYTES;
 constexpr uint32_t kDmaRegionBytes = FX1_CDC_RAW_IN0_SIZE / 2u;
 constexpr uintptr_t kDmaBase = FX1_CDC_RAW_IN0_BASE;
 constexpr uintptr_t kDmaLimit = kDmaBase + kDmaRegionBytes;
+constexpr uintptr_t kPreprocessBase = kDmaLimit;
+constexpr uint32_t kPreprocessCapacityBytes = FX1_CDC_RAW_IN0_SIZE - kDmaRegionBytes;
 
 bool checkedSourceSpan(const runtime_input_metadata_t *source, size_t *span_bytes)
 {
@@ -55,11 +57,8 @@ extern "C" int runtime_preprocess_isp_rgb888_to_nchw(const runtime_input_metadat
         encoding != RUNTIME_MODEL_INPUT_INT8_RGB_OFFSET_128)
         return -4;
 
-    void *workspace = nullptr;
-    uint32_t workspace_bytes = 0;
-    if (runtime_input_get_preprocess_buffer(&workspace, &workspace_bytes) != RUNTIME_INPUT_OK ||
-        !workspace || workspace_bytes < kInputBytes)
-        return -3;
+    if (kPreprocessCapacityBytes < kInputBytes) return -3;
+    void *workspace = reinterpret_cast<void *>(kPreprocessBase);
 
     const uintptr_t destination = reinterpret_cast<uintptr_t>(workspace);
     const uintptr_t source_address = reinterpret_cast<uintptr_t>(source->data);

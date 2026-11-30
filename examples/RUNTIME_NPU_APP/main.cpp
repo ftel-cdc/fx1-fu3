@@ -1,8 +1,14 @@
 #include "neon_npu.h"
 #include "core/NPU_ISA.h"
 #include "runtime/capi/NeonPlatform.h"
-#include "RuntimeInputProvider.h"
 #include "RuntimePreprocess.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+#include "neon_freertos_fx1.h"
+#ifdef __cplusplus
+}
+#endif
 #include <neon/c_runtime_api.h>
 #include <dlpack/dlpack.h>
 #include "fx1_fw.h"
@@ -12,7 +18,6 @@ extern "C" {
 #include "FreeRTOS.h"
 #include "task.h"
 #include "uart.h"
-#include "plic.h"
 }
 
 #include <stddef.h>
@@ -22,10 +27,8 @@ extern "C" {
 extern "C" {
 extern const uint8_t runtime_model_blob_start[];
 extern const uint8_t runtime_model_blob_end[];
-#if defined(NEON_RUNTIME_INPUT_ELF_PRELOAD) && NEON_RUNTIME_INPUT_ELF_PRELOAD
-extern const uint8_t runtime_input_payload_start[];
-extern const uint8_t runtime_input_payload_end[];
-#endif
+extern const uint8_t runtime_input_rgb_start[];
+extern const uint8_t runtime_input_rgb_end[];
 }
 
 namespace {
@@ -37,20 +40,26 @@ constexpr uintptr_t kScratchBase = FX1_CDC_NPU_WORK0_BASE;
 constexpr size_t kScratchBytes = FX1_CDC_NPU_WORK0_SIZE - FX1_HAS_WIN_SIZE;
 constexpr uintptr_t kArenaBase = FX1_ARENA_BASE;
 constexpr size_t kArenaBytes = FX1_ARENA_SIZE;
-constexpr TickType_t kInputReadyTimeout = pdMS_TO_TICKS(60000u);
+constexpr size_t kRgbFrameBytes = 640u * 640u * 3u;
+constexpr uint32_t kRgbStrideBytes = 640u * 3u;
 constexpr uint32_t kMaxGraphIo = NEON_GRAPH_MAX_FRAG_INPUTS;
 
-alignas(16) uint8_t g_runtime_heap[12u * 1024u * 1024u];
+constexpr uintptr_t kRuntimeHeapBase = 0x9F000000u;
+constexpr size_t kRuntimeHeapBytes = 16u * 1024u * 1024u;
+static_assert(kRgbFrameBytes <= FX1_CDC_RAW_IN0_SIZE / 2u,
+              "embedded RGB frame exceeds the CDC_RAW_IN0 source window");
+static_assert(kRuntimeHeapBase + kRuntimeHeapBytes <= FX1_DDR_END,
+              "runtime heap exceeds FX1 V3 DDR");
 size_t g_runtime_heap_used;
 
 void *runtimeAlloc(size_t bytes)
 {
     bytes = (bytes + 15u) & ~size_t(15u);
-    if (bytes == 0 || bytes > sizeof(g_runtime_heap) - g_runtime_heap_used) {
+    if (bytes == 0 || bytes > kRuntimeHeapBytes - g_runtime_heap_used) {
         uart_put_u32("[NEON_RT_NPU_E2E] ERROR heap allocation bytes=", (uint32_t)bytes, "\r\n");
         return nullptr;
     }
-    void *p = g_runtime_heap + g_runtime_heap_used;
+    void *p = reinterpret_cast<void *>(kRuntimeHeapBase + g_runtime_heap_used);
     g_runtime_heap_used += bytes;
     return p;
 }
@@ -64,19 +73,17 @@ void heapRelease(uintptr_t mark)
 void stopFirmware()
 {
     uart_puts("[NEON_RT_NPU_E2E] TEST COMPLETE\r\n");
-    __asm__ volatile("unimp");
-    vTaskDelete(nullptr);
+    fx1_pass();
 }
 
-void fail(const char *where)
+[[noreturn]] void fail(const char *where)
 {
     uart_puts("[NEON_RT_NPU_E2E] FAIL ");
     uart_puts(where);
     uart_puts("\r\n");
     uart_puts(NeonRuntimeGetLastError());
     uart_puts("\r\n");
-    __asm__ volatile("unimp");
-    vTaskDelete(nullptr);
+    fx1_fail(0x4E50u);
 }
 
 uint32_t fnv1a(const uint8_t *p, size_t n)
@@ -176,7 +183,7 @@ void fragmentProgress(void *, uint32_t frag_idx, int32_t phase, int32_t status,
 
 void inferenceTask(void *)
 {
-    uart_puts("[NEON_RT_NPU_E2E] VP_FX1_V2.0 graph inference start\r\n");
+    uart_puts("[NEON_RT_NPU_E2E] VP_FX1_V3.0 graph inference start\r\n");
     static const uint8_t kGraphMagic[8] = {'N','E','O','N','G','R','F',0};
     const uintptr_t model_start = reinterpret_cast<uintptr_t>(runtime_model_blob_start);
     const uintptr_t model_end = reinterpret_cast<uintptr_t>(runtime_model_blob_end);
@@ -285,35 +292,37 @@ void inferenceTask(void *)
         fail("NeonGraphPrepare");
         return;
     }
-#if defined(NEON_RUNTIME_INPUT_ELF_PRELOAD) && NEON_RUNTIME_INPUT_ELF_PRELOAD
-    if (reinterpret_cast<uintptr_t>(runtime_input_payload_start) != FX1_CDC_RAW_IN0_BASE ||
-        static_cast<size_t>(runtime_input_payload_end - runtime_input_payload_start) !=
-            RUNTIME_MODEL_INPUT_BYTES) {
-        fail("ELF RGB input segment is not at CDC_RAW_IN0 or has the wrong size");
+    const uintptr_t rgb_start = reinterpret_cast<uintptr_t>(runtime_input_rgb_start);
+    const uintptr_t rgb_end = reinterpret_cast<uintptr_t>(runtime_input_rgb_end);
+    if (rgb_start != FX1_CDC_RAW_IN0_BASE || rgb_end <= rgb_start ||
+        rgb_end - rgb_start != kRgbFrameBytes) {
+        fail("ELF RGB input segment is not 640x640x3 at CDC_RAW_IN0");
         return;
     }
-    if (runtime_input_publish_preloaded_rgb888_frame() != RUNTIME_INPUT_OK) {
-        fail("could not publish the RGB888 frame loaded into CDC_RAW_IN0");
-        return;
-    }
-    uart_puts("[NEON_RT_NPU_E2E] input source=VP ELF load segment at CDC_RAW_IN0\r\n");
-#endif
     runtime_input_metadata_t input_metadata{};
-    if (runtime_input_wait_ready(kInputReadyTimeout, &input_metadata) != RUNTIME_INPUT_OK) {
-        fail("timed out waiting for ISP/VPU input-ready notification");
-        return;
-    }
+    input_metadata.data = const_cast<uint8_t *>(runtime_input_rgb_start);
+    input_metadata.buffer_bytes = FX1_CDC_RAW_IN0_SIZE / 2u;
+    input_metadata.data_bytes = static_cast<uint32_t>(kRgbFrameBytes);
+    input_metadata.shape[0] = 1u;
+    input_metadata.shape[1] = 640u;
+    input_metadata.shape[2] = 640u;
+    input_metadata.shape[3] = 3u;
+    input_metadata.row_stride_bytes = kRgbStrideBytes;
+    input_metadata.dtype = RUNTIME_INPUT_UINT8;
+    input_metadata.layout = RUNTIME_INPUT_NHWC;
+    input_metadata.channel_order = RUNTIME_INPUT_RGB;
+    input_metadata.quant_scale = 1.0f;
+    input_metadata.zero_point = 0;
     void *model_input_data = nullptr;
     size_t model_input_bytes = 0;
     size_t source_span = 0;
     const int preprocess_status = runtime_preprocess_isp_rgb888_to_nchw(
         &input_metadata, input_encoding, &model_input_data, &model_input_bytes, &source_span);
     if (preprocess_status != 0) {
-        (void)runtime_input_release();
-        fail("ISP input does not match fixed RGB888 640x640 contract or NCHW preprocessing failed");
+        fail("embedded RGB input does not match the 640x640 contract or preprocessing failed");
         return;
     }
-    uart_put_u32("[NEON_RT_NPU_E2E] INPUT_READY source=ELF/ISP RGB addr=",
+    uart_put_u32("[NEON_RT_NPU_E2E] INPUT_READY source=ELF PT_LOAD RGB addr=",
                  static_cast<uint32_t>(reinterpret_cast<uintptr_t>(input_metadata.data)), "");
     uart_put_u32(" bytes=", static_cast<uint32_t>(source_span), "");
     uart_put_u32(" model_tensor_addr=", static_cast<uint32_t>(reinterpret_cast<uintptr_t>(model_input_data)), "");
@@ -331,12 +340,7 @@ void inferenceTask(void *)
 
     uart_puts("[NEON_RT_NPU_E2E] prepared; running graph fragments\r\n");
     if (NeonGraphRun(graph, inputs, info.num_inputs, outputs, info.num_outputs) != 0) {
-        (void)runtime_input_release();
         fail("NeonGraphRun");
-        return;
-    }
-    if (runtime_input_release() != RUNTIME_INPUT_OK) {
-        fail("failed to release ISP/VPU input buffer after graph execution");
         return;
     }
 
@@ -351,7 +355,7 @@ void inferenceTask(void *)
 
     NeonGraphFree(graph);
     npu.close();
-    uart_puts("[NEON_RT_NPU_E2E] PASS (all graph fragments completed with ISP/VPU input)\r\n");
+    uart_puts("[NEON_RT_NPU_E2E] PASS (all graph fragments completed with embedded ISP RGB input)\r\n");
     stopFirmware();
 }
 } // namespace
@@ -384,38 +388,35 @@ extern "C" int _write(int, const char *p, int n)
     if (p) for (int i = 0; i < n; ++i) uart_putc(p[i]);
     return n;
 }
+extern "C" {
+void *__dso_handle = nullptr;
+void _exit(int status) { fx1_exit(status); }
+int _kill(int, int) { return -1; }
+int _getpid(void) { return 1; }
+}
 
 extern "C" int main(void)
 {
-    plic_init();
-    uart_init();
+    NEON_FX1_FreeRTOS_Init();
     uart_puts("[NEON_RT_NPU_E2E] MDF runtime firmware booted\r\n");
-    uart_puts("[NEON_RT_NPU_E2E] input source is the optional RGB ELF segment at CDC_RAW_IN0\r\n");
-    if (xTaskCreate(inferenceTask, "neon_graph", 8192, nullptr, 1, nullptr) != pdPASS) {
-        uart_puts("[NEON_RT_NPU_E2E] FAIL xTaskCreate\r\n");
-        for (;;) {}
+    uart_puts("[NEON_RT_NPU_E2E] input source: embedded ISP RGB frame at CDC_RAW_IN0\r\n");
+    if (xTaskCreate(inferenceTask, "neon_graph", 8192, nullptr, 2, nullptr) != pdPASS) {
+        fx1_fail(0x4E51u);
     }
     vTaskStartScheduler();
-    uart_puts("[NEON_RT_NPU_E2E] FAIL scheduler returned\r\n");
-    for (;;) {}
+    fx1_fail(0x4E52u);
 }
 
-extern "C" void vApplicationIdleHook(void) { __asm__ volatile("wfi"); }
-extern "C" void vApplicationStackOverflowHook(TaskHandle_t, char *name)
+extern "C" __attribute__((weak)) void vApplicationIdleHook(void) { __asm__ volatile("wfi"); }
+extern "C" __attribute__((weak)) void vApplicationStackOverflowHook(TaskHandle_t, char *name)
 {
     portDISABLE_INTERRUPTS();
     uart_puts2("[NEON_RT_NPU_E2E] FAIL stack overflow: ", name);
     for (;;) {}
 }
-extern "C" void vApplicationMallocFailedHook(void)
+extern "C" __attribute__((weak)) void vApplicationMallocFailedHook(void)
 {
     portDISABLE_INTERRUPTS();
     uart_puts("[NEON_RT_NPU_E2E] FAIL FreeRTOS allocation\r\n");
-    for (;;) {}
-}
-extern "C" void vAssertCalled(const char *, int)
-{
-    portDISABLE_INTERRUPTS();
-    uart_puts("[NEON_RT_NPU_E2E] FAIL assert\r\n");
     for (;;) {}
 }

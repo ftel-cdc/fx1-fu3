@@ -57,8 +57,6 @@ runtime_input_status_t runtime_input_get_preprocess_buffer(void **buffer,
 runtime_input_status_t runtime_input_cancel_write(void);
 /* Call from task context after DMA completion; metadata is copied into the mailbox. */
 runtime_input_status_t runtime_input_publish_ready(const runtime_input_metadata_t *metadata);
-/* VP replay adapter: publish the RGB888 frame loaded into CDC_RAW_IN0. */
-runtime_input_status_t runtime_input_publish_preloaded_rgb888_frame(void);
 /* Runtime blocks until the producer publishes a completed frame, then holds its lease. */
 runtime_input_status_t runtime_input_wait_ready(TickType_t wait_ticks,
                                                 runtime_input_metadata_t *metadata);
