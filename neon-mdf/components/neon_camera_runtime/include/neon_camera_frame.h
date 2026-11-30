@@ -2,11 +2,13 @@
 #define NEON_CAMERA_FRAME_H
 #include "isp/neon_isp_session.h"
 #include "neon_camera_controls.h"
+#include "neon_camera_profiles.h"
 typedef struct {
-    uint64_t generation, lease;
-    uint8_t slot;
+    uint64_t generation, lease, request_serial;
+    uint8_t slot, input_slot;
     neon_isp_frame_identity_t identity;
     neon_camera_controls_t effective, proposed;
+    neon_camera_profile_lease_t profile_payload;
     uint32_t requested_target, observed_applied_frame, recovery_sequence;
     bool requested_target_valid, observed_applied_valid, recovery_sequence_valid;
     bool replay;

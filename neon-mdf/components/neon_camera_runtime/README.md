@@ -1,126 +1,130 @@
-# Camera Runtime FX1
+# Camera runtime — ABI 3, 30/11/2026
 
-Cập nhật 27/11/2026: session core, register backend **scalar profile tối thiểu** và
-camera FreeRTOS worker đã có implementation. IRQ integration vẫn **IN_PROGRESS**:
-chưa có bằng chứng xử lý ảnh end-to-end trên MAS v1.07 hardware/VP tương thích.
-Không coi các capability trong hợp đồng backend là kết quả kiểm chứng silicon.
+Production có một session core, một FreeRTOS camera service và một owner ISP.
+Không còn API/service orchestration compatibility hoặc simulation trong firmware.
+Tình trạng nghiệm thu và dependencies: [FX1_CAMERA_RUNTIME_PROGRESS.md](../../../guide/FX1_CAMERA_RUNTIME_PROGRESS.md).
 
-## Phạm vi implementation
+## Streaming và ownership
 
-- Core ở `src/`, public headers ở `include/`; không include FreeRTOS hoặc MMIO.
-  Lifecycle, NEXT/EXACT, một transaction pending, bốn slot và một frame in-flight.
-- Lease generation/64-bit serial, acquire FIFO, history tám completion. READY và
-  CONSUMER giữ output riêng; không skip hardware rotation head đang consumer-held.
-- `camera_events.c` xử lý APPLIED/OUTPUT/DRAINED trước khi trả FAULT. Một lỗi
-  EXACT không được che successful retirement trong cùng batch. Snapshot diagnostics
-  vẫn cập nhật khi backend trả NO_DATA/PENDING; không suy completion từ notification.
-- Backend `driver/isp/platform/fx1/fx1_isp_backend.*` dùng MMIO/cache/lifecycle hooks.
-  RAW12 Linear DDR replay, 32..3840 × 32..2160, kích thước chẵn, alignment 16 byte,
-  CH0 NV12 full resolution, địa chỉ 32 bit và bốn rotation slots. CH1/2 tắt.
-- Payload `fx1_isp_scalar_profile_t` ABI 1: WB R/Gr/Gb/B và digital gain Q8,
-  BT.601 limited-range CSC, demosaic theo scalar defaults của INIT. Gr/Gb dùng
-  cùng giá trị `wb_g`. Các block cần SRAM/table và AEC/AWB/AF tắt. Không nhận
-  legacy `profile.csrw`, binary IQ hoặc danh sách ghi thanh ghi tùy ý.
-- Baseline thật: stopped DMA recovery để xác lập rotation 0 → stable records →
-  exit profile mode → geometry từng bước/PREP_BUSY → output/DMA setup → profile
-  mode → INIT/load scalar/SEAL → CHECK_BUSY clear + sealed bit → APPLY. Không
-  cần table confirm khi tất cả table consumers tắt. Submit chỉ nhận sau APPLY
-  accepted, cho ingress chạy để baseline activate; APPLIED đọc từ active bank/ID/frame.
-- Dynamic NEXT/EXACT dùng bank không active/pending/referenced, UNSEAL/INIT/load/
-  SEAL/CHECK_BUSY/APPLY; check NEXT_FRAME cả lúc queue và trước command. Hardware
-  acceptance/error vẫn có thẩm quyền. Tune rejection giữ diagnostics và fault,
-  không tự phát reset hoặc giả APPLIED. Payload bất biến tới APPLIED hoặc drain.
+`neon_isp_session_config_t` chọn `source=DDR/STREAM` và `input_policy=PAD/CROP`.
+WIDTH/HEIGHT là external geometry; `neon_isp_active_geometry()` tính domain active
+cho output/stats/IQ theo MAS. FPGA có INPUT_PAD và handoff CSI 16-bit/mẫu; stream PAD
+vẫn không có IDMA trailing-row replay. Cấu hình native RAW10/12, Linear, CH0 NV12.
 
-## IRQ, statistics và recovery
+DDR dùng inputs[4] unpacked LE16 và outputs[4] Y/UV độc lập. STREAM để inputs[] và
+raw_stride bằng zero, không gọi SUBMIT; output input_slot=NO_INPUT_SLOT,
+request_serial=0. SEL=1 vẫn enable IDMA_EN, chỉ không đọc RAW DDR/VALID. Tag là stream
+sequence và admission_timestamp là ISP clock, không tự gán capture time/effective
+sensor identity. Probe capability theo feature dùng và kiểm active geometry readback
+trước FREE/input enable. Không âm thầm đổi PAD thành CROP.
 
-ISR chỉ mask ba IRQ enables tại IP, fence và notify worker. COMMON ERROR, DMA
-CFG/IDMA_DONE/ODMA_DONE/AXI, STREAM_ERROR khi có INPUT_STREAM, và CH0 DONE/ERROR được enable; không bật
-IDMA_UNDERRUN, IDMA_START, flow-control hay STATS_READY cho scalar profile.
-`TUNE_CAP_FULL_V107` lấy canonical RO mask (`0x00FFFFFF`); `begin` vẫn đọc version,
-TUNE_ID và capability thực, chỉ yêu cầu các feature đang dùng, không yêu cầu INPUT_STREAM.
+CSI chọn `NEON_CSI_OUTPUT_STREAM`, unpacked16; không DMA buffers hoặc metadata DDR.
+Configure giữ AXIS disabled; arm ISP trước CSI start, sensor stream-on cuối cùng.
+Sau sensor stream-on gọi `neon_csi_confirm_link()` với deadline của caller. API này
+chờ HS/applied-lanes bằng BUSY, không đợi sensor clock ngay trong configure. Tích hợp
+sensor/CSI/ISP boundary và actual capture mapping của board chưa nghiệm thu.
 
-Worker đọc cả COMMON/DMA/OUTPUT và status từng engine kể cả khi IRQ masked.
-W1C là captured ∩ serviced ∩ canonical mask. ACK không clear ODMA DONE hoặc set
-FREE. Backend đọc ingress/profile/tag/timestamps dưới DONE, kiểm tra tag, identity
-trùng và abort records; invalidate output trước publish đúng một lần. Consumer
-return clear DONE; FREE chỉ set ở submit đúng head sau cache prepare.
+DDR diagnostic lifecycle:
 
-Statistics có policy **discard**, không xuất payload cho 3A: acquire tối đa hai
-READY banks/engine/lượt, lưu frame/profile identity và discard counter rồi release
-lease. Đọc status/drop của AEC/AWB/AF; không ghép latest của các engine. Profile
-không bật statistics và không quảng bá chức năng coherent payload/3A. Bật engine
-hoặc thuật toán cần implementation payload copy/geometry/LO-HI riêng.
+START một lần → SUBMIT/SUBMIT_BATCH nhiều lần → ACQUIRE/RETURN/RETURN_BATCH → STOP.
+Batch input được preflight toàn bộ trước cache/metadata và một W1S VALID. Output
+được cache-prepare/arm riêng khi baseline pending và geometry hợp lệ. DMA giữ enable.
+Poll đọc DONE và trả tối đa bốn completion cùng lượt, theo output rotation. Input
+được tương quan theo request serial/thứ tự được MAS bảo đảm và metadata tag thật;
+không dùng output slot làm input slot hoặc tag làm ingress ID.
 
-Recovery không gửi reset khi BUSY. Stable snapshot yêu cầu BUSY=0, sequence và
-status không đổi sau copy tối đa bốn records. `DIAG_RECOVERY` giữ bản copy ổn định;
-`DIAG_RECOVERY_LIVE` giữ BUSY/sequence hiện tại. AUX giữ LSC/EE; DIAG_STREAM giữ stream/drop chỉ khi hardware có INPUT_STREAM.
-Terminal AXI tự recovery; flow-control và stats/stream drops chỉ là diagnostics;
-abort records được xử lý như failed contexts, không publish successful OUTPUT.
+Input chỉ tái sử dụng sau successful retirement hoặc authoritative recovery/drain.
+Đây là policy bảo thủ; chưa trả input sớm chỉ nhờ VALID clear. Bốn hardware contexts,
+bốn input/output slots và tám request/result records là các tài nguyên khác nhau.
+Không skip head chưa sẵn sàng. Input/output thiếu resource tạo backpressure, không
+lặp ảnh, overwrite consumer hoặc tăng queue vô hạn.
 
-STOP chặn submit; backend tiếp tục retirement/stats/pending recovery, chờ idle rồi
-CANCEL và một DMA-scope recovery để drain/reset rotation. Chỉ DRAINED sau đúng
-sequence hoàn tất, hết hardware references/builders/stats và không có DONE chưa
-reconcile. Consumer-held DONE còn được giữ. Timeout/storm giữ claim/quarantine;
-không coi timeout là drain và không reset lặp. Sau drain và mọi lease return,
-backend mask IP, synchronously unregister PLIC handler, rồi release shared claim.
+Mỗi accepted request có terminal result qua `neon_camera_session_collect_request`
+(service: `NEON_CAMERA_CMD_COLLECT_REQUEST`), kể cả STOP cancellation/fault.
+Collect mọi result; đủ tám records chưa collect thì SUBMIT trả BUSY. Restart bị từ
+chối khi còn terminal result. Lease output có generation + serial + slot; double/stale
+return bị từ chối. Batch return kiểm tra mọi lease trước một W1C DONE, cache prepare
+và một W1S FREE; STOP/fault không rearm. ARMED trong core là reservation cho backend,
+không khẳng định hardware đã claim output.
 
-## FreeRTOS API và lifetime
+Capture time có validity riêng. FX1 chỉ nhận timestamp thật trong timebase
+`NEON_ISP_TIMEBASE_CORE_COUNTER`; replay không biết capture time để invalid, không
+đọc FRAME_COUNTER lúc submit rồi gọi đó là capture. SOF→EOF là span output modulo
+2^32, không phải capture latency.
 
-Bật `CONFIG_NEON_MDF_CAMERA_RUNTIME=y`, `CONFIG_NEON_MDF_CAMERA_FX1_BACKEND=y`.
-Sau `neon_mdf_add_freertos(...)`, gọi `neon_mdf_add_camera_freertos()` và link
-`neon_mdf::camera_freertos`. Không tự khởi động service `ftel_isp` cũ.
+## Profile và lifetime
 
-`neon_camera_freertos_create` dùng caller-owned zero-initialized storage ổn định.
-Allocation chỉ ở startup (queue/task); worker tồn tại suốt application, hỗ trợ
-stop/restart, chưa có API destroy. Không free/move service sau stop. Tất cả API
-service chạy trong task trên hart 0. Core/ backend đều do worker duy nhất truy cập.
+Baseline được copy từ config ở mỗi START; baseline source phải còn sống cho START
+sau hoặc được thay bằng reconfigure. APPLY copy payload vào pool cố định. Payload
+queued cho worker phải sống tới command reply; accepted command dùng bản copy RAM.
+Pool có 14 slots × 4096 bytes: tối đa 8 trace records + 4 live outputs + active + pending.
+Bound này dành cho scalar ABI hiện có, chưa chứng minh đủ cho full IQ/table payload.
 
-`enqueue` copy command, trả ticket; `collect` trả reply/completion rồi giải phóng
-request storage. Có tám request/result slots hữu hạn; caller phải collect tất cả
-ticket đã nhận. BUSY không nhận command/lease return, caller giữ quyền và thử lại.
-ACQUIRE reply sở hữu lease tới RETURN thành công; payload APPLY vẫn là borrowed
-immutable storage. START/STATUS không yêu cầu generation, các command khác kiểm
-tra generation; ticket serial chặn stale collect. Reply có saved hardware probe.
+Pending payload bất biến; timeout giữ reference. APPLIED chuyển pin sang active
+history; DRAINED giải quyết pending borrow. Frame/trace giữ reference riêng; RETURN
+và trace eviction trả đúng reference. `neon_camera_session_profile_copy` copy đầy đủ
+payload scalar được giữ cho frame. Serial phân biệt các version dùng cùng profile ID;
+association dùng activation thật và watermark retirement modulo, không current ACTIVE_ID.
+RAM pool không sở hữu `.bin`, algorithm workspace, hardware bank hoặc resident/table
+pins. Hardware vẫn tuân theo UNSEAL/reference protection dù RAM có thể tái sử dụng.
 
-STOP có mailbox riêng, không cần request slot, ưu tiên trước hai commands mỗi
-lượt; mỗi lượt poll tối đa bốn lần. Poll timer tiếp tục khi không có IRQ và khi
-quarantine. Deadline tuyệt đối từ pending work đầu tiên, không gia hạn bởi wake-up.
-Re-arm/recheck giữ critical section hart 0; event sau recheck được notification
-lưu tới atomic wait. Storm budget hết chuyển timeout/quarantine và giữ IRQ masked.
+## Statistics và thuật toán
 
-Core vẫn link độc lập qua `neon_mdf::camera_runtime`. Backend có thể dùng bare-metal
-owner với port hooks riêng; `release` hook phải detach ISR trước khi trả claim.
-Driver trực tiếp ghi MMIO ngoài giao thức vẫn phải được ứng dụng serialize.
+Driver `fx1_isp_stats.c` cung cấp AEC/AWB/AF RAM snapshots: capability check, READY
+acquire, leased identity/geometry, indexed LO→HI, wide sums/counts, RELEASE trước
+trả về. Không đọc live grid, không ACK event thay release, không chiếm lease có sẵn.
 
-## Kiểm chứng 27/11/2026
+`neon_camera_stats.h` cung cấp pool RAM bốn snapshots. BUILDING chưa được consumer
+thấy; publish kiểm tra frame/profile và context riêng từng engine. Pool đầy trả BUSY;
+engine thiếu không trở thành complete. Recovery invalidates queued work, giữ storage
+của algorithm-held snapshot tới return. Adapter kiểm tra generation/epoch và temporal
+update một lần/frame, kể cả modulo wrap.
 
-```sh
-make -C neon-mdf/tests/camera_hal test
-```
+`neon_camera_3a.h`/`algorithms/fpt_3a_adapter.c` chỉ map structs/units, quản lý workspace
+và gọi năm API public của archive `.a` đã bàn giao. Cả sensor/tuning `.bin` phải sống
+đến reset; init/format/mode validation thuộc thư viện. Không JSON runtime, không source
+thuật toán từ repo khác, không mở rộng header distribution. AWB populations_valid=0;
+không bịa UE/OE ROI từ AEC/cell count; giữ nguyên held/Lux/CCT/replay flags từ library.
 
-597 ISP + 82 contract + 302 session + 177 IRQ/backend + 636 service checks =
-**1794 checks, 0 failures**. Session/backend/service chạy thêm ASan+UBSan pass;
-LeakSanitizer không chạy được dưới sandbox ptrace, đã tắt leak detection cho lượt
-ASan/UBSan. Fake kernel/MMIO chứng minh policy/sequencing phần mềm, không pixel RTL.
+`camera_controls.c` phân biệt proposed, accepted/rejected và observed effective theo
+source sequence; successful I2C không cấp effective validity. Đây là tracking module,
+chưa là sensor/lens driver được nghiệm thu. Sensor sketches chuyển tới `driver/sensor`
+và không được link/chọn bởi production build.
 
-Cross-build RV32 pass `FX1_ISP_Image` (default và 64×48), IRQ port probe, và
-example cũ `FX1_ISP_Image_FreeRTOS` (còn warning initializer `crop` từ trước).
-Test artifacts/logs ở `/tmp/fx1-camera-irq-*`, không thêm build artifacts vào repo.
+`neon_camera_jobs.h`/`camera_jobs.c` nối bounded assembly vào một compute worker của
+cùng service. Caller cấp pipeline storage, immutable .bin và aligned workspace; create
+kiểm geometry/native depth/CFA/workspace và cấm replay override cho STREAM. Khi
+stats_capture_mask được chọn, service bắt buộc có pipeline resources tương ứng.
+Backend copy/release một result bank mỗi pump; engine khác và STOP vẫn discard/drain.
 
-VP revision `36ad26a4b200232ff49570c2b31f1120ccec5bd3`:
+Pool 4 snapshots, 2 job reservations và 2 proposals, 8 capture evidence records có
+expiry. Owner nhận `CAPTURE_EVIDENCE` từ source đã qualified: frame/profile/context
+mapping, source sequence, controls thực sự effective và capture validity. Thiếu proof
+không chạy compute. Command `COLLECT_PROPOSAL` trả result/flags/provenance của .a;
+proposal không tự trở thành sensor command hoặc effective control. Chỉ compute worker
+truy cập adapter/workspace khi chạy. Serial/generation/recovery/run chống stale work;
+STOP cancel queued jobs và giữ active snapshot/claim tới worker trả result. Không free
+bins/workspace khi service worker còn sống; reset/reconfigure cần hết mọi job/borrow.
 
-- `fx1_irq_port_probe.c`: PASS với IRQ CFG thật; ISR mask giữ sticky COMMON=2,
-  DMA=9, deferred ACK sau PLIC complete, duplicate registration bị từ chối,
-  unregister đúng handler/user và re-register an toàn với stale pending.
-- Camera example: **UNSUPPORTED**, ISP_VERSION=`0x00010007`,
-  TUNE_ID=`0x54554E45`, TUNE_CAPS=`0x003FFFFF` thiếu INPUT_PAD. Không sửa VP hoặc
-  giảm capability check để chạy legacy. Chưa có frame image end-to-end evidence.
+**Full closed loop chưa hoàn tất:** scalar baseline vẫn tắt stats/table consumers;
+chưa baseline đầy đủ từ .bin, full IQ/table/resident loading hoặc automatic sensor/AF
+actuation. Public IQ ABI `fpt_iq.h` và archive tương ứng đã được copy vào runtime.
+IQ profile resolve đã có đường probe RV32. Production còn thiếu profile loader và
+đường nối vào owner; AF chưa có bộ bàn giao riêng. Không có thuật toán thay thế,
+runtime JSON hoặc fallback về scalar khi yêu cầu full IQ. Các examples hiện chỉ scalar
+replay diagnostic. Xem guide/camera-runtime-evidence/FPGA_INTEGRATION.md.
 
-Giới hạn còn lại: full IQ/table loaders và confirmations, coherent stats payload
-cho 3A, CSI/sensor timing, common-scope recovery/reload tự động, fault injection và
-pixel comparison trên VP v1.07 đầy đủ/board. BSP cache hooks hiện chỉ fence cho
-VP; silicon có D-cache cần cache maintenance/coherency được xác nhận. Xem
-`MAS_MAPPING.md` và mục 15.9 của kế hoạch để tách phần đã làm với nghiệm thu còn thiếu.
+## STOP, IRQ và kiểm chứng
 
-Đường compatibility `neon_camera_legacy.h` chỉ build khi CAMERA_LEGACY=y; không
-là fallback của profile backend. Chỉ example `FX1_ISP_Image` được chuyển đổi.
+ISR chỉ gate IP, fence và notify. Owner snapshot trước serviced W1C, rearm/recheck
+và bounded polling/commands. Deadline thuộc từng DDR request/direct-stream context, profile transaction và STOP;
+notification/frame khác không gia hạn công việc kẹt; stream dài không dùng deadline phiên.
+STOP có mailbox riêng, ngừng input, yêu cầu safe DMA recovery kể cả output head bị giữ,
+copy stable abort records và giữ successful DONE. Timeout giữ claim; chỉ authoritative
+DRAINED cùng việc trả mọi READY/CONSUMER output và active compute borrows mới cho detach/release claim.
+
+Host entry: `make -C neon-mdf/tests/camera_hal test` từ gốc SDK. Test model cũ chỉ ở
+`tests/camera_hal/host/model`, giữ property coverage, không chứng minh MAS datapath.
+Real RV32 archive probe đã kiểm synthetic adapter và pipeline jobs; probe IQ kiểm
+khởi tạo, resolve baseline/trigger và reset bằng API bàn giao. FPGA là nghiệm thu chính;
+VP không là prerequisite. Chưa có pixel/timing/cache/WCET/board evidence.

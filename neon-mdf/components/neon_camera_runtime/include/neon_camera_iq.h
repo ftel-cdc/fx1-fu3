@@ -7,13 +7,11 @@
  * never a partial WB update. Backend owns packing/confirmation and bank locks. */
 typedef struct {
     uint32_t valid; /* Lux/CCT validity belongs to the algorithm, not AE index. */
-    int32_t lux_index, cct;
+    int32_t lux_index_q16_16;
+    uint32_t cct_kelvin;
     neon_camera_controls_t controls;
 } neon_camera_iq_input_t;
-typedef struct {
-    uint32_t abi;
-    size_t workspace_bytes, workspace_alignment;
-    neon_camera_result_t (*resolve)(void *workspace, const void *tuning, size_t tuning_bytes,
-        const neon_camera_iq_input_t *, void *profile, size_t capacity, size_t *written);
-} neon_camera_iq_ops_t;
+/* No resolver ABI is declared here: the required supported IQ distribution
+ * header/archive and complete output/table contract have not been handed off.
+ * Do not replace this dependency with callback-injected camera algorithms. */
 #endif

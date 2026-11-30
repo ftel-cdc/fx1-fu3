@@ -28,12 +28,15 @@ typedef struct {
     neon_isp_session_transaction_t transaction;
     neon_isp_hw_snapshot_t evidence;
     uint32_t version, tune_id, capabilities, published, submitted, recovery_sequence, stop_sequence, setup_sequence;
-    uint32_t tags[4];
+    neon_isp_session_request_t requests[4];
+    uint8_t output_head;
     uint32_t stats_discarded[3], stats_frame[3], stats_profile[3];
-    uint32_t stream_error, stream_drops, lsc_error, ee_status;
+    uint32_t stream_error, stream_error_seen, stream_drops, lsc_error, ee_status;
+    uint32_t admission_origin, retirement_origin;
+    bool counter_tracking;
     unsigned phase;
     uint8_t bank, head;
-    bool attached, stopping, reset_requested, faulted, recovery_valid;
+    bool outputs_armed, attached, stopping, reset_requested, faulted, recovery_valid;
 } fx1_isp_backend_t;
 neon_camera_result_t fx1_isp_backend_init(fx1_isp_backend_t *, const fx1_isp_backend_port_t *);
 const neon_isp_session_backend_t *fx1_isp_backend_ops(void);

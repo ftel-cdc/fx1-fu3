@@ -8,6 +8,7 @@
  * deferred recovery. This does not model pixel datapaths or prove MAS hardware. */
 typedef struct {
     uint32_t reg[0x9000 / 4];
+    uint32_t valid_writes, done_writes, free_writes;
     uint32_t writes, ack_common, ack_dma, ack_output, reset_requests;
     uint32_t set_offset, set_bits, arm_offset, arm_bits;
     unsigned prepared, completed, attaches, detaches;
@@ -25,7 +26,10 @@ static void mmio_write(void *user, uint32_t offset, uint32_t value)
 {
     isp_mmio_t *m = user;
     ++m->writes;
-    bool w1c = offset == R(COMMON_IRQ_STATUS) || offset == R(DMA_IRQ_STAT) || offset == R(OUTPUT_IRQ_STATUS) ||
+    if (offset == R(IDMA_BUF_VALID)) ++m->valid_writes;
+    if (offset == R(ODMA_BUF_DONE)) ++m->done_writes;
+    if (offset == R(ODMA_BUF_FREE)) ++m->free_writes;
+    bool w1c = offset == R(INPUT_STREAM_ERR) || offset == R(DMA_ERR) || offset == R(COMMON_IRQ_STATUS) || offset == R(DMA_IRQ_STAT) || offset == R(OUTPUT_IRQ_STATUS) ||
         offset == R(ODMA_BUF_DONE) || offset == R(TUNE_ERROR) || offset == R(COMMON_RECOVERY_STATUS) ||
         offset == R(AEC_STATUS) || offset == R(AWB_STATUS) || offset == R(AF_STATUS);
     if (offset == R(COMMON_IRQ_STATUS)) m->ack_common = value;
@@ -109,6 +113,7 @@ static void mmio_retire(isp_mmio_t *m, uint8_t slot, uint32_t frame, uint32_t pr
     m->reg[R(TUNE_CH0_BUF0_FRAME) / 4 + slot] = frame;
     m->reg[R(TUNE_CH0_BUF0_PROFILE) / 4 + slot] = profile;
     m->reg[R(ODMA_BUF_TAG0) / 4 + slot] = m->reg[R(IDMA_BUF_TAG0) / 4 + slot];
+    m->reg[R(ODMA_BUF_TS0) / 4 + slot] = m->reg[R(IDMA_BUF_TS0) / 4 + slot];
     m->reg[R(ODMA_BUF_SOF_TS0) / 4 + slot] = UINT32_MAX - 1u;
     m->reg[R(ODMA_BUF_EOF_TS0) / 4 + slot] = 2;
     m->reg[R(COMMON_STATUS) / 4] = 0; m->reg[R(DMA_STAT) / 4] = 0;

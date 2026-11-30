@@ -3,12 +3,21 @@
 #include "isp/neon_isp_claim.h"
 #include "test_common.h"
 
+static neon_camera_result_t test_submit(neon_camera_session_t *s, uint32_t tag)
+{
+    neon_camera_request_result_t result;
+    while (neon_camera_session_collect_request(s, &result) == NEON_CAMERA_OK) {}
+    neon_isp_session_input_t input = {.slot = s->cursor, .tag = tag};
+    return neon_camera_session_submit(s, &input);
+}
+
 typedef struct {
     neon_isp_session_observation_t observation;
     neon_camera_result_t begin_result, submit_result, release_result, apply_result;
     unsigned polls, releases, submits, applies, stops;
     uint8_t slot;
     uint32_t tag;
+    uint64_t serial;
 } fake_t;
 static const uint32_t profile = 123;
 static neon_camera_result_t claim(void *d, const void *owner)
@@ -23,9 +32,9 @@ static neon_camera_result_t poll(void *d, neon_isp_session_observation_t *o)
     if (!f->observation.flags) return NEON_CAMERA_NO_DATA;
     *o = f->observation; f->observation = (neon_isp_session_observation_t){0}; return NEON_CAMERA_OK;
 }
-static neon_camera_result_t submit(void *d, uint8_t slot, uint32_t tag)
-{ fake_t *f = d; ++f->submits; f->slot = slot; f->tag = tag; return f->submit_result; }
-static neon_camera_result_t release_output(void *d, uint8_t slot)
+static neon_camera_result_t submit(void *d, const neon_isp_session_request_t *request, size_t count)
+{ CHECK_EQ(count,1); fake_t *f = d; ++f->submits; f->slot = request->input.slot; f->tag = request->input.tag; f->serial = request->serial; return f->submit_result; }
+static neon_camera_result_t release_outputs(void *d, uint32_t slot)
 { (void)slot; return ((fake_t *)d)->release_result; }
 static neon_camera_result_t apply(void *d, const neon_isp_session_transaction_t *t)
 { fake_t *f = d; (void)t; ++f->applies; return f->apply_result; }
@@ -34,7 +43,7 @@ static neon_camera_result_t stop(void *d)
 static const neon_isp_session_backend_t backend = {
     .abi = NEON_ISP_SESSION_ABI, .capabilities = NEON_ISP_SESSION_REQUIRED_CAPS,
     .claim = claim, .release = release, .begin = begin, .poll = poll,
-    .submit = submit, .release_output = release_output, .apply = apply, .stop = stop
+    .submit = submit, .release_outputs = release_outputs, .apply = apply, .stop = stop
 };
 static neon_camera_session_config_t config(fake_t *f)
 {
@@ -44,8 +53,8 @@ static neon_camera_session_config_t config(fake_t *f)
             .raw_stride = 128, .y_stride = 64, .uv_stride = 64}};
     for (unsigned i = 0; i < 4; ++i) {
         uint32_t base = 0x100000u + i * 0x10000u;
-        c.stream.buffers[i] = (neon_isp_session_buffer_t){
-            .raw = {base, 6144}, .y = {base + 0x2000u, 3072}, .uv = {base + 0x4000u, 1536}};
+        c.stream.inputs[i] = (neon_isp_session_span_t){base, 6144};
+        c.stream.outputs[i] = (neon_isp_session_buffer_t){{base + 0x2000u, 3072}, {base + 0x4000u, 1536}};
     }
     return c;
 }
@@ -64,8 +73,8 @@ static void activate(neon_camera_session_t *s, fake_t *f, uint32_t id, uint32_t 
 static void complete(neon_camera_session_t *s, fake_t *f, uint32_t frame, uint32_t id)
 {
     f->observation = (neon_isp_session_observation_t){.flags = NEON_ISP_OBS_OUTPUT,
-        .slot = f->slot, .output = {.valid = NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE,
-            .ingress_frame = frame, .profile_id = id, .tag = f->tag}};
+        .output_count = 1, .outputs = {{.slot = f->slot, .input_slot = f->slot, .request_serial = f->serial, .identity = {.valid = NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE,
+            .ingress_frame = frame, .profile_id = id, .tag = f->tag}}}};
     CHECK_EQ(neon_camera_session_poll(s), NEON_CAMERA_OK);
 }
 static void drain(neon_camera_session_t *s, fake_t *f, neon_camera_result_t expected)
@@ -81,13 +90,14 @@ static void validation(void)
     CHECK_EQ(neon_camera_session_validate(&c), NEON_CAMERA_OK);
     bad = c; bad.stream.width = 63; CHECK_EQ(neon_camera_session_validate(&bad), NEON_CAMERA_INVALID);
     bad = c; bad.stream.raw_stride = UINT32_MAX; CHECK_EQ(neon_camera_session_validate(&bad), NEON_CAMERA_INVALID);
-    bad = c; bad.stream.buffers[3].uv.address = c.stream.buffers[0].raw.address;
+    bad = c; bad.stream.outputs[3].uv.address = c.stream.inputs[0].address;
     CHECK_EQ(neon_camera_session_validate(&bad), NEON_CAMERA_INVALID);
-    bad = c; bad.stream.buffers[2].raw.address = 0xfffffff0u;
+    bad = c; bad.stream.inputs[2].address = 0xfffffff0u;
     CHECK_EQ(neon_camera_session_validate(&bad), NEON_CAMERA_INVALID);
-    bad = c; bad.stream.buffers[1].y.bytes = 1;
+    bad = c; bad.stream.outputs[1].y.bytes = 1;
     CHECK_EQ(neon_camera_session_validate(&bad), NEON_CAMERA_INVALID);
-    bad = c; bad.stream.raw_depth = 10; CHECK_EQ(neon_camera_session_validate(&bad), NEON_CAMERA_UNSUPPORTED);
+    bad = c; bad.stream.raw_depth = 10; CHECK_EQ(neon_camera_session_validate(&bad), NEON_CAMERA_OK);
+    bad.stream.raw_depth = 8; CHECK_EQ(neon_camera_session_validate(&bad), NEON_CAMERA_UNSUPPORTED);
     b.capabilities = 0; bad = c; bad.backend = &b;
     CHECK_EQ(neon_camera_session_validate(&bad), NEON_CAMERA_UNSUPPORTED);
     b = backend; b.poll = NULL;
@@ -111,12 +121,14 @@ static void claim_and_baseline(void)
     CHECK(!neon_isp_device_release(&other));
     CHECK_EQ(neon_camera_session_init(&s, &c), NEON_CAMERA_BUSY);
     /* Ingress must be allowed before baseline activation: baseline needs SOF. */
-    CHECK_EQ(neon_camera_session_submit(&s, 77), NEON_CAMERA_OK);
-    CHECK_EQ(neon_camera_session_submit(&s, 88), NEON_CAMERA_BUSY);
+    CHECK_EQ(test_submit(&s, 77), NEON_CAMERA_OK);
+    CHECK_EQ(test_submit(&s, 88), NEON_CAMERA_OK);
     activate(&s, &f, 7, 0xffffffffu);
     CHECK_EQ(s.status.state, NEON_CAMERA_RUNNING);
     drain(&s, &f, NEON_CAMERA_OK);
     CHECK_EQ(f.releases, 1);
+    neon_camera_request_result_t result;
+    while (neon_camera_session_collect_request(&s, &result) == NEON_CAMERA_OK) {}
     CHECK_EQ(s.status.retired, 0); /* Aborted/discarded work is never successful output. */
     CHECK_EQ(neon_camera_session_start(&other), NEON_CAMERA_PENDING);
     drain(&other, &g, NEON_CAMERA_OK);
@@ -125,34 +137,43 @@ static void leases_and_history(void)
 {
     neon_camera_session_t s = {0}; fake_t f = {0};
     neon_camera_frame_t held[4], out, old;
-    setup(&s, &f); activate(&s, &f, 7, 1);
+    setup(&s, &f); activate(&s, &f, 7, 0);
     for (uint32_t n = 0; n < 4; ++n) {
-        CHECK_EQ(neon_camera_session_submit(&s, 100u + n), NEON_CAMERA_OK);
+        CHECK_EQ(test_submit(&s, 100u + n), NEON_CAMERA_OK);
         CHECK_EQ(f.slot, n);
         complete(&s, &f, n, 7);
         CHECK_EQ(neon_camera_session_acquire(&s, &held[n]), NEON_CAMERA_OK);
         CHECK_EQ(held[n].identity.ingress_frame, n); /* 0 is valid at wrap. */
-        CHECK(!held[n].observed_applied_valid);
+        CHECK(held[n].observed_applied_valid);
+        CHECK_EQ(held[n].observed_applied_frame,0);
         CHECK_EQ(held[n].effective.valid, 0);
     }
-    CHECK_EQ(neon_camera_session_submit(&s, 9), NEON_CAMERA_BUSY);
+    CHECK_EQ(neon_camera_session_history(&s, s.status.generation, 1, &out), NEON_CAMERA_OK);
+    CHECK_EQ(out.lease, held[1].lease);
     old = held[0];
     CHECK_EQ(neon_camera_session_return(&s, &held[0]), NEON_CAMERA_OK);
     CHECK_EQ(neon_camera_session_return(&s, &held[0]), NEON_CAMERA_STALE);
-    /* Many rotations must preserve a consumer-held record outside trace capacity. */
+    for (unsigned i = 1; i < 4; ++i) CHECK_EQ(neon_camera_session_return(&s, &held[i]), NEON_CAMERA_OK);
+    neon_isp_session_transaction_t switch_profile={{&profile,sizeof(profile),3},NEON_ISP_APPLY_NEXT,0};
+    CHECK_EQ(neon_camera_session_apply(&s,&switch_profile,4),NEON_CAMERA_PENDING);
+    activate(&s,&f,3,4);
+    /* Many rotations exercise wrapped slots and stale leases. */
     for (uint32_t n = 4; n < 24; ++n) {
-        CHECK_EQ(neon_camera_session_submit(&s, n + 100u), NEON_CAMERA_OK);
-        complete(&s, &f, n, 3); /* Output carries old profile independent of activation. */
+        CHECK_EQ(test_submit(&s, n + 100u), NEON_CAMERA_OK);
+        complete(&s, &f, n, 3); /* Output is attributed to its observed profile epoch. */
         CHECK_EQ(neon_camera_session_acquire(&s, &out), NEON_CAMERA_OK);
         CHECK_EQ(out.identity.profile_id, 3);
         CHECK_EQ(neon_camera_session_return(&s, &out), NEON_CAMERA_OK);
     }
-    CHECK_EQ(neon_camera_session_history(&s, s.status.generation, 1, &out), NEON_CAMERA_OK);
-    CHECK_EQ(out.lease, held[1].lease);
+    CHECK_EQ(test_submit(&s, 123), NEON_CAMERA_OK);
+    complete(&s, &f, 24, 3);
+    CHECK_EQ(neon_camera_session_acquire(&s, &out), NEON_CAMERA_OK);
     drain(&s, &f, NEON_CAMERA_PENDING);
     CHECK_EQ(f.releases, 0); /* Drained hardware does not revoke consumer leases. */
-    for (unsigned i = 1; i < 4; ++i) CHECK_EQ(neon_camera_session_return(&s, &held[i]), NEON_CAMERA_OK);
+    CHECK_EQ(neon_camera_session_return(&s, &out), NEON_CAMERA_OK);
     CHECK_EQ(f.releases, 1);
+    neon_camera_request_result_t result;
+    while (neon_camera_session_collect_request(&s, &result) == NEON_CAMERA_OK) {}
     CHECK_EQ(neon_camera_session_start(&s), NEON_CAMERA_PENDING);
     CHECK_EQ(neon_camera_session_return(&s, &old), NEON_CAMERA_STALE);
     drain(&s, &f, NEON_CAMERA_OK);
@@ -168,12 +189,12 @@ static void pending_and_timeout(void)
     CHECK_EQ(f.applies, 1);
     activate(&s, &f, 11, 0);
     CHECK(!s.status.profile_pending);
-    CHECK_EQ(neon_camera_session_submit(&s, 4), NEON_CAMERA_OK);
+    CHECK_EQ(test_submit(&s, 4), NEON_CAMERA_OK);
     CHECK_EQ(neon_camera_session_timeout(&s), NEON_CAMERA_TIMEOUT);
     CHECK_EQ(s.status.state, NEON_CAMERA_FAULTED);
-    CHECK_EQ(s.buffers[f.slot], NEON_CAMERA_BUFFER_QUARANTINED);
+    CHECK(s.input_owned[f.slot]);
     CHECK_EQ(neon_camera_session_acquire(&s, &out), NEON_CAMERA_NO_DATA);
-    CHECK_EQ(neon_camera_session_submit(&s, 5), NEON_CAMERA_BUSY);
+    CHECK_EQ(test_submit(&s, 5), NEON_CAMERA_BUSY);
     CHECK_EQ(f.releases, 0);
     drain(&s, &f, NEON_CAMERA_OK);
     CHECK_EQ(f.releases, 1);
@@ -187,11 +208,13 @@ static void unsupported_and_bad_identity(void)
     CHECK_EQ(neon_camera_session_start(&s), NEON_CAMERA_UNSUPPORTED);
     CHECK(!s.status.claimed); CHECK_EQ(s.status.state, NEON_CAMERA_CONFIGURED);
     f.begin_result = NEON_CAMERA_OK;
+    neon_camera_request_result_t result;
+    while (neon_camera_session_collect_request(&s, &result) == NEON_CAMERA_OK) {}
     CHECK_EQ(neon_camera_session_start(&s), NEON_CAMERA_PENDING);
     activate(&s, &f, 7, 1);
-    CHECK_EQ(neon_camera_session_submit(&s, 5), NEON_CAMERA_OK);
+    CHECK_EQ(test_submit(&s, 5), NEON_CAMERA_OK);
     f.observation = (neon_isp_session_observation_t){.flags = NEON_ISP_OBS_OUTPUT,
-        .slot = f.slot, .output = {.valid = NEON_ISP_ID_PROFILE, .tag = 5},
+        .output_count = 1, .outputs = {{.slot = f.slot, .input_slot = f.slot, .request_serial = f.serial, .identity = {.valid = NEON_ISP_ID_PROFILE, .tag = 5}}},
         .hardware = {.valid = NEON_ISP_DIAG_DMA, .dma_error = 0x21}};
     CHECK_EQ(neon_camera_session_poll(&s), NEON_CAMERA_HW_ERROR);
     CHECK_EQ(s.status.hardware.dma_error, 0x21);
@@ -206,7 +229,7 @@ static void ready_stop_and_failed_return(void)
     CHECK_EQ(neon_camera_session_poll(&s), NEON_CAMERA_NO_DATA);
     CHECK_EQ(neon_camera_session_poll(&s), NEON_CAMERA_NO_DATA);
     CHECK_EQ(s.status.retired, 0); /* Wakeups cannot manufacture completions. */
-    CHECK_EQ(neon_camera_session_submit(&s, 8), NEON_CAMERA_OK);
+    CHECK_EQ(test_submit(&s, 8), NEON_CAMERA_OK);
     complete(&s, &f, 1, 7);
     drain(&s, &f, NEON_CAMERA_PENDING);
     CHECK_EQ(s.status.ready, 1);
@@ -230,6 +253,8 @@ static void missed_exact_and_failed_begin(void)
     CHECK(s.status.claimed); CHECK_EQ(f.releases, 0);
     drain(&s, &f, NEON_CAMERA_OK);
     f.begin_result = NEON_CAMERA_OK;
+    neon_camera_request_result_t result;
+    while (neon_camera_session_collect_request(&s, &result) == NEON_CAMERA_OK) {}
     CHECK_EQ(neon_camera_session_start(&s), NEON_CAMERA_PENDING);
     activate(&s, &f, 7, 1);
     CHECK_EQ(neon_camera_session_apply(&s, &t, 2), NEON_CAMERA_PENDING);
@@ -242,16 +267,16 @@ static void missed_exact_and_failed_begin(void)
 static void ready_fifo_across_slot_wrap(void)
 {
     neon_camera_session_t s = {0}; fake_t f = {0}; neon_camera_frame_t a, b;
-    setup(&s, &f); activate(&s, &f, 7, 1);
+    setup(&s, &f); activate(&s, &f, 7, 0);
     for (uint32_t n = 0; n < 3; ++n) {
-        CHECK_EQ(neon_camera_session_submit(&s, n), NEON_CAMERA_OK);
+        CHECK_EQ(test_submit(&s, n), NEON_CAMERA_OK);
         complete(&s, &f, n, 7);
         CHECK_EQ(neon_camera_session_acquire(&s, &a), NEON_CAMERA_OK);
         CHECK_EQ(neon_camera_session_return(&s, &a), NEON_CAMERA_OK);
     }
-    CHECK_EQ(neon_camera_session_submit(&s, 3), NEON_CAMERA_OK);
+    CHECK_EQ(test_submit(&s, 3), NEON_CAMERA_OK);
     CHECK_EQ(f.slot, 3); complete(&s, &f, 3, 7);
-    CHECK_EQ(neon_camera_session_submit(&s, 4), NEON_CAMERA_OK);
+    CHECK_EQ(test_submit(&s, 4), NEON_CAMERA_OK);
     CHECK_EQ(f.slot, 0); complete(&s, &f, 4, 7);
     CHECK_EQ(neon_camera_session_acquire(&s, &a), NEON_CAMERA_OK);
     CHECK_EQ(neon_camera_session_acquire(&s, &b), NEON_CAMERA_OK);
@@ -264,13 +289,12 @@ static void batch_fault_and_invalid_apply_preserve_retirement(void)
 {
     neon_camera_session_t s = {0}; fake_t f = {0}; neon_camera_frame_t output;
     setup(&s, &f); activate(&s, &f, 7, 1);
-    CHECK_EQ(neon_camera_session_submit(&s, 99), NEON_CAMERA_OK);
+    CHECK_EQ(test_submit(&s, 99), NEON_CAMERA_OK);
     neon_isp_session_transaction_t t = {{&profile,sizeof(profile),8},NEON_ISP_APPLY_EXACT,2};
     CHECK_EQ(neon_camera_session_apply(&s, &t, 2), NEON_CAMERA_PENDING);
     f.observation = (neon_isp_session_observation_t){
         .flags = NEON_ISP_OBS_FAULT | NEON_ISP_OBS_APPLIED | NEON_ISP_OBS_OUTPUT,
-        .applied_id = 8, .applied_frame = 3, .slot = f.slot,
-        .output = {.valid = NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE, .ingress_frame = 1, .profile_id = 7, .tag = 99},
+        .applied_id = 8, .applied_frame = 3, .output_count = 1, .outputs = {{.slot = f.slot, .input_slot = f.slot, .request_serial = f.serial, .identity = {.valid = NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE, .ingress_frame = 1, .profile_id = 7, .tag = 99}}},
         .hardware = {.valid = NEON_ISP_DIAG_RECOVERY | NEON_ISP_DIAG_DMA,
             .dma_error = 8, .recovery_sequence = UINT32_MAX, .recovery_count = 1,
             .recovery_records = {{2,1}}}};
@@ -283,9 +307,72 @@ static void batch_fault_and_invalid_apply_preserve_retirement(void)
     drain(&s, &f, NEON_CAMERA_PENDING); CHECK(s.status.claimed);
     CHECK_EQ(neon_camera_session_return(&s, &output), NEON_CAMERA_OK); CHECK(!s.status.claimed);
 }
+static void request_outcomes_backpressure_and_payload_timeout(void)
+{
+    neon_camera_session_t s={0}; fake_t f={0}; setup(&s,&f);
+    CHECK(s.pending_payload_live); CHECK_EQ(s.profiles.slots[s.pending_payload.slot].refs,1);
+    activate(&s,&f,7,1); CHECK(!s.pending_payload_live);
+    for (uint32_t i=0;i<NEON_CAMERA_REQUESTS;++i) {
+        neon_isp_session_input_t input={.slot=s.cursor,.tag=i};
+        CHECK_EQ(neon_camera_session_submit(&s,&input),NEON_CAMERA_OK);
+        complete(&s,&f,i+1u,7);
+        neon_camera_frame_t out; CHECK_EQ(neon_camera_session_acquire(&s,&out),NEON_CAMERA_OK);
+        CHECK_EQ(out.request_serial,i+1u); CHECK_EQ(out.input_slot,input.slot);
+        CHECK_EQ(neon_camera_session_return(&s,&out),NEON_CAMERA_OK);
+    }
+    neon_isp_session_input_t input={.slot=s.cursor,.tag=100};
+    CHECK_EQ(neon_camera_session_submit(&s,&input),NEON_CAMERA_BUSY);
+    neon_camera_request_result_t outcome;
+    CHECK_EQ(neon_camera_session_collect_request(&s,&outcome),NEON_CAMERA_OK);
+    CHECK_EQ(outcome.serial,1); CHECK_EQ(outcome.result,NEON_CAMERA_OK);
+    CHECK_EQ(neon_camera_session_submit(&s,&input),NEON_CAMERA_OK);
+    uint32_t payload=789;
+    neon_isp_session_transaction_t transaction={{&payload,sizeof(payload),8},NEON_ISP_APPLY_NEXT,0};
+    CHECK_EQ(neon_camera_session_apply(&s,&transaction,9),NEON_CAMERA_PENDING);
+    payload=999; CHECK_EQ(*(const uint32_t *)s.pending.profile.data,789);
+    CHECK_EQ(neon_camera_session_timeout(&s),NEON_CAMERA_TIMEOUT); CHECK(s.pending_payload_live);
+    CHECK_EQ(s.profiles.slots[s.pending_payload.slot].refs,1);
+    drain(&s,&f,NEON_CAMERA_OK); CHECK(!s.pending_payload_live); CHECK(!s.status.claimed);
+    CHECK_EQ(neon_camera_session_start(&s),NEON_CAMERA_BUSY); /* outcomes still borrowed */
+    for (uint32_t i=2;i<=NEON_CAMERA_REQUESTS+1u;++i) {
+        CHECK_EQ(neon_camera_session_collect_request(&s,&outcome),NEON_CAMERA_OK);
+        CHECK_EQ(outcome.serial,i); CHECK_EQ(outcome.result,i<=NEON_CAMERA_REQUESTS?NEON_CAMERA_OK:NEON_CAMERA_TIMEOUT);
+    }
+    CHECK_EQ(neon_camera_session_collect_request(&s,&outcome),NEON_CAMERA_NO_DATA);
+    CHECK_EQ(neon_camera_session_start(&s),NEON_CAMERA_PENDING); drain(&s,&f,NEON_CAMERA_OK);
+}
+static void profile_history_survives_reuse_and_repeated_id(void)
+{
+    neon_camera_session_t s={0}; fake_t f={0}; setup(&s,&f); activate(&s,&f,7,1);
+    CHECK_EQ(test_submit(&s,1),NEON_CAMERA_OK); complete(&s,&f,1,7);
+    neon_camera_frame_t old,current; CHECK_EQ(neon_camera_session_acquire(&s,&old),NEON_CAMERA_OK);
+    uint32_t payload=456,copy=0,id=0; size_t bytes=0;
+    neon_isp_session_transaction_t t={{&payload,sizeof(payload),7},NEON_ISP_APPLY_NEXT,0};
+    CHECK_EQ(neon_camera_session_apply(&s,&t,2),NEON_CAMERA_PENDING); activate(&s,&f,7,2);
+    CHECK_EQ(test_submit(&s,2),NEON_CAMERA_OK); complete(&s,&f,2,7);
+    CHECK_EQ(neon_camera_session_acquire(&s,&current),NEON_CAMERA_OK);
+    CHECK(old.profile_payload.serial!=current.profile_payload.serial);
+    CHECK_EQ(old.observed_applied_frame,1); CHECK_EQ(current.observed_applied_frame,2);
+    CHECK_EQ(neon_camera_session_profile_copy(&s,s.status.generation,1,&copy,sizeof(copy),&bytes,&id),NEON_CAMERA_OK);
+    CHECK_EQ(copy,profile); CHECK_EQ(id,7); CHECK_EQ(bytes,sizeof(copy));
+    CHECK_EQ(neon_camera_session_profile_copy(&s,s.status.generation,2,&copy,sizeof(copy),&bytes,&id),NEON_CAMERA_OK);
+    CHECK_EQ(copy,456);
+    neon_camera_frame_t returns[2]={current,old};
+    CHECK_EQ(neon_camera_session_return_batch(&s,returns,2),NEON_CAMERA_OK);
+    for (uint32_t i=3;i<16;++i) {
+        CHECK_EQ(test_submit(&s,i),NEON_CAMERA_OK); complete(&s,&f,i,7);
+        CHECK_EQ(neon_camera_session_acquire(&s,&current),NEON_CAMERA_OK);
+        CHECK_EQ(neon_camera_session_return(&s,&current),NEON_CAMERA_OK);
+    }
+    neon_isp_session_profile_t view;
+    CHECK_EQ(neon_camera_profile_view(&s.profiles,old.profile_payload,&view),NEON_CAMERA_STALE);
+    CHECK_EQ(neon_camera_session_profile_copy(&s,s.status.generation,1,&copy,sizeof(copy),&bytes,&id),NEON_CAMERA_NO_DATA);
+    CHECK_EQ(neon_camera_session_profile_copy(&s,s.status.generation,15,&copy,sizeof(copy),&bytes,&id),NEON_CAMERA_OK);
+    CHECK_EQ(copy,456); drain(&s,&f,NEON_CAMERA_OK);
+}
 int main(void)
 {
-    RUN(validation); RUN(claim_and_baseline); RUN(leases_and_history);
+    RUN(profile_history_survives_reuse_and_repeated_id); RUN(request_outcomes_backpressure_and_payload_timeout); RUN(validation); RUN(claim_and_baseline); RUN(leases_and_history);
     RUN(pending_and_timeout); RUN(unsupported_and_bad_identity);
     RUN(ready_stop_and_failed_return); RUN(missed_exact_and_failed_begin);
     RUN(ready_fifo_across_slot_wrap); RUN(batch_fault_and_invalid_apply_preserve_retirement);

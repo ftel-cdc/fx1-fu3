@@ -1,5 +1,7 @@
 #include "fx1_isp_backend.h"
 #include "fx1_isp_profile_txn.h"
+#include "fx1_isp_stats.h"
+#include "isp/neon_isp_geometry.h"
 #include "isp/neon_isp_claim.h"
 #include "fx1_isp/fx1_isp_csr.h"
 #define R(n) FX1_ISP_##n##_OFFSET
@@ -55,17 +57,22 @@ static neon_camera_result_t begin(void *device, const neon_isp_session_config_t 
 {
     fx1_isp_backend_t *b = device;
     if (!b->owner) return NEON_CAMERA_INVALID;
-    const uint32_t required = M(TUNE_CAPS_PROFILE) | M(TUNE_CAPS_RECOVERY_REPORT) |
-        M(TUNE_CAPS_FRAME_ID) | M(TUNE_CAPS_WB_GB) | M(TUNE_CAPS_INPUT_PAD) | M(TUNE_CAPS_AEC_LEASE) | M(TUNE_CAPS_AF_LEASE);
+    uint32_t width, height;
+    uint32_t required = M(TUNE_CAPS_PROFILE) | M(TUNE_CAPS_RECOVERY_REPORT) |
+        M(TUNE_CAPS_FRAME_ID) | M(TUNE_CAPS_WB_GB) | M(TUNE_CAPS_AEC_LEASE) | M(TUNE_CAPS_AF_LEASE);
+    if (c->input_policy == NEON_ISP_INPUT_PAD && c->bayer_pattern) required |= M(TUNE_CAPS_INPUT_PAD);
+    if (c->source == NEON_ISP_SOURCE_STREAM) required |= M(TUNE_CAPS_INPUT_STREAM);
+    if (c->stats_capture_mask) required |= M(TUNE_CAPS_LEASE_GEOMETRY);
+    if (c->stats_capture_mask & 2u) required |= M(TUNE_CAPS_AWB_COLOR);
     b->capabilities = rd(b, R(TUNE_CAPS));
     b->version = rd(b, R(COMMON_VER_ID)); b->tune_id = rd(b, R(TUNE_ID));
-    if (!fx1_isp_profile_valid(p) || c->raw_depth != 12 || c->width < 32 || c->height < 32 || c->width > 3840 || c->height > 2160 ||
+    if (!fx1_isp_profile_valid(p) || (c->raw_depth != 12 && c->raw_depth != 10) || neon_isp_active_geometry(c, &width, &height) != NEON_CAMERA_OK ||
         c->dma_alignment < 16 || (c->raw_stride | c->y_stride | c->uv_stride) & 15u ||
         b->version != FX1_ISP_COMMON_VER_ID_RESET ||
         b->tune_id != FX1_ISP_TUNE_ID_RESET || (b->capabilities & required) != required)
         return NEON_CAMERA_UNSUPPORTED; /* No MMIO mutation before this return. */
     for (unsigned i = 0; i < 4; ++i)
-        if ((c->buffers[i].raw.address | c->buffers[i].y.address | c->buffers[i].uv.address) & 15u)
+        if ((c->inputs[i].address | c->outputs[i].y.address | c->outputs[i].uv.address) & 15u)
             return NEON_CAMERA_UNSUPPORTED;
     /* Do not steal residual hardware ownership. A dirty device stays claimed
      * for explicit stop/recovery; never blanket-reset someone else's results. */
@@ -73,9 +80,11 @@ static neon_camera_result_t begin(void *device, const neon_isp_session_config_t 
         rd(b, R(CH1_ODMA_BUF_DONE)) || rd(b, R(CH2_ODMA_BUF_DONE)) ||
         rd(b, R(DMA_CTRL)) & (M(DMA_CTRL_IDMA_EN) | M(DMA_CTRL_ODMA_EN))) return NEON_CAMERA_HW_ERROR;
     b->config = *c;
-    b->published = b->submitted = 0; b->head = 0;
+    b->stream_error_seen = 0;
+    b->counter_tracking = false;
+    b->published = b->submitted = 0; b->head = b->output_head = 0;
     b->faulted = b->stopping = b->reset_requested = false;
-    b->recovery_valid = false;
+    b->recovery_valid = b->outputs_armed = false;
     b->evidence = (neon_isp_hw_snapshot_t){0};
     b->transaction = (neon_isp_session_transaction_t){.profile = *p, .mode = NEON_ISP_APPLY_NEXT};
     fx1_isp_irq_gate(&b->port.io);
@@ -110,6 +119,9 @@ static neon_camera_result_t progress_setup(fx1_isp_backend_t *b)
         if (lsc) wr(b, R(LSC_ERROR), lsc);
         if (ee) wr(b, R(EE_STATUS), ee);
         wr(b, R(DMA_CTRL), 0); wr(b, R(TUNE_MODE), 0); barrier(b);
+        b->admission_origin = rd(b, R(TUNE_NEXT_FRAME));
+        b->retirement_origin = rd(b, R(IDMA_FRAME_COUNT));
+        b->counter_tracking = true;
         b->phase = FX1_SETUP_WIDTH;
         return NEON_CAMERA_PENDING;
     }
@@ -121,22 +133,27 @@ static neon_camera_result_t progress_setup(fx1_isp_backend_t *b)
         wr(b, R(COMMON_FRAME_HEIGHT), b->config.height); b->phase = FX1_SETUP_REST;
     } else {
         wr(b, R(COMMON_BAYER), b->config.bayer_pattern);
-        wr(b, R(COMMON_INPUT_FORMAT), 0); /* RAW12, same-CFA padding. */
-        wr(b, R(INPUT_SRC_CTRL), 0); /* DDR replay, never stream fallback. */
+        wr(b, R(COMMON_INPUT_FORMAT), (b->config.raw_depth == 10 ? 1u : 0u) |
+            (b->config.input_policy == NEON_ISP_INPUT_CROP ? M(COMMON_INPUT_FORMAT_CROP) : 0u));
+        wr(b, R(INPUT_SRC_CTRL), b->config.source == NEON_ISP_SOURCE_STREAM ?
+            M(INPUT_SRC_CTRL_SEL) | (b->config.stream_drop ? M(INPUT_SRC_CTRL_DROP) : 0u) : 0u);
         wr(b, R(CH0_CROP_CTRL), 0); wr(b, R(RESIZER_CTRL), 0);
         wr(b, R(OUTPUT_ENABLE), 1); wr(b, R(OFMT_CTRL), 0);
-        wr(b, R(IDMA_STRIDE), b->config.raw_stride);
+        if (b->config.source == NEON_ISP_SOURCE_DDR) wr(b, R(IDMA_STRIDE), b->config.raw_stride);
         wr(b, R(ODMA_Y_STRIDE), b->config.y_stride); wr(b, R(ODMA_UV_STRIDE), b->config.uv_stride);
         for (unsigned i = 0; i < 4; ++i) {
-            const neon_isp_session_buffer_t *v = &b->config.buffers[i];
-            wr(b, R(IDMA_BUF_ADDR_L0) + 8u * i, v->raw.address);
-            wr(b, R(IDMA_BUF_ADDR_H0) + 8u * i, 0);
+            const neon_isp_session_buffer_t *v = &b->config.outputs[i];
+            if (b->config.source == NEON_ISP_SOURCE_DDR) {
+                wr(b, R(IDMA_BUF_ADDR_L0) + 8u * i, b->config.inputs[i].address);
+                wr(b, R(IDMA_BUF_ADDR_H0) + 8u * i, 0);
+            }
             wr(b, R(ODMA_Y_ADDR_L0) + 16u * i, v->y.address);
             wr(b, R(ODMA_Y_ADDR_H0) + 16u * i, 0);
             wr(b, R(ODMA_UV_ADDR_L0) + 16u * i, v->uv.address);
             wr(b, R(ODMA_UV_ADDR_H0) + 16u * i, 0);
         }
         wr(b, R(TUNE_MODE), M(TUNE_MODE_ENABLE)); barrier(b);
+        wr(b, R(COMMON_CTRL), M(COMMON_CTRL_ISP_EN)); barrier(b);
         b->phase = FX1_PROFILE_LOAD; b->bank = 0;
     }
     barrier(b);
@@ -174,6 +191,12 @@ static bool discard_stats(fx1_isp_backend_t *b)
     const uint32_t profile[] = {R(TUNE_AEC_PROFILE), R(TUNE_AWB_PROFILE), R(TUNE_AF_PROFILE)};
     const uint32_t event_mask[] = {FX1_ISP_AEC_STATUS_W1C_MASK, FX1_ISP_AWB_STATUS_W1C_MASK, FX1_ISP_AF_STATUS_W1C_MASK};
     for (unsigned i = 0; i < 3; ++i) {
+        if (!b->stopping && (b->config.stats_capture_mask & (1u << i))) {
+            b->evidence.stats_status[i] = rd(b, stat_event[i]);
+            b->evidence.stats_drop[i] = rd(b, stat_drop[i]);
+            if (rd(b, stat_owner[i]) & 7u) empty = false;
+            continue; /* Owner captures payload via read_stats, not blanket discard. */
+        }
         b->evidence.stats_status[i] = rd(b, stat_event[i]);
         b->evidence.stats_drop[i] = rd(b, stat_drop[i]);
         /* Two banks: bounded drain. Discard intentionally copies identity, not
@@ -211,15 +234,32 @@ static void snapshot(fx1_isp_backend_t *b, fx1_isp_irq_bits_t irq)
     e->output_irq = irq.output; e->tune_status = rd(b, R(TUNE_STATUS)); e->tune_error = rd(b, R(TUNE_ERROR));
     e->active_id = rd(b, R(TUNE_ACTIVE_ID)); e->active_frame = rd(b, R(TUNE_ACTIVE_FRAME));
     e->next_frame = rd(b, R(TUNE_NEXT_FRAME));
+    if (b->counter_tracking && !b->stopping && !b->faulted) {
+        /* A stable retirement bracket makes the admission sample conservative.
+         * These diagnostics describe ISP contexts, never sensor identities. */
+        uint32_t retired_before = rd(b, R(IDMA_FRAME_COUNT));
+        uint32_t next = rd(b, R(TUNE_NEXT_FRAME));
+        uint32_t retired_after = rd(b, R(IDMA_FRAME_COUNT));
+        if (retired_before == retired_after) {
+            uint32_t admitted = next - b->admission_origin;
+            uint32_t retired = retired_after - b->retirement_origin;
+            e->pipeline_admitted = admitted;
+            e->pipeline_retired = retired;
+            uint32_t active = admitted - retired;
+            if (active <= NEON_ISP_SESSION_SLOTS && active > e->pipeline_peak)
+                e->pipeline_peak = active;
+        }
+    }
     if (b->capabilities & M(TUNE_CAPS_INPUT_STREAM)) {
         b->stream_error = rd(b, R(INPUT_STREAM_ERR)); b->stream_drops = rd(b, R(INPUT_STREAM_DROP_COUNT));
+        b->stream_error_seen |= b->stream_error;
         e->valid |= NEON_ISP_DIAG_STREAM;
     } else {
         b->stream_error = b->stream_drops = 0; e->valid &= ~NEON_ISP_DIAG_STREAM;
     }
     b->lsc_error = rd(b, R(LSC_ERROR)); b->ee_status = rd(b, R(EE_STATUS));
     e->lsc_error = b->lsc_error; e->ee_status = b->ee_status;
-    e->stream_error = b->stream_error; e->stream_drops = b->stream_drops;
+    e->stream_error = b->stream_error; e->stream_error_seen = b->stream_error_seen; e->stream_drops = b->stream_drops;
     e->valid |= NEON_ISP_DIAG_AUX;
 }
 static neon_camera_result_t poll(void *device, neon_isp_session_observation_t *o)
@@ -234,10 +274,21 @@ static neon_camera_result_t poll(void *device, neon_isp_session_observation_t *o
     if (!stats_drained) served.common &= ~M(COMMON_IRQ_STATUS_STATS_READY_IRQ);
     /* Classify separately: flow-control and stream/drop are diagnostics only;
      * AXI terminal recovery is automatic, tune rejection never issues reset. */
-    bool fatal = (b->evidence.dma_error & (1u | 8u | 16u)) ||
+    bool expected_stop_abort = b->stopping && b->reset_requested && b->recovery_valid &&
+        b->recovery_sequence == b->stop_sequence + 1u &&
+        (b->evidence.recovery_status & M(COMMON_RECOVERY_STATUS_SCOPE)) == (1u << FX1_ISP_COMMON_RECOVERY_STATUS_SCOPE_SHIFT);
+    for (unsigned i=0; i<b->evidence.recovery_count && expected_stop_abort; ++i)
+        expected_stop_abort = (b->evidence.recovery_records[i].outcome & M(COMMON_ABORT0_OUTCOME_CAUSE)) ==
+            (3u << FX1_ISP_COMMON_ABORT0_OUTCOME_CAUSE_SHIFT);
+    bool unexpected_recovery = b->recovery_valid && !b->stopping &&
+        (b->phase == FX1_PROFILE_IDLE || b->phase >= FX1_PROFILE_LOAD) &&
+        b->recovery_sequence != b->setup_sequence + 1u;
+    /* Even a zero-abort recovery resets stream counters/rotation. A full reload
+     * is not implemented: quarantine rather than silently continuing stale state. */
+    bool fatal = unexpected_recovery || (b->evidence.dma_error & (1u | 8u | 16u)) ||
         (b->evidence.tune_error && !(b->evidence.tune_status & M(TUNE_STATUS_CHECK_BUSY))) ||
         b->lsc_error || (b->ee_status & M(EE_STATUS_ERROR)) ||
-        (b->recovery_valid && b->evidence.recovery_count != 0);
+        (b->recovery_valid && b->evidence.recovery_count != 0 && !expected_stop_abort);
     if (b->phase == FX1_SETUP_RECOVERY) fatal = false; /* prior generation, copied before clear */
     if (fatal && !b->faulted) { b->faulted = true; o->flags |= NEON_ISP_OBS_FAULT; }
     if (!b->stopping && !b->faulted) {
@@ -248,32 +299,76 @@ static neon_camera_result_t poll(void *device, neon_isp_session_observation_t *o
             snapshot(b, irq); /* Keep rejection produced during this turn. */
         }
     }
+    if (!b->stopping && !b->faulted && !b->outputs_armed &&
+        (b->phase == FX1_PROFILE_WAIT || b->phase == FX1_PROFILE_IDLE) &&
+        (rd(b, R(CH0_GEOMETRY_STATUS)) & (M(CH0_GEOMETRY_STATUS_VALID) | M(CH0_GEOMETRY_STATUS_BUSY))) == M(CH0_GEOMETRY_STATUS_VALID)) {
+        uint32_t width, height;
+        if (neon_isp_active_geometry(&b->config,&width,&height)!=NEON_CAMERA_OK ||
+            rd(b,R(RESIZER_OUT_W))!=width || rd(b,R(RESIZER_OUT_H))!=height) {
+            b->faulted=true; o->flags|=NEON_ISP_OBS_FAULT;
+            o->hardware=b->evidence;
+            return NEON_CAMERA_OK; /* Geometry mismatch: never grant FREE or enable input. */
+        }
+        for (unsigned i = 0; i < 4; ++i) {
+            const neon_isp_session_buffer_t *v = &b->config.outputs[i];
+            b->port.prepare(b->port.io.user, v->y.address, v->y.bytes, true);
+            b->port.prepare(b->port.io.user, v->uv.address, v->uv.bytes, true);
+        }
+        barrier(b); wr(b, R(ODMA_BUF_FREE), 15u); barrier(b); b->outputs_armed = true;
+        if (b->config.source == NEON_ISP_SOURCE_STREAM) {
+            /* Pending baseline APPLY needs an accepted SOF to become active. */
+            wr(b, R(DMA_CTRL), (63u << 8) | M(DMA_CTRL_IDMA_EN) | M(DMA_CTRL_ODMA_EN));
+            barrier(b);
+        }
+    }
     /* DONE is durable while consumer holds it. IRQ acknowledgement never clears
      * DONE or grants FREE. Metadata read only under successful retirement. */
     uint32_t done = rd(b, R(ODMA_BUF_DONE)) & 15u;
     uint32_t unseen = done & ~b->published;
-    for (uint8_t i = 0; i < 4; ++i) if (unseen & (1u << i)) {
-        if (!(b->submitted & (1u << i))) { b->faulted = true; o->flags |= NEON_ISP_OBS_FAULT; break; }
+    for (unsigned n = 0; n < 4; ++n) {
+        uint8_t i = b->output_head;
+        if (!(unseen & (1u << i))) break; /* retirement/output rotation order */
+        unsigned input = 4;
+        for (unsigned j = 0; j < 4; ++j) if ((b->submitted & (1u << j)) &&
+            (input == 4 || b->requests[j].serial < b->requests[input].serial)) input = j;
+        bool stream = b->config.source == NEON_ISP_SOURCE_STREAM;
+        if (!stream && input == 4) { b->faulted = true; o->flags |= NEON_ISP_OBS_FAULT; break; }
         neon_isp_frame_identity_t f = {.valid = NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE | NEON_ISP_ID_OUTPUT_TIME,
             .ingress_frame = rd(b, R(TUNE_CH0_BUF0_FRAME) + 4u * i),
             .profile_id = rd(b, R(TUNE_CH0_BUF0_PROFILE) + 4u * i),
             .tag = rd(b, R(ODMA_BUF_TAG0) + 4u * i),
             .output_sof = rd(b, R(ODMA_BUF_SOF_TS0) + 4u * i),
             .output_eof = rd(b, R(ODMA_BUF_EOF_TS0) + 4u * i)};
-        if (f.tag != b->tags[i]) { b->faulted = true; o->flags |= NEON_ISP_OBS_FAULT; break; }
+        const neon_isp_session_request_t *request = stream ? NULL : &b->requests[input];
+        if (stream) {
+            f.valid |= NEON_ISP_ID_STREAM_SEQUENCE | NEON_ISP_ID_ADMISSION_TIME;
+            f.admission_timestamp = rd(b, R(ODMA_BUF_TS0) + 4u * i);
+            f.admission_timebase = NEON_ISP_TIMEBASE_ISP_FRAME_COUNTER;
+            f.stream_errors = b->stream_error_seen & ~M(INPUT_STREAM_ERR_DROP);
+        }
+        if (!stream && f.tag != request->input.tag) { b->faulted = true; o->flags |= NEON_ISP_OBS_FAULT; break; }
+        if (!stream && request->input.capture_time_valid) {
+            f.capture_timestamp = rd(b, R(ODMA_BUF_TS0) + 4u * i);
+            f.timebase = request->input.timebase;
+            if (f.capture_timestamp != request->input.capture_timestamp) { b->faulted = true; o->flags |= NEON_ISP_OBS_FAULT; break; }
+            f.valid |= NEON_ISP_ID_CAPTURE_TIME;
+        }
         bool aborted = false;
-        for (unsigned n = 0; n < 4; ++n)
-            if ((b->published & (1u << n)) &&
-                rd(b, R(TUNE_CH0_BUF0_FRAME) + 4u * n) == f.ingress_frame) aborted = true;
-        if (b->recovery_valid) for (unsigned n = 0; n < b->evidence.recovery_count; ++n)
-            aborted |= b->evidence.recovery_records[n].ingress_frame == f.ingress_frame;
+        for (unsigned j = 0; j < 4; ++j)
+            if ((b->published & (1u << j)) && rd(b, R(TUNE_CH0_BUF0_FRAME) + 4u * j) == f.ingress_frame) aborted = true;
+        if (b->recovery_valid) for (unsigned j = 0; j < b->evidence.recovery_count; ++j)
+            aborted |= b->evidence.recovery_records[j].ingress_frame == f.ingress_frame;
         if (aborted) { b->faulted = true; o->flags |= NEON_ISP_OBS_FAULT; break; }
-        const neon_isp_session_buffer_t *v = &b->config.buffers[i];
+        const neon_isp_session_buffer_t *v = &b->config.outputs[i];
         b->port.complete(b->port.io.user, v->y.address, v->y.bytes);
         b->port.complete(b->port.io.user, v->uv.address, v->uv.bytes); barrier(b);
-        o->flags |= NEON_ISP_OBS_OUTPUT; o->slot = i; o->output = f;
-        b->published |= 1u << i; b->submitted &= ~(1u << i);
-        break;
+        unsigned k = o->output_count++;
+        o->outputs[k].slot = i; o->outputs[k].input_slot = stream ? NEON_ISP_NO_INPUT_SLOT : (uint8_t)input;
+        o->outputs[k].request_serial = stream ? 0 : request->serial; o->outputs[k].identity = f;
+        o->flags |= NEON_ISP_OBS_OUTPUT;
+        b->published |= 1u << i;
+        if (!stream) b->submitted &= ~(1u << input);
+        b->output_head = (uint8_t)((i + 1u) % 4u);
     }
     if (done & ~b->published) {
         served.output &= ~1u; served.dma &= ~(uint32_t)FX1_IRQ_OUTPUT_DONE;
@@ -288,7 +383,7 @@ static neon_camera_result_t poll(void *device, neon_isp_session_observation_t *o
     if (!(rd(b, R(IDMA_BUF_VALID)) & (1u << b->head)))
         served.dma &= ~(uint32_t)FX1_IRQ_UNDERRUN;
     if (b->stopping && recovered && stats_drained) {
-        if (!b->reset_requested && idle(b)) {
+        if (!b->reset_requested) {
             b->stop_sequence = rd(b, R(COMMON_RECOVERY_SEQUENCE));
             /* CANCEL/admission race: record applied identity above; no new
              * admission from here. Recovery safely cancels remaining pending. */
@@ -303,6 +398,13 @@ static neon_camera_result_t poll(void *device, neon_isp_session_observation_t *o
             o->flags |= NEON_ISP_OBS_DRAINED;
         }
     }
+    /* Preserve raw and cumulative evidence before servicing underlying W1C
+     * stream causes. DROP is flow control; framing errors quarantine compute. */
+    if (b->stream_error && b->phase != FX1_SETUP_RECOVERY) {
+        wr(b, R(INPUT_STREAM_ERR), b->stream_error & FX1_ISP_INPUT_STREAM_ERR_W1C_MASK);
+        if (b->evidence.dma_error & 0x20u) wr(b, R(DMA_ERR), 0x20u);
+        barrier(b);
+    }
     o->hardware = b->evidence;
     fx1_isp_irq_ack(&b->port.io, irq, served);
     /* Always return the snapshot, including fault/recovery progress without IRQ.
@@ -310,42 +412,58 @@ static neon_camera_result_t poll(void *device, neon_isp_session_observation_t *o
     return o->flags || irq.common || (irq.dma & ~(uint32_t)FX1_IRQ_UNDERRUN) || irq.output ?
         NEON_CAMERA_OK : NEON_CAMERA_NO_DATA;
 }
-static neon_camera_result_t submit(void *device, uint8_t slot, uint32_t tag)
+static neon_camera_result_t submit(void *device, const neon_isp_session_request_t *requests, size_t count)
 {
     fx1_isp_backend_t *b = device;
-    if (!b->owner || slot >= 4) return NEON_CAMERA_INVALID;
-    if (b->stopping || b->faulted || b->submitted || slot != b->head ||
-        (b->phase && b->phase != FX1_PROFILE_WAIT)) return NEON_CAMERA_BUSY;
+    if (b->config.source == NEON_ISP_SOURCE_STREAM) return NEON_CAMERA_UNSUPPORTED;
+    if (!b->owner || !requests || !count || count > 4) return NEON_CAMERA_INVALID;
+    if (b->stopping || b->faulted || !b->outputs_armed) return NEON_CAMERA_BUSY;
     if (rd(b, R(COMMON_RECOVERY_STATUS)) & M(COMMON_RECOVERY_STATUS_BUSY)) return NEON_CAMERA_BUSY;
-    uint32_t bit = 1u << slot;
-    if ((rd(b, R(ODMA_BUF_DONE)) | b->published) & bit) return NEON_CAMERA_BUSY;
     if ((rd(b, R(CH0_GEOMETRY_STATUS)) & (M(CH0_GEOMETRY_STATUS_VALID) | M(CH0_GEOMETRY_STATUS_BUSY))) !=
         M(CH0_GEOMETRY_STATUS_VALID)) return NEON_CAMERA_BUSY;
-    if (rd(b, R(RESIZER_OUT_W)) != b->config.width || rd(b, R(RESIZER_OUT_H)) != b->config.height)
+    uint32_t width, height;
+    if (neon_isp_active_geometry(&b->config, &width, &height) != NEON_CAMERA_OK ||
+        rd(b, R(RESIZER_OUT_W)) != width || rd(b, R(RESIZER_OUT_H)) != height)
         return NEON_CAMERA_BUSY;
-    const neon_isp_session_buffer_t *v = &b->config.buffers[slot];
-    b->port.prepare(b->port.io.user, v->raw.address, v->raw.bytes, false);
-    b->port.prepare(b->port.io.user, v->y.address, v->y.bytes, true);
-    b->port.prepare(b->port.io.user, v->uv.address, v->uv.bytes, true);
-    wr(b, R(IDMA_BUF_TAG0) + 4u * slot, tag);
-    wr(b, R(IDMA_BUF_TS0) + 4u * slot, rd(b, R(FRAME_COUNTER)));
-    barrier(b); wr(b, R(ODMA_BUF_FREE), bit); barrier(b);
+    uint32_t mask = 0, valid = rd(b, R(IDMA_BUF_VALID));
+    for (size_t n = 0; n < count; ++n) {
+        const neon_isp_session_request_t *request = &requests[n];
+        uint8_t slot = request->input.slot;
+        if (!request->serial || slot >= 4) return NEON_CAMERA_INVALID;
+        if (request->input.capture_time_valid && request->input.timebase != NEON_ISP_TIMEBASE_CORE_COUNTER) return NEON_CAMERA_UNSUPPORTED;
+        if (slot != (b->head + n) % 4u || ((b->submitted | valid | mask) & (1u << slot))) return NEON_CAMERA_BUSY;
+        mask |= 1u << slot;
+    }
+    for (size_t n = 0; n < count; ++n) {
+        const neon_isp_session_request_t *request = &requests[n]; uint8_t slot = request->input.slot;
+        const neon_isp_session_span_t *v = &b->config.inputs[slot];
+        b->port.prepare(b->port.io.user, v->address, v->bytes, false);
+        wr(b, R(IDMA_BUF_TAG0) + 4u * slot, request->input.tag);
+        wr(b, R(IDMA_BUF_TS0) + 4u * slot, request->input.capture_time_valid ? request->input.capture_timestamp : 0);
+        b->requests[slot] = *request;
+    }
+    b->submitted |= mask;
+    barrier(b); wr(b, R(IDMA_BUF_VALID), mask); barrier(b);
     wr(b, R(COMMON_CTRL), M(COMMON_CTRL_ISP_EN));
-    wr(b, R(IDMA_BUF_VALID), bit); barrier(b);
-    /* Direct value, never RMW the SOFT_RESET command. */
     wr(b, R(DMA_CTRL), (63u << 8) | M(DMA_CTRL_IDMA_EN) | M(DMA_CTRL_ODMA_EN)); barrier(b);
-    b->tags[slot] = tag; b->submitted |= bit; b->head = (uint8_t)((slot + 1u) % 4u);
+    b->head = (uint8_t)((b->head + count) % 4u);
     return NEON_CAMERA_OK;
 }
-static neon_camera_result_t release_output(void *device, uint8_t slot)
+static neon_camera_result_t release_outputs(void *device, uint32_t slots)
 {
     fx1_isp_backend_t *b = device;
-    if (!b->owner || slot >= 4 || !(b->published & (1u << slot))) return NEON_CAMERA_STALE;
-    wr(b, R(ODMA_BUF_DONE), 1u << slot); barrier(b);
-    if (rd(b, R(ODMA_BUF_DONE)) & (1u << slot)) return NEON_CAMERA_BUSY;
-    b->published &= ~(1u << slot);
-    /* FREE is deliberately deferred to submit of the rotation head, after cache
-     * prepare. Returning an arbitrary consumer lease cannot arm that buffer. */
+    if (!b->owner || !slots || (slots & ~15u) || (b->published & slots) != slots) return NEON_CAMERA_STALE;
+    wr(b, R(ODMA_BUF_DONE), slots); barrier(b);
+    if (rd(b, R(ODMA_BUF_DONE)) & slots) return NEON_CAMERA_BUSY;
+    b->published &= ~slots;
+    if (!b->stopping && !b->faulted) {
+        for (unsigned i = 0; i < 4; ++i) if (slots & (1u << i)) {
+            const neon_isp_session_buffer_t *v = &b->config.outputs[i];
+            b->port.prepare(b->port.io.user, v->y.address, v->y.bytes, true);
+            b->port.prepare(b->port.io.user, v->uv.address, v->uv.bytes, true);
+        }
+        barrier(b); wr(b, R(ODMA_BUF_FREE), slots); barrier(b);
+    }
     return NEON_CAMERA_OK;
 }
 static neon_camera_result_t apply(void *device, const neon_isp_session_transaction_t *t)
@@ -367,10 +485,26 @@ neon_camera_result_t fx1_isp_backend_init(fx1_isp_backend_t *b, const fx1_isp_ba
     *b = (fx1_isp_backend_t){.port = *p};
     return NEON_CAMERA_OK;
 }
+static neon_camera_result_t read_stats(void *device, unsigned engine, neon_isp_stats_sample_t *sample)
+{
+    fx1_isp_backend_t *b = device;
+    if (!b || !b->owner || !sample || engine > 2u) return NEON_CAMERA_INVALID;
+    if (!(b->config.stats_capture_mask & (1u << engine)) || b->stopping) return NEON_CAMERA_NO_DATA;
+    sample->engine = (neon_isp_stats_engine_t)engine;
+    neon_camera_result_t r = engine == 0 ? fx1_isp_stats_aec(&b->port.io, &sample->data.aec) :
+        engine == 1 ? fx1_isp_stats_awb(&b->port.io, &sample->data.awb) : fx1_isp_stats_af(&b->port.io, &sample->data.af);
+    if (r == NEON_CAMERA_OK || r == NEON_CAMERA_INVALID) {
+        uint32_t event = rd(b, stat_event[engine]);
+        const uint32_t masks[] = {FX1_ISP_AEC_STATUS_W1C_MASK, FX1_ISP_AWB_STATUS_W1C_MASK, FX1_ISP_AF_STATUS_W1C_MASK};
+        if (event & masks[engine]) wr(b, stat_event[engine], event & masks[engine]);
+        barrier(b);
+    }
+    return r;
+}
 const neon_isp_session_backend_t *fx1_isp_backend_ops(void)
 {
     static const neon_isp_session_backend_t ops = {
         NEON_ISP_SESSION_ABI, NEON_ISP_SESSION_REQUIRED_CAPS,
-        claim, release, begin, poll, submit, release_output, apply, stop};
+        claim, release, begin, poll, submit, release_outputs, apply, stop, read_stats};
     return &ops;
 }

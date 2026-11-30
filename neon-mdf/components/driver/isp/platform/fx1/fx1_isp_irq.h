@@ -26,5 +26,5 @@ void fx1_isp_irq_ack(const fx1_isp_io_t *, fx1_isp_irq_bits_t captured,
 /* Caller holds port critical section. Recheck after enabling; if pending, leave
  * sources masked and run another worker turn. Event after recheck wakes via ISR. */
 bool fx1_isp_irq_rearm(const fx1_isp_io_t *, fx1_isp_irq_bits_t desired);
-fx1_isp_irq_bits_t fx1_isp_irq_replay_masks(uint32_t hardware_caps);
+fx1_isp_irq_bits_t fx1_isp_irq_session_masks(uint32_t hardware_caps);
 #endif

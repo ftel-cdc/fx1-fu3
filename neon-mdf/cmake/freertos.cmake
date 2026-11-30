@@ -158,25 +158,7 @@ function(neon_mdf_add_freertos TARGET_NAME CONFIG_DIR)
   add_library(neon_mdf::freertos ALIAS neon_mdf_freertos)
 endfunction()
 
-# Service ISP dùng FreeRTOS; gọi sau khi tạo kernel và bật component ftel_isp.
-# Lõi driver trong components/ không đăng ký hoặc liên kết service OS.
-function(neon_mdf_add_isp_freertos)
-  if(TARGET neon_mdf::ftel_isp_freertos)
-    return()
-  endif()
-  if(NOT TARGET neon_mdf::freertos)
-    message(FATAL_ERROR "Goi neon_mdf_add_freertos truoc neon_mdf_add_isp_freertos")
-  endif()
-  if(NOT TARGET neon_mdf::ftel_isp)
-    message(FATAL_ERROR "Bat NEON_MDF_ENABLE_FTEL_ISP truoc neon_mdf_add_isp_freertos")
-  endif()
-  # Retained frame counters are supported only in builds using this service.
-  target_compile_definitions(neon_mdf_ftel_isp PRIVATE ISP_STREAM_ALLOW_RETAINED_COUNTS=1)
-  add_subdirectory("${NEON_MDF_PATH}/rtos/services/ftel_isp"
-                   "${CMAKE_CURRENT_BINARY_DIR}/ftel-isp-freertos")
-endfunction()
-
-# Explicit opt-in; never starts the legacy ftel_isp service.
+# Single camera device owner service.
 function(neon_mdf_add_camera_freertos)
   if(TARGET neon_mdf::camera_freertos)
     return()

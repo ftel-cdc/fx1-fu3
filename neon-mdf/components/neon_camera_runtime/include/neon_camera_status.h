@@ -13,6 +13,8 @@ typedef struct {
     uint32_t submitted, retired;
     uint8_t consumer_held, ready;
     bool claimed, drained, profile_pending;
+    bool pipeline_configured, compute_pending, capture_quarantined;
+    uint32_t stats_copied, stats_lost, proposals_ready;
     neon_isp_hw_snapshot_t hardware;
 } neon_camera_status_t;
 #endif

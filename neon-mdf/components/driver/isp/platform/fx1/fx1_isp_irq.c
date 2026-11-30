@@ -39,10 +39,11 @@ bool fx1_isp_irq_rearm(const fx1_isp_io_t *io, fx1_isp_irq_bits_t d)
     }
     return false;
 }
-fx1_isp_irq_bits_t fx1_isp_irq_replay_masks(uint32_t hardware_caps)
+fx1_isp_irq_bits_t fx1_isp_irq_session_masks(uint32_t hardware_caps)
 {
-    /* Statistics are disabled in the scalar profile. Still poll every engine;
-     * no undrainable STATS_READY or flow-control level source on the pin. */
+    /* Atomic output retirement and the poll timer wake the owner stats pump.
+     * Keep the level STATS_READY source masked while bounded bank copying is
+     * deferred; it must not spin the worker ahead of STOP/returns/recycle. */
     return (fx1_isp_irq_bits_t){FX1_ISP_COMMON_IRQ_EN_ERROR_EN_MASK,
         FX1_IRQ_CFG | FX1_IRQ_INPUT_DONE | FX1_IRQ_OUTPUT_DONE | FX1_IRQ_AXI |
         ((hardware_caps & FX1_ISP_TUNE_CAPS_INPUT_STREAM_MASK) ? FX1_IRQ_STREAM : 0u),

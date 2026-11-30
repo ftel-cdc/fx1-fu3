@@ -14,12 +14,23 @@ neon_camera_result_t neon_camera_session_apply(neon_camera_session_t *s, const n
     if (s->status.state != NEON_CAMERA_RUNNING || s->status.profile_pending) return NEON_CAMERA_BUSY;
     r = neon_camera_target_validate(t->mode, t->target_frame, next, true);
     if (r != NEON_CAMERA_OK) return r;
-    r = s->config.backend->apply(s->config.device, t);
+    neon_camera_profile_lease_t lease;
+    r = neon_camera_profile_stage(&s->profiles, &t->profile, &lease);
+    if (r != NEON_CAMERA_OK) return r;
+    neon_isp_session_transaction_t copied = *t;
+    (void)neon_camera_profile_view(&s->profiles, lease, &copied.profile);
+    r = s->config.backend->apply(s->config.device, &copied);
     if (r == NEON_CAMERA_OK || r == NEON_CAMERA_PENDING) {
-        s->pending = *t;
+        s->pending = copied;
+        s->pending_payload = lease; s->pending_payload_live = true;
         s->status.profile_pending = true;
         return NEON_CAMERA_PENDING;
     }
-    if (r == NEON_CAMERA_HW_ERROR || r == NEON_CAMERA_TIMEOUT) return camera_fail(s, r);
+    if (r == NEON_CAMERA_HW_ERROR || r == NEON_CAMERA_TIMEOUT) {
+        s->pending = copied; s->pending_payload = lease; s->pending_payload_live = true;
+        s->status.profile_pending = true;
+        return camera_fail(s, r);
+    }
+    (void)neon_camera_profile_release(&s->profiles, lease);
     return r;
 }
