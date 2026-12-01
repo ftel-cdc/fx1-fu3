@@ -1,5 +1,72 @@
 # Chạy Neon ISP
 
+## DDR DMA replay với camera runtime hiện tại
+
+Để chạy VP có TUNE_CAPS 0x003FFFFF, chọn CROP bằng
+FX1_IMAGE_INPUT_CROP=ON. Với BGGR 2688×1520, output active là 2686×1518,
+memory stride giữ 2688. Firmware dùng một START, bốn input/output slots,
+batch submit và recycle để xử lý nhiều frame.
+
+Chạy từ /home/hieurose/Neon_fx1. Đặt RAW_FILE trỏ tới RAW đầu vào của bạn.
+
+```sh
+export PATH="/opt/toolchains/riscv-none-elf/bin:$PATH"
+SDK_ROOT="$PWD/fx1-fu3"
+BUILD_DIR=/tmp/fx1-vp-dma-crop-build
+cmake -S "$SDK_ROOT/examples/FX1_ISP_Image" -B "$BUILD_DIR" -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$SDK_ROOT/neon-mdf/cmake/toolchain/fx1.cmake" \
+  -DNEON_MDF_TARGET=FX1 -DNEON_MDF_PYTHON3=/usr/bin/python3 \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DFX1_IMAGE_INPUT_CROP=ON -DFX1_IMAGE_FRAME_COUNT=8 \
+  -DFX1_IMAGE_WIDTH=2688 -DFX1_IMAGE_HEIGHT=1520
+cmake --build "$BUILD_DIR" --target fx1_isp_image -j4
+python3 "$SDK_ROOT/examples/FX1_ISP_Image/tools/run_dma_replay.py" \
+  "$BUILD_DIR/fx1_isp_image.elf" "$RAW_FILE" \
+  --input-format raw10-left --result /tmp/fx1-vp-dma-crop-result
+```
+
+Result directory phải mới. Runner chuyển RAW sang uint16 RAW12, nạp bốn
+DDR input slots, chạy VP, dump cả bốn output slots và xuất output.png,
+output.nv12, report.md, traffic.txt, vp.log. Có thể chọn raw10 hoặc raw12
+theo dữ liệu nguồn. Ghi trace vào RAM trong lúc chạy, in sau STOP để UART
+không giữ output buffer lâu trong phép đo cadence.
+
+Profile của example là scalar diagnostic. WB/DG, demosaic, CSC và OFMT
+đang xử lý ảnh. BLC/LSC/BPC/CCM/Gamma/GTM/NR/EE/CNF và AEC/AWB/AF tắt.
+Nghiệm thu từng khối IQ enabled cần tích hợp full profile/table loader.
+
+OUTPUT_SOF/EOF cho phép tính khoảng cách giữa frame ở output. Các counters
+PIPELINE_ADMITTED/RETIRED và PIPELINE_PEAK_UNRETIRED là mẫu đọc bởi owner.
+Peak bằng 0 chỉ cho biết lượt poll chưa bắt được context trước retirement.
+Trace này chưa đo được tvalid/tready từng block hoặc timing FPGA.
+
+Kết quả lượt kiểm tra 30/11/2026 trên VP hiện tại:
+
+- BGGR 64×48 CROP, 16 frame: PASS, active 62×46.
+- BGGR 2688×1520 CROP, 8 frame: PASS, active 2686×1518, rotation
+  0/1/2/3/0/1/2/3 và STOP hoàn tất. Input đọc 65.372.160 byte, output ghi
+  48.928.176 byte, không AXI errors và outstanding cuối bằng 0.
+- Bốn output slots cuối có active NV12 giống từng byte khi replay cùng RAW.
+- Trace RAM, build RelWithDebInfo: frame 2–4 gap 10.982–11.359 ticks
+  trên khoảng 8,08 triệu ticks/frame. Frame 5–8 gap 3.087.339–3.316.741 ticks.
+  Có khoảng chờ khi refill sau batch đầu. Chưa đạt zero-gap continuous output.
+- Mẫu đọc owner quan sát tối đa một context chưa retire. Chưa chứng minh
+  nhiều frame đồng thời ở các block. Per-block tvalid/tready chưa có trace.
+- Profile scalar giữ các IQ table consumers và statistics tắt. Bài này
+  xác nhận đường DMA và các block đang bật, full IQ enabled còn cần test riêng.
+- Đã sửa stack task replay từ 1536 lên 4096 words sau lỗi stack-overflow
+  ở lượt đầu. Lượt cuối còn 2355 words stack chưa dùng.
+- Một lượt build O0 với trace RAM hết timeout VP 6000 ms dù traffic đủ 8 frame,
+  chưa có verdict firmware hoàn tất. Lượt cuối dùng RelWithDebInfo như build
+  camera trước đó và PASS. Cấu hình O0 chưa được nghiệm thu.
+
+Log/ảnh/report tại /tmp/fx1-vp-crop/optimized. Các lượt trước và lỗi được giữ
+trong /tmp/fx1-vp-crop. Source runner và phép đo không đổi capability read-only
+của VP. Backend host regression chạy một suite: 404 checks, 0 failures.
+
+Các mục bên dưới lưu hướng dẫn của runtime/profile cũ.
+
+
 App: `examples/FX1_ISP_Image`. Dùng thư viện Neon và tuning riêng tại
 `profile/profile.csrw`, không dùng profile của VP.
 

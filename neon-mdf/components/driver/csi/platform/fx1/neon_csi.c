@@ -89,7 +89,6 @@
 /* Polling budgets. One poll is one CSR read. */
 #define CSI_DPHY_READY_POLLS    100000U /* Stop State wait (MAS 9.1 step 6); T_INIT is at least 100 us. */
 #define CSI_DPHY_RESET_POLLS    100000U /* CORE_STATUS.reset_in_progress after dphy_rst_req (>= 40 core_clk). */
-#define CSI_LANES_APPLIED_POLLS 1000U   /* PROTOCOL_CONFIG.active_lanes_applied; Lane Management is idle after the reset. */
 #define CSI_DMA_IDLE_POLLS      100000U /* DMA_STATUS.dma_busy after dma_abort: in-flight AXI bursts must drain. */
 #define CSI_RESET_POLLS         100000U /* CORE_STATUS.reset_in_progress after soft_reset. */
 #define CSI_TPG_SWITCH_POLLS    100000U /* CORE_STATUS source switch to the TPG; MAS gives no fixed maximum. */
@@ -341,6 +340,7 @@ neon_status_t neon_csi_calculate_layout(const neon_csi_config_t *config, neon_cs
     if ((config == NULL) || (layout == NULL)) {
         return NEON_INVALID_PARAM;
     }
+    if ((unsigned)config->output > NEON_CSI_OUTPUT_STREAM) return NEON_INVALID_PARAM;
     if ((config->raw_format != NEON_CSI_RAW10) && (config->raw_format != NEON_CSI_RAW12)) {
         return NEON_NOT_SUPPORTED;
     }
@@ -370,6 +370,16 @@ neon_status_t neon_csi_calculate_layout(const neon_csi_config_t *config, neon_cs
     }
     if (bytes_per_line > CSI_MAX_BYTES_PER_LINE) {
         return NEON_INVALID_PARAM;
+    }
+
+    if (config->output == NEON_CSI_OUTPUT_STREAM) {
+        if (config->pixel_packing != NEON_CSI_PACKING_UNPACKED16 || config->metadata.enable ||
+            config->dma.buffer_size_bytes || config->dma.line_pitch_bytes) return NEON_INVALID_PARAM;
+        for (unsigned i = 0; i < NEON_CSI_MAX_BUFFERS; ++i)
+            if (config->dma.base_addr[i]) return NEON_INVALID_PARAM;
+        *layout = (neon_csi_layout_t){.width = (uint16_t)width, .height = (uint16_t)height,
+            .bytes_per_line = bytes_per_line, .sample_align = NEON_CSI_ALIGN_RIGHT};
+        return NEON_OK; /* No memory allocation/layout for the direct path. */
     }
 
     /* Stride = bytes_per_line + line_padding: a multiple of 8, padding at most 255 (LINE_PITCH[23:16]). */
@@ -438,7 +448,7 @@ neon_status_t neon_csi_configure(neon_csi_handle_t *handle, const neon_csi_confi
     if (status != NEON_OK) {
         return status;
     }
-    for (i = 0U; i < NEON_CSI_FX1_BUFFER_COUNT; i++) {
+    for (i = 0U; config->output == NEON_CSI_OUTPUT_DMA && i < NEON_CSI_FX1_BUFFER_COUNT; i++) {
         /* Both ping-pong buffers are always used: DMA_BUFFER0_ADDR and DMA_BUFFER1_ADDR. */
         if ((config->dma.base_addr[i] == 0U) || ((config->dma.base_addr[i] % CSI_DMA_ALIGN) != 0U)) {
             return NEON_INVALID_PARAM;
@@ -481,7 +491,8 @@ neon_status_t neon_csi_configure(neon_csi_handle_t *handle, const neon_csi_confi
 
     csi_write_receive_path(config, &layout); /* MAS 9.1 step 7. */
     csi_write_stream_path(config);           /* MAS 9.1 step 8. */
-    csi_write_dma_path(config, &layout, NEON_CSI_FX1_ERROR_POLICY_RELEASE_WITH_ERROR); /* MAS 9.1 step 9a. */
+    if (config->output == NEON_CSI_OUTPUT_DMA)
+        csi_write_dma_path(config, &layout, NEON_CSI_FX1_ERROR_POLICY_RELEASE_WITH_ERROR); /* MAS 9.1 step 9a. */
 
     /* MAS 9.1 TPG note: TPG_RESOLUTION, TPG_BLANKING and TPG_CONTROL, with tpg_enable left to start().
      * Written on the sensor path too, harmless while tpg_enable = 0. */
@@ -528,11 +539,17 @@ neon_status_t neon_csi_start(neon_csi_handle_t *handle)
 
     /* MAS 9.1 step 9, second half: dma_enable, then dma_start. Read-modify-write keeps dma_format and
      * err_frame_policy from configure() or neon_csi_fx1_set_dma_config(). */
+    if (handle->config.output == NEON_CSI_OUTPUT_DMA) {
     dma_control = fx1_read32(CSI_REG(DMA_CONTROL)) & NEON_FX1_MIPI_CSI2_DMA_CONTROL_RW_MASK;
     dma_control |= CSI_BIT(DMA_CONTROL, DMA_ENABLE);
     fx1_write32(CSI_REG(DMA_CONTROL), dma_control);
     dma_control |= CSI_BIT(DMA_CONTROL, DMA_START);
     fx1_write32(CSI_REG(DMA_CONTROL), dma_control);
+
+    }
+    /* Stream format was programmed with AXIS disabled during configure. */
+    fx1_write32(CSI_REG(STREAM_CONFIG),
+        fx1_read32(CSI_REG(STREAM_CONFIG)) | CSI_BIT(STREAM_CONFIG, AXIS_ENABLE));
 
     /* MAS 9.1 step 10. */
     fx1_write32(CSI_REG(CORE_CONFIG), CSI_BIT(CORE_CONFIG, CORE_ENABLE));
@@ -555,6 +572,17 @@ neon_status_t neon_csi_start(neon_csi_handle_t *handle)
 
     handle->state = NEON_CSI_STATE_RUNNING;
     return NEON_OK;
+}
+
+neon_status_t neon_csi_confirm_link(neon_csi_handle_t *handle)
+{
+    if (!handle) return NEON_INVALID_PARAM;
+    if (handle->state != NEON_CSI_STATE_RUNNING) return NEON_ERROR;
+    if (handle->config.test_pattern.enable) return NEON_OK; /* No physical link. */
+    if (!(fx1_read32(CSI_REG(PHY_STATUS)) & CSI_BIT(PHY_STATUS, CL_RXCLKACTIVEHS))) return NEON_BUSY;
+    uint32_t expected = handle->config.link.lane_count == 4U ? CSI_ACTIVE_LANES_4 :
+        handle->config.link.lane_count == 2U ? CSI_ACTIVE_LANES_2 : CSI_ACTIVE_LANES_1;
+    return CSI_GET(PROTOCOL_CONFIG, ACTIVE_LANES_APPLIED, fx1_read32(CSI_REG(PROTOCOL_CONFIG))) == expected ? NEON_OK : NEON_BUSY;
 }
 
 neon_status_t neon_csi_stop(neon_csi_handle_t *handle)
@@ -598,6 +626,8 @@ neon_status_t neon_csi_recover(neon_csi_handle_t *handle)
         return NEON_ERROR;
     }
 
+    if (handle->config.output == NEON_CSI_OUTPUT_STREAM) return NEON_NOT_SUPPORTED;
+    /* Direct stream uses coordinated stop/configure with ISP recovery. */
     /* ATTENTION: soft_reset is synchronised into rxbyteclkhs. Without the byte clock it never reaches
      * Lane Management and does nothing; the TPG path has no byte clock either. The caller escalates to
      * stop() and configure(), which resets the D-PHY. */
@@ -644,6 +674,7 @@ neon_status_t neon_csi_get_status(neon_csi_handle_t *handle, neon_csi_status_t *
 
     *status = (neon_csi_status_t){0};
     status->state = handle->state;
+    status->output = handle->config.output;
 
     /* ATTENTION: right after BUFFER_RELEASE the old state may still read back (clock domain crossing).
      * Entries beyond the FX1 ping-pong pair stay NEON_CSI_BUFFER_HW_OWNED (0). */
@@ -792,6 +823,7 @@ neon_status_t neon_csi_acquire_frame(neon_csi_handle_t *handle, neon_csi_frame_t
     if ((handle == NULL) || (frame == NULL)) {
         return NEON_INVALID_PARAM;
     }
+    if (handle->config.output == NEON_CSI_OUTPUT_STREAM) return NEON_NOT_SUPPORTED;
     if (handle->state != NEON_CSI_STATE_RUNNING) {
         return NEON_ERROR;
     }
@@ -904,6 +936,7 @@ neon_status_t neon_csi_release_frame(neon_csi_handle_t *handle, uint8_t buffer_i
     if (handle == NULL) {
         return NEON_INVALID_PARAM;
     }
+    if (handle->config.output == NEON_CSI_OUTPUT_STREAM) return NEON_NOT_SUPPORTED;
     if (handle->state != NEON_CSI_STATE_RUNNING) {
         return NEON_ERROR;
     }
@@ -952,6 +985,7 @@ neon_status_t neon_csi_fx1_set_dma_config(neon_csi_handle_t *handle, const neon_
     if ((handle == NULL) || (dma == NULL)) {
         return NEON_INVALID_PARAM;
     }
+    if (handle->config.output == NEON_CSI_OUTPUT_STREAM) return NEON_NOT_SUPPORTED;
     if (handle->state == NEON_CSI_STATE_RUNNING) {
         return NEON_BUSY;
     }
@@ -1163,7 +1197,7 @@ static neon_status_t csi_check_link(const neon_csi_handle_t *handle, const neon_
  *   the D-PHY reads them without synchronization (D-PHY HAS v0.18 §4.1). csi_link_down() comes first.
  * - Test pattern path: MAS 9.1 skips steps 4 to 6 only. The D-PHY reset is still done; the lanes stay
  *   disabled and the PHY powered off.
- * - active_lanes is adopted only while the Lane Management Burst FSM is idle, which it is after the reset:
+ * - active_lanes_applied is checked after sensor stream-on by confirm_link():
  *   active_lanes_applied is read back to confirm it.
  * - Step 6 needs the sensor driving LP-11 for T_INIT. On NEON_TIMEOUT the link stays enabled (link_up), so
  *   a later configure() or deinit() takes it down first.
@@ -1203,12 +1237,8 @@ static neon_status_t csi_link_up(neon_csi_handle_t *handle, const neon_csi_confi
     protocol = fx1_read32(CSI_REG(PROTOCOL_CONFIG)) & NEON_FX1_MIPI_CSI2_PROTOCOL_CONFIG_RW_MASK &
                ~CSI_BIT(PROTOCOL_CONFIG, ACTIVE_LANES);
     fx1_write32(CSI_REG(PROTOCOL_CONFIG), protocol | CSI_FIELD(PROTOCOL_CONFIG, ACTIVE_LANES, active_lanes));
-    for (polls = 0U; CSI_GET(PROTOCOL_CONFIG, ACTIVE_LANES_APPLIED, fx1_read32(CSI_REG(PROTOCOL_CONFIG))) != active_lanes;
-         polls++) {
-        if (polls >= CSI_LANES_APPLIED_POLLS) {
-            return NEON_TIMEOUT;
-        }
-    }
+    /* MAS 9.1 step 13 confirms this after sensor stream-on / HS clock.
+     * Waiting here can deadlock a receiver configured while the sensor is LP-11. */
 
     /* Step 5: PHY powered, then the clock lane and the data lanes in use. forcerxmode stays 0. */
     status = neon_phy_power_on(handle->phy);
@@ -1295,6 +1325,9 @@ static neon_status_t csi_quiesce(void)
     dma_control &= ~CSI_BIT(DMA_CONTROL, DMA_ABORT);
     fx1_write32(CSI_REG(DMA_CONTROL), dma_control);
 
+    fx1_write32(CSI_REG(STREAM_CONFIG), fx1_read32(CSI_REG(STREAM_CONFIG)) &
+        NEON_FX1_MIPI_CSI2_STREAM_CONFIG_RW_MASK & ~CSI_BIT(STREAM_CONFIG, AXIS_ENABLE));
+
     /* soft_reset stays 0 and full_reset is write-only: 0 clears core_enable alone. */
     fx1_write32(CSI_REG(CORE_CONFIG), 0U);
 
@@ -1344,7 +1377,7 @@ static void csi_write_stream_path(const neon_csi_config_t *config)
     stream_config = CSI_FIELD(STREAM_CONFIG, STREAM_FORMAT,
                               (config->pixel_packing == NEON_CSI_PACKING_UNPACKED16) ? 1U : 0U);
     fx1_write32(CSI_REG(STREAM_CONFIG), stream_config);
-    fx1_write32(CSI_REG(STREAM_CONFIG), stream_config | CSI_BIT(STREAM_CONFIG, AXIS_ENABLE));
+    /* Start enables AXIS only after the caller has prepared the ISP. */
 }
 
 /*

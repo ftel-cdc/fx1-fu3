@@ -46,7 +46,7 @@ extern "C" {
  * An event with a single condition gets one sub event at bit 0.
  */
 /* Event bit in the result of neon_csi_get_events(). */
-#define NEON_CSI_EVENT_BIT(event)                   (1UL << (uint32_t)(event))
+#define NEON_CSI_EVENT_BIT(event)                   (UINT32_C(1) << (uint32_t)(event))
 
 /* Sub events of NEON_CSI_EVENT_BUFFER. */
 #define NEON_CSI_SUB_EVENT_BUFFER_VALID             (1UL << 0)                      /* A buffer completed correctly; software owns it. */
@@ -102,7 +102,7 @@ typedef enum {
 } neon_csi_raw_format_t;
 
 /** Bit of a neon_csi_raw_format_t in caps.supported_raw_formats. */
-#define NEON_CSI_RAW_FORMAT_BIT(format) (1UL << (uint32_t)(format))
+#define NEON_CSI_RAW_FORMAT_BIT(format) (UINT32_C(1) << (uint32_t)(format))
 
 /** How the receiver writes the pixels to memory, whatever the sensor sent (neon_csi_raw_format_t). */
 typedef enum {
@@ -178,8 +178,14 @@ typedef struct {
     uint32_t area_size_bytes;                /* Room for the metadata of one virtual channel in each buffer. */
 } neon_csi_metadata_config_t;
 
+/* Direct stream uses no DMA buffers or DDR metadata. The integrator supplies
+ * the documented ISP-side 16-bit/sample handoff, VC selection and error/CDC path.
+ * FRAME_COUNT/IRQ flags are diagnostics, not a durable per-frame capture map. */
+typedef enum { NEON_CSI_OUTPUT_DMA = 0, NEON_CSI_OUTPUT_STREAM = 1 } neon_csi_output_t;
+
 /** Everything neon_csi_configure() programs. */
 typedef struct {
+    neon_csi_output_t output;                 /* Explicit DMA capture or direct AXI4-Stream. */
     neon_phy_mipi_dphy_opts_t link;          /* D-PHY lanes, line rate and board wiring; not used while the test pattern is enabled. */
     neon_csi_raw_format_t raw_format;        /* Format the sensor sends. */
     uint16_t width;                          /* Active pixels per line expected from the sensor. */
@@ -219,6 +225,7 @@ typedef struct {
 /** Snapshot of the receiver, from neon_csi_get_status(). */
 typedef struct {
     neon_csi_state_t state;                                     /* Driver state. */
+    neon_csi_output_t output; /* buffer_state is meaningful only for DMA output. */
     neon_csi_buffer_state_t buffer_state[NEON_CSI_MAX_BUFFERS]; /* Owner of each buffer; caps.buffer_count are valid. */
     uint32_t packet_count;                                      /* Long packets received. */
     uint32_t frame_count;                                       /* Frames received. */
@@ -302,14 +309,21 @@ neon_status_t neon_csi_calculate_layout(const neon_csi_config_t *config, neon_cs
 neon_status_t neon_csi_configure(neon_csi_handle_t *handle, const neon_csi_config_t *config);
 
 /**
- * @brief Arm the buffers, enable the DMA and then the receiver. Start the sensor after it.
+ * @brief Enable the selected path and receiver. Direct stream keeps RAW DMA off.
+ * Start the sensor only after the downstream ISP has armed outputs and input.
  * @param[in,out] handle Receiver handle, configured.
  * @return NEON_OK on success, NEON_BUSY if running, NEON_ERROR if not configured.
  */
 neon_status_t neon_csi_start(neon_csi_handle_t *handle);
 
+/* Nonblocking MAS 9.1 step 13, AFTER sensor stream-on. BUSY until HS clock
+ * and active_lanes_applied match configuration. Caller owns the deadline;
+ * success certifies link setup, not frame integrity or sensor controls. */
+neon_status_t neon_csi_confirm_link(neon_csi_handle_t *handle);
+
 /**
  * @brief Stop at once: abort the DMA, wait only for the AXI writes already issued, and disable the core.
+ * Direct-stream callers must coordinate ISP drain/recovery before cutting CSI.
  * No Frame End is waited for: a frame in progress is dropped. Stop the sensor first. Buffers held by
  * software become invalid. The link stays up, so start() may follow without configure(); the first
  * capture after that start may then report one frame sync error (see neon_phy_fx1.h, clock after the

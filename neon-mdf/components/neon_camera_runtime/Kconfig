@@ -1,24 +1,18 @@
 config NEON_MDF_CAMERA_RUNTIME
-    bool "Build Neon camera runtime"
+    bool "Build Neon camera runtime session core"
     default n
-    select NEON_MDF_DRIVER_CSI
-    select NEON_MDF_DRIVER_ISP
     help
-        Owns one camera pipeline, camera profiles, sensor HAL binding and 3A.
-        Hardware access remains in the reusable driver components.
+        Single-owner, OS-independent profile session core. Requires a backend
+        implementing neon_isp_session.h; optionally enable the FX1 scalar backend.
+        The core alone does not enable CSI, simulation or legacy ISP writes.
 
 if NEON_MDF_CAMERA_RUNTIME
 
-choice NEON_MDF_CAMERA_SENSOR
-    prompt "Reference sensor module"
-    default NEON_MDF_CAMERA_SENSOR_IMX675
-
-config NEON_MDF_CAMERA_SENSOR_IMX675
-    bool "IMX675"
-
-config NEON_MDF_CAMERA_SENSOR_OS04C10
-    bool "OS04C10"
-
-endchoice
+config NEON_MDF_CAMERA_FX1_BACKEND
+    bool "Build FX1 MAS v1.07 scalar profile register backend"
+    default n
+    help
+        Linear native RAW10/RAW12 replay, CH0 NV12, WB/DG scalar profiles. Table consumers
+        and statistics disabled; no legacy fallback or binary IQ adapter.
 
 endif
