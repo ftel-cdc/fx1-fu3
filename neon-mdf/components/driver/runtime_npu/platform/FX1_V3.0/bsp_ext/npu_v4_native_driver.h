@@ -61,6 +61,20 @@ typedef struct {
     uint32_t mode;                      /* POOL_MODE: 0 direct window, 1 separable (same result) */
 } npu_has_pool_t;
 int npu_has_maxpool(const npu_has_pool_t *p);
+
+/* V4.7 4a4a54a (PLAN_v47_gvu_ops_dma_encoder.md): same window contract and return codes as npu_has_gemm_conv. */
+typedef struct { uint32_t win_base, win_size, src, dst, c, h, w, axis, start, length, step; } npu_has_nd_t;
+int npu_has_dma_slice(const npu_has_nd_t *s);          /* ELEM_WISE mode 6: dst = src[c][h][w] sliced on axis   */
+int npu_has_dma_concat_part(const npu_has_nd_t *s);    /* ELEM_WISE mode 7, one part: src lands in dst [c][h][w] */
+typedef struct { uint32_t win_base, win_size, src, dst, bytes; } npu_has_copy_t;
+int npu_has_dma_copy(const npu_has_copy_t *c);         /* DMA_TENSOR 0x16 op COPY */
+typedef struct {
+    uint32_t win_base, win_size, q, k, v, out, param, mask;   /* mask 0 = none */
+    uint32_t seq_k, head_dim, rows_q, flags;
+} npu_has_attn_t;
+int npu_has_fused_attn(const npu_has_attn_t *a);       /* FUSED_ATTN 0x13, one head, operands [rows][head_dim] */
+typedef struct { uint32_t win_base, win_size, in, out, param, h, rows, flags; } npu_has_ln_t;
+int npu_has_layernorm(const npu_has_ln_t *l);          /* LAYERNORM 0x14 */
 void npu_native_soft_reset(void);
 uint64_t npu_perf_read(uint32_t low_offset);
 

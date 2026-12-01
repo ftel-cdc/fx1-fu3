@@ -39,11 +39,11 @@ bool resizeCPUFallback(const RuntimeOp& op, const NPUModel& model) {
     auto srcRow = [&](uint32_t oh) -> int32_t {
         int32_t ih = 0;
         if (instr->half_pixel_centers) {
-            ih = static_cast<int32_t>(std::floor((static_cast<float>(oh) + 0.5f) * height_scale));
+            ih = static_cast<int32_t>(floorf((static_cast<float>(oh) + 0.5f) * height_scale));
         } else if (instr->align_corners && instr->out_h > 1) {
-            ih = static_cast<int32_t>(std::round(static_cast<float>(oh) * height_scale));
+            ih = static_cast<int32_t>(roundf(static_cast<float>(oh) * height_scale));
         } else {
-            ih = static_cast<int32_t>(std::floor(static_cast<float>(oh) * height_scale));
+            ih = static_cast<int32_t>(floorf(static_cast<float>(oh) * height_scale));
         }
         if (ih < 0) ih = 0;
         if (ih >= static_cast<int32_t>(instr->in_h)) ih = static_cast<int32_t>(instr->in_h - 1);
@@ -53,11 +53,11 @@ bool resizeCPUFallback(const RuntimeOp& op, const NPUModel& model) {
     auto srcCol = [&](uint32_t ow) -> int32_t {
         int32_t iw = 0;
         if (instr->half_pixel_centers) {
-            iw = static_cast<int32_t>(std::floor((static_cast<float>(ow) + 0.5f) * width_scale));
+            iw = static_cast<int32_t>(floorf((static_cast<float>(ow) + 0.5f) * width_scale));
         } else if (instr->align_corners && instr->out_w > 1) {
-            iw = static_cast<int32_t>(std::round(static_cast<float>(ow) * width_scale));
+            iw = static_cast<int32_t>(roundf(static_cast<float>(ow) * width_scale));
         } else {
-            iw = static_cast<int32_t>(std::floor(static_cast<float>(ow) * width_scale));
+            iw = static_cast<int32_t>(floorf(static_cast<float>(ow) * width_scale));
         }
         if (iw < 0) iw = 0;
         if (iw >= static_cast<int32_t>(instr->in_w)) iw = static_cast<int32_t>(instr->in_w - 1);

@@ -30,6 +30,14 @@ void neon_register_compiled_kernel(uint64_t kernel_id, NeonCompiledKernelFn fn);
 /* Defined by libneon_c906_kernels.a (device/OpenC906/kernels). Weak reference here. */
 uint32_t neon_c906_kernels_abi(void) __attribute__((weak));
 
+/* Vector-core tile kernel (VCORE_LAUNCH, core/NPU_ISA.h ISA 1.23).
+ *   bufs[i] = resolved pointer of NeonVCoreBuffer i (tensor / weight base + byte_offset)
+ *   args    = the launch's int64 arguments (NULL when num_args == 0)
+ * Returns 0 on success. Symbol: neon_t_<kernel_id as 8 lowercase hex digits>, registered by the
+ * object's global constructor through neon_register_vcore_kernel(). */
+typedef int64_t (*NeonVCoreKernelFn)(void *const *bufs, const int64_t *args);
+void neon_register_vcore_kernel(uint64_t kernel_id, NeonVCoreKernelFn fn);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,4 @@
+{
+    "NPU_memory_tiers": 1,
+    "comment_memory_tiers": "FX1 (SAURIA V4.6) has a single on-chip SRAM tier (SRAM A/B/C) directly in front of the 32x32 systolic array; see neon_studio/third_party/fx1/vp/doc/VP_FX1_V2.0/NPU_V4.6_INTEGRATION.md 'Built Instance'. The compiler tiles MEM -> SRAM -> accelerator. SRAM A/B/C sizes are read from FX1_acc.json memory_layout (single source of truth). CPU caches are not a tiling level."
+}

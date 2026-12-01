@@ -9,26 +9,6 @@
 #include "FallbackIO.h"
 #include "../support/NeonLog.h"
 
-static inline int32_t multiplyByQuantizedMultiplier(int32_t x, int32_t multiplier, int shift) {
-    int64_t total_mult = static_cast<int64_t>(x) * static_cast<int64_t>(multiplier);
-    int64_t q31_mult = (total_mult + (1LL << 30)) >> 31;
-    
-    int left_shift = shift > 0 ? shift : 0;
-    int right_shift = shift < 0 ? -shift : 0;
-    if (left_shift > 0) {
-        q31_mult <<= left_shift;
-    }
-    if (right_shift > 0) {
-        int64_t remainder = q31_mult & ((1LL << right_shift) - 1);
-        int64_t threshold = (1LL << (right_shift - 1));
-        q31_mult >>= right_shift;
-        if (remainder > threshold || (remainder == threshold && (q31_mult & 1))) {
-            q31_mult += 1;
-        }
-    }
-    return static_cast<int32_t>(q31_mult);
-}
-
 static inline void quantizeMultiplier(float double_multiplier, int32_t *quantized_multiplier, int *shift) {
     if (double_multiplier <= 0.0f) {
         *quantized_multiplier = 0;
@@ -37,7 +17,7 @@ static inline void quantizeMultiplier(float double_multiplier, int32_t *quantize
     }
     int exp = 0;
     float q = frexpf(double_multiplier, &exp);
-    int64_t q_fixed = static_cast<int64_t>(std::round(q * 2147483648.0f));
+    int64_t q_fixed = static_cast<int64_t>(roundf(q * 2147483648.0f));
     if (q_fixed >= (1LL << 31)) {
         q_fixed /= 2;
         exp++;

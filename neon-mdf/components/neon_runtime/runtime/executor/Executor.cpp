@@ -14,7 +14,19 @@ Executor::Executor(NPUModel *model, const NPUComponent *npu_component,
                    NPUDriver *npu_driver, MeasuredProfiler *profiler,
                    DMAProfiler *dma_profiler)
     : model_(model), npu_component_(npu_component), npu_driver_(npu_driver),
-      profiler_(profiler), dma_profiler_(dma_profiler) {}
+      profiler_(profiler), dma_profiler_(dma_profiler) {
+  vcore_.setMode(defaultVCoreMode());
+}
+
+// Scans the op list once; used to refuse models with VCORE_* ops on paths that cannot run them.
+bool Executor::hasVCoreOps(const NPUModel *model) {
+  if (!model) return false;
+  for (const RuntimeOp &op : model->ops)
+    if (op.opcode == NeonOpcode::VCORE_LAUNCH || op.opcode == NeonOpcode::VCORE_WAIT ||
+        op.opcode == NeonOpcode::VCORE_BARRIER)
+      return true;
+  return false;
+}
 
 // ============================================================
 // Tensor / weight ptr helpers
@@ -245,6 +257,16 @@ NPUDriverStatus Executor::dispatchOp(const RuntimeOp &op, const void *instr_over
     return dispatchCPUFallback(op);
   }
 
+  // Vector-core task control: host-side scheduling, never touches npu_driver_.
+  if (op.opcode == NeonOpcode::VCORE_LAUNCH || op.opcode == NeonOpcode::VCORE_WAIT ||
+      op.opcode == NeonOpcode::VCORE_BARRIER) {
+    if (instr_override)   // only LOOP bodies pass an override; VCORE_* is never inside one (ISA 1.23)
+      return NPUDriverStatus::ERROR_UNSUPPORTED_OP;
+    if (op.opcode == NeonOpcode::VCORE_LAUNCH) return vcore_.launch(op);
+    if (op.opcode == NeonOpcode::VCORE_WAIT) return vcore_.wait(op);
+    return vcore_.barrier(op);
+  }
+
   if (!npu_driver_)
     return NPUDriverStatus::OK;
 
@@ -256,12 +278,14 @@ NPUDriverStatus Executor::dispatchOp(const RuntimeOp &op, const void *instr_over
                    static_cast<uint32_t>(st), "\r\n");
       return st;
     }
+    // Overlap mode: queued vector-core tiles run while the transfer is in flight.
+    const NPUDriverStatus vst = (ch >= 0) ? vcore_.runWhileHardwareBusy() : NPUDriverStatus::OK;
     st = waitOpDMA(ch);
     if (st != NPUDriverStatus::OK) {
       uart_put_u32("[Executor] waitOpDMA failed with st=",
                    static_cast<uint32_t>(st), "\r\n");
     }
-    return st;
+    return st != NPUDriverStatus::OK ? st : vst;
   }
 
   const void *effective_instr_ptr = instr_override ? instr_override : op.instr_ptr;
@@ -285,6 +309,8 @@ NPUDriverStatus Executor::dispatchOp(const RuntimeOp &op, const void *instr_over
                  static_cast<uint32_t>(st), "\r\n");
     return st;
   }
+  // Overlap mode: queued vector-core tiles run while the NPU computes.
+  const NPUDriverStatus vst = vcore_.runWhileHardwareBusy();
   st = npu_driver_->waitDone();
   if (st != NPUDriverStatus::OK) {
     notifyOpEnd(op, 0, 0);
@@ -297,6 +323,8 @@ NPUDriverStatus Executor::dispatchOp(const RuntimeOp &op, const void *instr_over
   size_t read_bytes = dma_profiler_ ? dma_profiler_->bytesForOp(idx) : 0;
   size_t write_bytes = 0;
   notifyOpEnd(op, read_bytes, write_bytes);
+  if (vst != NPUDriverStatus::OK)
+    return vst;
 
   return st;
 }
@@ -318,6 +346,7 @@ NPUDriverStatus Executor::run(const void *input, void *output) {
     return NPUDriverStatus::ERROR_INVALID_ADDR;
 
   copyInput(input);
+  vcore_.reset(model_);
 
   // NOTE: kMaxLoopNesting = 4 is the ISA limit. Current runtime only supports
   // flat (non-nested) loops. Nested support requires applying patches from ALL
@@ -471,6 +500,17 @@ NPUDriverStatus Executor::run(const void *input, void *output) {
     op_idx++;
   }
 
+  // Implicit barrier: no vector-core launch outlives the fragment.
+  const NPUDriverStatus vst = vcore_.drainAll();
+  if (vst != NPUDriverStatus::OK)
+    return vst;
+  if (vcore_.stats().launches) {
+    const VCoreStats &s = vcore_.stats();
+    uart_put_u32("[VCORE] launches=", s.launches, "");
+    uart_put_u32(" tasks_during_hw_wait=", s.tasks_run_during_hw_wait, "");
+    uart_puts(vcore_.mode() == VCoreMode::Overlap ? " mode=overlap\r\n" : " mode=serial\r\n");
+  }
+
   copyOutput(output);
   return NPUDriverStatus::OK;
 }
@@ -481,6 +521,10 @@ NPUDriverStatus Executor::run(const void *input, void *output) {
 // ============================================================
 
 NPUDriverStatus Executor::runDoubleBuffering(const void *input, void *output) {
+  if (hasVCoreOps(model_)) {
+    uart_puts("[Executor] ERROR: this dispatch path does not support VCORE_* ops (use run())\r\n");
+    return NPUDriverStatus::ERROR_UNSUPPORTED_OP;
+  }
   if (!model_ || !npu_driver_)
     return NPUDriverStatus::ERROR_INVALID_ADDR;
 
@@ -594,6 +638,10 @@ void *Executor::buildQueueBuffer(NPUModel *model, size_t *out_size) const {
 NPUDriverStatus Executor::runConcurrent(const void *input_a, void *output_a,
                                         NPUModel *model_b, const void *input_b,
                                         void *output_b, uint8_t n_split) {
+  if (hasVCoreOps(model_) || hasVCoreOps(model_b)) {
+    uart_puts("[Executor] ERROR: this dispatch path does not support VCORE_* ops (use run())\r\n");
+    return NPUDriverStatus::ERROR_UNSUPPORTED_OP;
+  }
   if (!model_ || !model_b || !npu_driver_)
     return NPUDriverStatus::ERROR_INVALID_ADDR;
 
@@ -663,6 +711,10 @@ NPUDriverStatus Executor::runConcurrent(const void *input_a, void *output_a,
 NPUDriverStatus Executor::run_batch(const BatchProfile &profile,
                                     const void *packed_input,
                                     void *packed_output) {
+  if (hasVCoreOps(model_)) {
+    uart_puts("[Executor] ERROR: this dispatch path does not support VCORE_* ops (use run())\r\n");
+    return NPUDriverStatus::ERROR_UNSUPPORTED_OP;
+  }
   if (!npu_driver_)
     return NPUDriverStatus::ERROR_INVALID_ADDR;
   if (profile.instruction_buffer.empty())

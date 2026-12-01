@@ -1,7 +1,7 @@
 // ============================================================
 // NPUV4Runtime — instruction relocation + fragment lifecycle
 //
-// The VP_FX1_V3.0 code generator (toolkit/mlir/lib/Target/FX1/VP_FX1_V3.0)
+// The VP_FX1_V2.0 code generator (toolkit/mlir/lib/Target/FX1/VP_FX1_V2.0)
 // emits address conventions only this device understands:
 //   1. values below CDC_RAM0_BASE are offsets relative to the fragment's
 //      input / output / weight buffer (rich and DMA instructions);
@@ -14,8 +14,12 @@
 // ============================================================
 
 #include "NPUV4Runtime.h"
-#include "Fx1V3RuntimeCompat.h"
 #include "core/NPUUnsupportedOpFallback.h"
+#include "hal/NpuMmio.h"
+
+extern "C" {
+#include "soc/soc_memory_map.h"
+}
 
 namespace {
 
@@ -26,7 +30,7 @@ T* as(const OpRelocation& r) {
     return r.size >= sizeof(T) ? reinterpret_cast<T*>(r.bytes) : nullptr;
 }
 
-uint64_t addr(const void* p) { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p)); }
+uint64_t addr(const void* p) { return static_cast<uint64_t>(fx1_npu_addr32(p)); }
 
 void relocateFallback(const OpRelocation& r) {
     const auto* fb = as<NeonCPUFallbackInstr>(r);
@@ -127,5 +131,34 @@ NPUDriverStatus NPUV4Runtime::beginFragment(const NPUModel* model, const Fragmen
     resetPerModelState();
     setModel(model);
     setOperandBBase((b.num_inputs > 1 && b.inputs[1]) ? b.inputs[1] : nullptr);
+    active_binding_ = b;
+    frag_has_cd_ = false;
+    if (model) {
+      for (const auto& op : model->ops) {
+        if (op.opcode == NeonOpcode::CD_PROGRAM) {
+          frag_has_cd_ = true;
+          break;
+        }
+      }
+    }
+    if (!frag_has_cd_) {
+      for (uint32_t k = 0; k < b.num_inputs && k < NEON_GRAPH_MAX_FRAG_INPUTS; ++k) {
+        if (b.inputs[k]) {
+          cd_coh_.ensureSysValidForInputPtr(fx1_npu_addr32(b.inputs[k]));
+        }
+      }
+    }
     return NPUDriverStatus::OK;
+}
+
+// NPUDriver.h: the fragment's NPUModel is valid only until endFragment(). With payload release
+// (PLAN_RUNTIME_WEIGHT_RELEASE.md) its weight bytes are handed back right afterwards, so drop
+// every pointer into it here; beginFragment() of the next fragment sets them again.
+void NPUV4Runtime::endFragment() {
+    if (!frag_has_cd_ && active_binding_.output && active_binding_.output_bytes > 0) {
+      cd_coh_.markCpuDirty(fx1_npu_addr32(active_binding_.output), active_binding_.output_bytes);
+    }
+    frag_has_cd_ = false;
+    active_binding_ = {};
+    resetPerModelState();
 }

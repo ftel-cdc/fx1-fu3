@@ -15,7 +15,7 @@
 extern "C" {
 #endif
 
-#define NEON_RUNTIME_ABI_VERSION 1
+#define NEON_RUNTIME_ABI_VERSION 2   /* 2: + NeonGraphSetPayloadRelease, NeonGraphGetPayloadInfo */
 
 typedef struct NeonPlatform NeonPlatform;  /* opaque; built by device glue */
 typedef struct NeonGraph *NeonGraphHandle;
@@ -35,6 +35,22 @@ typedef struct {
   size_t arena_bytes, scratch_bytes;
 } NeonGraphInfo;
 
+/* Payload release (ABI 2). The model buffer is split into blocks; each block is handed back to
+ * the platform once, right after the last fragment that reads it. kind: */
+#define NEON_PAYLOAD_META    0u           /* header + tables, copied at load: released before fragment 0 */
+#define NEON_PAYLOAD_PROGRAM 1u           /* one fragment program: instructions, weights, bias, tables   */
+#define NEON_PAYLOAD_CONST   2u           /* constant tensor data                                        */
+#define NEON_PAYLOAD_BEFORE_FIRST_FRAGMENT 0xFFFFFFFFu   /* after_frag of blocks released before fragment 0 */
+typedef void (*NeonPayloadReleaseCallback)(void *user, uint32_t after_frag, uint32_t kind,
+                                           const uint8_t *ptr, size_t bytes);
+typedef struct {
+  uint32_t struct_size;
+  uint32_t num_blocks;
+  uint64_t payload_bytes;               /* bytes covered by the blocks (= model file size)   */
+  uint64_t resident_bytes;              /* not yet handed back                               */
+  uint64_t released_bytes;
+} NeonPayloadInfo;
+
 /* phase: 0 = fragment begin, 1 = fragment end (status/out valid on end). */
 typedef void (*NeonFragmentCallback)(void *user, uint32_t frag_idx, int32_t phase,
                                      int32_t status, const uint8_t *out, size_t out_bytes);
@@ -46,6 +62,11 @@ int NeonGraphGetInfo(NeonGraphHandle h, NeonGraphInfo *info);
 int NeonGraphGetIOBytes(NeonGraphHandle h, int32_t is_output, int32_t index, size_t *bytes);
 int NeonGraphSetFragmentCallback(NeonGraphHandle h, NeonFragmentCallback cb, void *user);
 int NeonGraphPrepare(NeonGraphHandle h, const NeonGraphMemory *mem);
+/* Opt-in (ABI 2): call before NeonGraphPrepare; cb = NULL disables. The callback must not
+ * allocate from the runtime heap. After a run that released payloads NeonGraphRun fails
+ * until the graph is freed and loaded again from a restored buffer. */
+int NeonGraphSetPayloadRelease(NeonGraphHandle h, NeonPayloadReleaseCallback cb, void *user);
+int NeonGraphGetPayloadInfo(NeonGraphHandle h, NeonPayloadInfo *info);
 /* DLTensor rules: device kDLCPU, lanes 1, bits % 8 == 0, strides NULL or compact,
  * prod(shape) * bits/8 == the graph I/O size; data + byte_offset is used zero-copy. */
 int NeonGraphRun(NeonGraphHandle h, const DLTensor *const *inputs, int32_t num_inputs,

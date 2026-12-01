@@ -1,0 +1,441 @@
+{
+    "name": "FX1_VP_Accelerator",
+    "version": "4.5",
+    "mode": "native_sauria",
+    "description": "SAURIA NPU MP1 V1.1 V4.5 (Neo Core Lite 32) SystemC model for VP_FX1_V2.0 — 32x32 SA",
+    "hardware_core": "sauria::NpuTop<32, 32, int8_t, int8_t, int32_t, 16, 64, 1, 5056, 5184, 1536>",
+    "array_dimensions": {
+        "X": 32,
+        "Y": 32,
+        "dilp_w": 64
+    },
+    "memory_layout": {
+        "#A_Buffer": {
+            "name": "SRAMA (Activation)",
+            "size": 161792,
+            "bank_size": 80896,
+            "depth": 5056,
+            "bank_depth": 2528,
+            "subwords": 8,
+            "shift": 3,
+            "mask": 7,
+            "offset": "0x40000",
+            "physical_address": "0x10240000",
+            "data_type": "int8",
+            "comment": "158 KiB IFmap SRAM (banks 2+3, 79 KiB each), 32 B per row"
+        },
+        "#B_Buffer": {
+            "name": "SRAMB (Weight)",
+            "size": 165888,
+            "bank_size": 82944,
+            "depth": 5184,
+            "bank_depth": 2592,
+            "subwords": 8,
+            "shift": 3,
+            "mask": 7,
+            "offset": "0x80000",
+            "physical_address": "0x10280000",
+            "data_type": "int8",
+            "comment": "162 KiB weight SRAM (banks 0+1, 81 KiB each), 32 B per row"
+        },
+        "#C_Buffer": {
+            "name": "SRAMC (Output/Psum)",
+            "size": 196608,
+            "bank_size": 98304,
+            "depth": 1536,
+            "bank_depth": 768,
+            "subwords": 8,
+            "shift": 3,
+            "mask": 7,
+            "offset": "0xc0000",
+            "physical_address": "0x102C0000",
+            "data_type": "int32",
+            "comment": "192 KiB PSum SRAM (banks 4+5, 96 KiB each), 128 B per row"
+        },
+        "#Scratch": {
+            "name": "Scratch SRAM (RE / LUT intermediates)",
+            "size": 49152,
+            "bank_size": 24576,
+            "comment": "48 KiB total, 24 KiB per lane; host-invisible"
+        }
+    },
+    "total_internal_sram_bytes": 573440,
+    "tile_based": 1,
+    "tile_size": 32,
+    "data_type": "int8",
+    "data_size": 1,
+    "accum_data_type": "int32",
+    "accum_data_size": 4,
+    "dims": [
+        "N",
+        "M",
+        "K"
+    ],
+    "data": {
+        "A": [
+            "N",
+            "K"
+        ],
+        "B": [
+            "M",
+            "K"
+        ],
+        "C": [
+            "N",
+            "M"
+        ]
+    },
+    "permutation_map": {
+        "from": [
+            "m",
+            "n",
+            "k"
+        ],
+        "to": [
+            "m",
+            "n",
+            "k"
+        ],
+        "comment": "Identity permutation; output-stationary dataflow for native SAURIA 32x32 array"
+    },
+    "indexing_maps": [
+        {
+            "from": [
+                "m",
+                "n",
+                "k"
+            ],
+            "to": [
+                "m",
+                "k"
+            ]
+        },
+        {
+            "from": [
+                "m",
+                "n",
+                "k"
+            ],
+            "to": [
+                "k",
+                "n"
+            ]
+        },
+        {
+            "from": [
+                "m",
+                "n",
+                "k"
+            ],
+            "to": [
+                "m",
+                "n"
+            ]
+        }
+    ],
+    "inputs": 2,
+    "outputs": 1,
+    "input_data": [
+        "A",
+        "B"
+    ],
+    "output_data": [
+        "C"
+    ],
+    "dma_config": [
+        "0x48102000",
+        "0x48102000",
+        "0x3e8",
+        "0x48102000",
+        "0x3e8"
+    ],
+    "comment_dma_config": "[NPU_BASE, NPU_BASE, timeout_A, NPU_BASE, timeout_B] — mirrors accel.init_dma convention in fx1_sim",
+    "rich_instruction_interface": {
+        "base_address": "0x10210300",
+        "aperture_range": "0x10210300..0x10210460",
+        "queues": {
+            "queue_a": {
+                "inst_lo": "0x10210300",
+                "inst_hi": "0x10210304",
+                "push": "0x10210310"
+            },
+            "queue_b": {
+                "inst_lo": "0x10210308",
+                "inst_hi": "0x1021030c",
+                "push": "0x10210314"
+            }
+        },
+        "registers": {
+            "in_addr": "0x10210400",
+            "weight_addr": "0x10210404",
+            "out_addr": "0x10210408",
+            "bias_addr": "0x1021040c",
+            "m": "0x10210410",
+            "k": "0x10210414",
+            "n": "0x10210418",
+            "kernel_h": "0x1021041c",
+            "kernel_w": "0x10210420",
+            "stride": "0x10210424",
+            "padding": "0x10210428",
+            "act_type": "0x1021042c",
+            "has_skip": "0x10210430",
+            "skip_addr": "0x10210434",
+            "in_scale": "0x10210438",
+            "weight_scale": "0x1021043c",
+            "out_scale": "0x10210440",
+            "q_gamma_a_addr": "0x10210444",
+            "k_b_addr": "0x10210448",
+            "v_beta_addr": "0x1021044c",
+            "seq_len": "0x10210450",
+            "heads_dim_mode": "0x10210454",
+            "head_dim_eps": "0x10210458",
+            "attn_scale": "0x1021045c",
+            "scale_out": "0x10210460"
+        },
+        "opcodes": {
+            "0x12": {
+                "name": "GEMM_FUSED",
+                "opcode_dec": 18,
+                "description": "GEMM with optional integrated SiLU/ReLU/GELU activation and residual skip",
+                "activation_modes": {
+                    "0": "NONE",
+                    "1": "RELU",
+                    "2": "SILU",
+                    "3": "GELU"
+                }
+            },
+            "0x13": {
+                "name": "FUSED_ATTN",
+                "opcode_dec": 19,
+                "description": "FlashAttention Multi-Head Matrix Attention"
+            },
+            "0x14": {
+                "name": "LAYERNORM",
+                "opcode_dec": 20,
+                "description": "Layer Normalization with gamma and beta parameters"
+            },
+            "0x15": {
+                "name": "ELEM_WISE",
+                "opcode_dec": 21,
+                "description": "Element-Wise Arithmetic (Mode 0: ADD, Mode 1: MAX_POOL)"
+            }
+        }
+    },
+    "mmio_map": {
+        "NPU_BASE": "0x48102000",
+        "CDC_NPU0_BASE": "0x10200000",
+        "NPU_NATIVE_CONTROL": "0x00000000",
+        "NPU_NATIVE_CFG_PROFILE": "0x00000004",
+        "NPU_NATIVE_CFG_CON_OFFSET": "0x00000200",
+        "NPU_NATIVE_CFG_ACT_OFFSET": "0x00000400",
+        "NPU_NATIVE_CFG_WEI_OFFSET": "0x00000600",
+        "NPU_NATIVE_CFG_OUT_OFFSET": "0x00000800",
+        "NPU_NATIVE_CFG_LAYER_OFFSET": "0x00000A00",
+        "NPU_NATIVE_SRAMA_OFFSET": "0x00040000",
+        "NPU_NATIVE_SRAMB_OFFSET": "0x00080000",
+        "NPU_NATIVE_SRAMC_OFFSET": "0x000C0000",
+        "NPU_RICH_INST_LO_A": "0x00010300",
+        "NPU_RICH_INST_HI_A": "0x00010304",
+        "NPU_RICH_INST_LO_B": "0x00010308",
+        "NPU_RICH_INST_HI_B": "0x0001030C",
+        "NPU_RICH_PUSH_A": "0x00010310",
+        "NPU_RICH_PUSH_B": "0x00010314",
+        "NPU_RICH_IN_ADDR": "0x00010400",
+        "NPU_RICH_WEIGHT_ADDR": "0x00010404",
+        "NPU_RICH_OUT_ADDR": "0x00010408",
+        "NPU_RICH_BIAS_ADDR": "0x0001040C",
+        "NPU_RICH_M": "0x00010410",
+        "NPU_RICH_K": "0x00010414",
+        "NPU_RICH_N": "0x00010418",
+        "NPU_RICH_KERNEL_H": "0x0001041C",
+        "NPU_RICH_KERNEL_W": "0x00010420",
+        "NPU_RICH_STRIDE": "0x00010424",
+        "NPU_RICH_PADDING": "0x00010428",
+        "NPU_RICH_ACT_TYPE": "0x0001042C",
+        "NPU_RICH_HAS_SKIP": "0x00010430",
+        "NPU_RICH_SKIP_ADDR": "0x00010434",
+        "NPU_RICH_IN_SCALE": "0x00010438",
+        "NPU_RICH_WEIGHT_SCALE": "0x0001043C",
+        "NPU_RICH_OUT_SCALE": "0x00010440",
+        "NPU_RICH_Q_GAMMA_A_ADDR": "0x00010444",
+        "NPU_RICH_K_B_ADDR": "0x00010448",
+        "NPU_RICH_V_BETA_ADDR": "0x0001044C",
+        "NPU_RICH_SEQ_LEN": "0x00010450",
+        "NPU_RICH_HEADS_DIM_MODE": "0x00010454",
+        "NPU_RICH_HEAD_DIM_EPS": "0x00010458",
+        "NPU_RICH_ATTN_SCALE": "0x0001045C",
+        "NPU_RICH_SCALE_OUT": "0x00010460",
+        "NPU_VP_OBP_A_LUT_BASE": "0x00140000",
+        "NPU_CDC_WRAPPER_BASE": "0x00030000",
+        "IRQ_NPU": 17
+    },
+    "ISA": {
+        "instruction_format": {
+            "opcode_length": 32,
+            "op_args": 0
+        },
+        "opcodes": {
+            "0": [],
+            "1": [
+                {
+                    "READ": {
+                        "dma_fifo_id": 0,
+                        "data": "A",
+                        "offset": "0x40000",
+                        "length": 2048
+                    }
+                }
+            ],
+            "2": [
+                {
+                    "READ": {
+                        "dma_fifo_id": 1,
+                        "data": "B",
+                        "offset": "0x80000",
+                        "length": 2048
+                    }
+                }
+            ],
+            "3": [
+                {
+                    "READ": {
+                        "dma_fifo_id": 0,
+                        "data": "A",
+                        "offset": "0x40000",
+                        "length": 2048
+                    }
+                },
+                {
+                    "READ": {
+                        "dma_fifo_id": 1,
+                        "data": "B",
+                        "offset": "0x80000",
+                        "length": 2048
+                    }
+                }
+            ],
+            "4": [
+                {
+                    "COMPUTE": {
+                        "kernel_id": 0,
+                        "data": "C"
+                    }
+                }
+            ],
+            "7": [
+                {
+                    "READ": {
+                        "dma_fifo_id": 0,
+                        "data": "A",
+                        "offset": "0x40000",
+                        "length": 2048
+                    }
+                },
+                {
+                    "READ": {
+                        "dma_fifo_id": 1,
+                        "data": "B",
+                        "offset": "0x80000",
+                        "length": 2048
+                    }
+                },
+                {
+                    "COMPUTE": {
+                        "kernel_id": 0,
+                        "data": "C"
+                    }
+                }
+            ],
+            "8": [
+                {
+                    "SEND": {
+                        "dma_fifo_id": 2,
+                        "data": "C",
+                        "offset": "0xc0000",
+                        "length": 4096
+                    }
+                }
+            ],
+            "12": [
+                {
+                    "COMPUTE": {
+                        "kernel_id": 0,
+                        "data": "C"
+                    }
+                },
+                {
+                    "SEND": {
+                        "dma_fifo_id": 2,
+                        "data": "C",
+                        "offset": "0xc0000",
+                        "length": 4096
+                    }
+                }
+            ],
+            "15": [
+                {
+                    "READ": {
+                        "dma_fifo_id": 0,
+                        "data": "A",
+                        "offset": "0x40000",
+                        "length": 2048
+                    }
+                },
+                {
+                    "READ": {
+                        "dma_fifo_id": 1,
+                        "data": "B",
+                        "offset": "0x80000",
+                        "length": 2048
+                    }
+                },
+                {
+                    "COMPUTE": {
+                        "kernel_id": 0,
+                        "data": "C"
+                    }
+                },
+                {
+                    "SEND": {
+                        "dma_fifo_id": 2,
+                        "data": "C",
+                        "offset": "0xc0000",
+                        "length": 4096
+                    }
+                }
+            ],
+            "18": [
+                {
+                    "READ": {
+                        "dma_fifo_id": 0,
+                        "data": "A",
+                        "offset": "0x40000",
+                        "length": 2048
+                    }
+                },
+                {
+                    "READ": {
+                        "dma_fifo_id": 1,
+                        "data": "B",
+                        "offset": "0x80000",
+                        "length": 2048
+                    }
+                },
+                {
+                    "COMPUTE": {
+                        "kernel_id": 0,
+                        "data": "C"
+                    }
+                },
+                {
+                    "SEND": {
+                        "dma_fifo_id": 2,
+                        "data": "C",
+                        "offset": "0xc0000",
+                        "length": 4096
+                    }
+                }
+            ]
+        }
+    }
+}

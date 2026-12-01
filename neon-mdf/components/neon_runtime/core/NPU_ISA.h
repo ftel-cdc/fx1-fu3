@@ -3,6 +3,9 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <math.h>   // frexp — quantizeMultiplier()
+#ifdef __cplusplus
+#include "CpuDirectProgram.h"
+#endif
 
 // ============================================================
 // NEON STUDIO — NPU ISA DEFINITION
@@ -12,8 +15,8 @@
 // ============================================================
 
 #define NEON_ISA_VERSION_MAJOR 1
-// ISA Minor Version: bumped to 20 (HAS_ELEMWISE: ELEM_WISE ADD / MAX_POOL on the V4.7 HasNpuTop vector unit)
-#define NEON_ISA_VERSION_MINOR 20
+// ISA Minor Version: bumped to 23 (1.23 VCORE_LAUNCH / VCORE_WAIT / VCORE_BARRIER)
+#define NEON_ISA_VERSION_MINOR 23
 
 // Physical activation layout carried by layout-sensitive instructions.
 // 0 is the pre-1.17 default so older .nsm files keep decoding as NHWC.
@@ -50,6 +53,17 @@ enum class NeonOpcode : uint8_t {
     // Whole-tensor ELEM_WISE on the V4.7 HasNpuTop vector unit (GvuTop): residual ADD (also SUB, an
     // ADD with a negative B multiplier) and MAX_POOL. Struct: NeonHasElemwiseInstr.
     HAS_ELEMWISE   = 0x07,
+    // LAYERNORM (0x14) on HasNpuTop, parameter block LNP1 in the weight section. Struct: NeonHasLayerNormInstr.
+    HAS_LAYERNORM  = 0x08,
+    // One multi-head attention: per head 3 ELEM_WISE mode-6 slices, FUSED_ATTN (0x13), 1 mode-7 placement.
+    // Struct: NeonHasAttnInstr.
+    HAS_ATTN       = 0x09,
+    // DMA data movement on HasNpuTop: DMA_TENSOR COPY (0x16), ELEM_WISE mode 6 slice / mode 7 concat part.
+    // Struct: NeonHasDmaInstr.
+    HAS_DMA        = 0x0A,
+    // Whole-layer / operator program for the CPU-direct flow (HAS_CPU_DIRECT=1, NEO_REV=2).
+    // Struct: NeonCdProgramInstr (core/CpuDirectProgram.h).
+    CD_PROGRAM     = 0x0B,
 
     // Hardware Output Buffer Processor (OBP) / RCE Control
     OBP_CONFIG     = 0x06,
@@ -99,6 +113,11 @@ enum class NeonOpcode : uint8_t {
     // Runtime Loop Contract (Rev6 — ISA 1.11)
     LOOP_BEGIN     = 0x80,
     LOOP_END       = 0x81,
+
+    // Vector-core task control (ISA 1.23) — see the VECTOR-CORE TASK CONTROL block below.
+    VCORE_LAUNCH   = 0x90,
+    VCORE_WAIT     = 0x91,
+    VCORE_BARRIER  = 0x92,
 
     // Control
     NOP            = 0xFE,
@@ -277,15 +296,29 @@ typedef struct __attribute__((packed)) {
 // NPUModel::weight_buffer.
 #define NEON_HAS_IO_CHW      0u
 #define NEON_HAS_IO_ROWMAJOR 1u
-// Row-stacked stride-1 KhxKw conv (PLAN_has_tiling_search_v2.md §1.4): the instruction keeps the
-// original layer; the runtime stages X'[(c,ky)][y*Wp+x] = Xpad[c][y+ky][x] and runs a 1 x kw conv
-// over C' = in_c*kh channels and one row of out_h*Wp + kw - 1 positions. tile_cin counts C'.
+// Row-stacked KhxKw conv with stride s (PLAN_has_tiling_search_v2.md §1.4, §16.2): the instruction
+// keeps the original layer; with Wq = out_w - 1 + ceil(kw / s), Wp = s * Wq, r = 1 + FLAGS[7:4]
+// output rows packed into the channels (§16.3), J = kh + s * (r - 1) and Hq = ceil(out_h / r), the
+// runtime stages X'[(c,j)][Y*Wp+x] = Xpad[c][Y*r*s+j][x] and runs a 1 x kw conv with stride s over
+// C' = in_c*J channels and one row of Hq*Wp + max(0, kw - s) positions, with r*out_c output channels
+// (o, d) = o*r + d. tile_cin counts C', tile_cout counts (o, d); weight_bytes = r*out_c*C'*kw and
+// bias / scale / shift hold r*out_c entries. s = 1, r = 1 is the stride-1 layout.
 #define NEON_HAS_IO_ROWSTACK 2u
+#define NEON_HAS_FLAGS_ROWPACK_SHIFT 4u   // FLAGS[7:4] = r - 1 (ROWSTACK only); HasNpuTop gets FLAGS[3:0]
+// Depthwise channel groups (PLAN_has_tiling_search_v2.md §9.2.3): the instruction carries the
+// depthwise layer (in_c = out_c = C, CHW); the runtime runs ceil(C / tile_cout) convolutions of
+// g = tile_cout channels (the last one narrower) on the [g][H][W] slices of the input and output,
+// each as NEON_HAS_IO_CHW (DWGROUP) or NEON_HAS_IO_ROWSTACK (DWGROUP_ROWSTACK) with
+// in_c = out_c = g_i, TILE_COUT g_i, TILE_CIN gcd(tile_cin, g_i or g_i * kernel_h). The weights
+// are the groups' dense g_i x g_i blocks in SAURIA order, one after the other (weight_bytes =
+// sum g_i * g_i * kernel_h * kernel_w); bias / scale / shift are indexed by the real channel.
+#define NEON_HAS_IO_DWGROUP          3u
+#define NEON_HAS_IO_DWGROUP_ROWSTACK 4u
 typedef struct __attribute__((packed)) {
     NeonOpcode opcode;          // = NeonOpcode::HAS_CONV2D
     uint8_t    act_type;        // 0 = none, 2 = LUT at lut_offset (ReLU / SiLU baked by the compiler)
     uint8_t    flags;           // HasNpuTop FLAGS (bit0 PAD_TAIL); 0 today
-    uint8_t    io_layout;       // NEON_HAS_IO_CHW | NEON_HAS_IO_ROWMAJOR | NEON_HAS_IO_ROWSTACK
+    uint8_t    io_layout;       // NEON_HAS_IO_CHW | _ROWMAJOR | _ROWSTACK | _DWGROUP | _DWGROUP_ROWSTACK
     uint32_t   in_c, in_h, in_w;           // unpadded input
     uint32_t   out_c, out_h, out_w;
     uint16_t   kernel_h, kernel_w;
@@ -323,6 +356,8 @@ static_assert(sizeof(NeonHasConv2DInstr) == 118, "NeonHasConv2DInstr layout is A
 #define NEON_HAS_ELEM_MAXPOOL   1u   // = HasNpuTop ELEM_WISE mode 1
 #define NEON_HAS_ELEM_B_OPERAND 0u
 #define NEON_HAS_ELEM_B_IS_A    1u
+#define NEON_HAS_ELEM_AVGPOOL   5u   // = HasNpuTop ELEM_WISE mode 5 (in_c/in_h/in_w, out_h/out_w, pool_k, pool_s;
+                                     //   so = Avg_Scale, sho = Avg_Shift; no padding, no zero points)
 typedef struct __attribute__((packed)) {
     NeonOpcode opcode;          // = NeonOpcode::HAS_ELEMWISE
     uint8_t    mode;            // NEON_HAS_ELEM_ADD | NEON_HAS_ELEM_MAXPOOL
@@ -341,6 +376,63 @@ typedef struct __attribute__((packed)) {
 
 #ifdef __cplusplus
 static_assert(sizeof(NeonHasElemwiseInstr) == 64, "NeonHasElemwiseInstr layout is ABI");
+#endif
+
+// --- LAYERNORM on HasNpuTop (ISA 1.21) ---
+// x [rows][h] int8 (the op's input) -> y [rows][h] int8 (its output), LNP1 block at param_offset of the weight
+// section (has/gvu_rce_params.h, SW_INTEGRATION_GUIDE.md §6.2). The runtime stages x, the block and y in its
+// HasNpuTop window as for HAS_CONV2D.
+typedef struct __attribute__((packed)) {
+    NeonOpcode opcode;          // = NeonOpcode::HAS_LAYERNORM
+    uint8_t    flags;           // FLAGS of the instruction (bit 1 CHANNEL_MAJOR); 0 = token-major rows
+    uint16_t   _rsv0;
+    uint32_t   rows, h;
+    uint64_t   param_offset;
+    uint32_t   param_bytes;     // 8 + 19*8 + 24*h
+    uint32_t   _rsv1;
+} NeonHasLayerNormInstr;        // 28 B
+
+// --- Multi-head attention on HasNpuTop (ISA 1.21) ---
+// Q = the op's input [rows_q][model_dim], K = fragment operand k_operand [seq_k][model_dim], V = operand
+// v_operand [seq_k][model_dim], O = the op's output [rows_q][model_dim]; all int8, token-major, model_dim =
+// heads * head_dim. Head h = columns h*head_dim .. +head_dim. ATN1 block (1080 B) at param_offset; with
+// NEON_HAS_ATTN_MASK an int8 mask [rows_q][seq_k] (-128 = masked) at mask_offset, shared by every head.
+#define NEON_HAS_ATTN_MASK 1u
+typedef struct __attribute__((packed)) {
+    NeonOpcode opcode;          // = NeonOpcode::HAS_ATTN
+    uint8_t    heads;
+    uint8_t    flags;           // NEON_HAS_ATTN_MASK
+    uint8_t    k_operand, v_operand;
+    uint8_t    _rsv[3];
+    uint32_t   rows_q, seq_k, head_dim, model_dim;
+    uint64_t   param_offset, mask_offset;
+} NeonHasAttnInstr;             // 40 B
+
+// --- DMA data movement on HasNpuTop (ISA 1.21) ---
+// src = the op's input tensor (fragment operand input_tensor_idx), dst = the op's output tensor.
+//   COPY  : bytes from src + src_offset to dst + dst_offset (DMA_TENSOR 0x16, op COPY)
+//   SLICE : src is [c][h][w]; dst = src[:, start : start+length : step, :] if axis == 1 (likewise axis 0 / 2),
+//           dense (ELEM_WISE mode 6)
+//   CONCAT: dst is [c][h][w]; src ([c][length][w] for axis 1) lands at start along the axis, the rest of dst
+//           is left as it is (ELEM_WISE mode 7, one part). One instruction per concat input.
+#define NEON_HAS_DMA_COPY   0u
+#define NEON_HAS_DMA_SLICE  1u
+#define NEON_HAS_DMA_CONCAT 2u
+typedef struct __attribute__((packed)) {
+    NeonOpcode opcode;          // = NeonOpcode::HAS_DMA
+    uint8_t    op;              // NEON_HAS_DMA_*
+    uint8_t    axis;            // SLICE / CONCAT: 0 C, 1 H, 2 W of [c][h][w]
+    uint8_t    _rsv;
+    uint32_t   c, h, w;
+    uint32_t   start, length, step;
+    uint32_t   bytes;           // COPY
+    uint64_t   src_offset, dst_offset;   // COPY: byte offsets inside the bound tensors
+} NeonHasDmaInstr;              // 48 B
+
+#ifdef __cplusplus
+static_assert(sizeof(NeonHasLayerNormInstr) == 28, "NeonHasLayerNormInstr layout is ABI");
+static_assert(sizeof(NeonHasAttnInstr) == 40, "NeonHasAttnInstr layout is ABI");
+static_assert(sizeof(NeonHasDmaInstr) == 48, "NeonHasDmaInstr layout is ABI");
 #endif
 
 // --- Depthwise Conv2D ---
@@ -473,7 +565,8 @@ typedef struct __attribute__((packed)) {
                                 //   ADD: NEON_ADD_FUSED_PARAMS_WORDS x int32
                                 //        (AddFusedParamSerializer, see below)
                                 //   SUB: the same fused block, m_b < 0
-                                //   MUL: 6 x int32 (MulParamSerializer)
+                                //   MUL: NEON_MUL_FUSED_PARAMS_WORDS x int32
+                                //        (MulFusedParamSerializer, see below)
     uint8_t    b_is_scalar;     // 1 = input B is a single broadcast scalar
                                 // 0 = input B is a full tensor of `size` elems
 } NeonElemwiseInstr;
@@ -489,6 +582,16 @@ typedef struct __attribute__((packed)) {
 // 10-int32 layout has z_a there.
 #define NEON_ADD_FUSED_PARAMS_WORDS 8
 #define NEON_ADD_FUSED_PARAMS_MAGIC 0x32444441u   /* "ADD2" little-endian */
+
+// Fused-requant MUL block at NeonElemwiseInstr::param_offset
+// ("Full-flow Mul (Optimized).md" §3.4), written by MulFusedParamSerializer:
+//   [0] m  [1] n  [2] z_a  [3] z_b  [4] z_c  [5] magic  [6] 0  [7] 0
+//   q_c = clamp(((((q_a - z_a) * (q_b - z_b)) * m + 2^(n-1)) >> n) + z_c)
+// A constant scalar B never reaches this block: the compiler emits a 256-entry
+// LUT (NEON_CPU_FALLBACK_LUT) instead. The pre-fused 6-int32 layout has
+// b_scalar in [-128, 127] at word 5, never the magic.
+#define NEON_MUL_FUSED_PARAMS_WORDS 8
+#define NEON_MUL_FUSED_PARAMS_MAGIC 0x324C554Du   /* "MUL2" little-endian */
 
 // --- DMA Transfer ---
 typedef struct __attribute__((packed)) {
@@ -812,6 +915,27 @@ typedef struct __attribute__((packed)) {
     // followed by: float weight_scale[channels]  (per-channel)
 } NeonCPUFallbackDWConvInstr;
 
+// --- CPU_FALLBACK, quantized depthwise (NEON_CPU_FALLBACK_DWCONV_Q = 18) ---
+// Weight-buffer block at weight_offset: int8 w[channels][kernel_h][kernel_w], then (16-B aligned)
+// int32 bias[channels] (input zero point already folded), then int32 multiplier[channels].
+typedef struct __attribute__((packed)) {
+    NeonOpcode opcode;          // = NeonOpcode::CPU_FALLBACK (0x70)
+    uint32_t   fallback_id;     // = NEON_CPU_FALLBACK_DWCONV_Q (18)
+    uint8_t    layout;          // NEON_LAYOUT_NCHW | NEON_LAYOUT_NHWC (existing constants)
+    uint8_t    rounding;        // 0 = HasNpuTop, 1 = TFLite
+    uint8_t    reserved[2];
+    uint32_t   channels, input_h, input_w, output_h, output_w;
+    uint16_t   kernel_h, kernel_w, stride_h, stride_w, dilation_h, dilation_w;
+    uint16_t   pad_top, pad_left;          // bottom/right implied by the output size
+    int32_t    input_zero_point;           // padding value (raw int8 domain)
+    int32_t    output_zero_point;
+    int32_t    act_min, act_max;           // int8 clamp after requant (activation folded)
+    int32_t    shift;                      // rounding 0: right shift (30); rounding 1: TFLite shift
+    uint64_t   weight_offset;              // into the weight buffer (see above)
+    uint64_t   bias_offset;
+    uint64_t   multiplier_offset;
+} NeonCPUFallbackDWConvQInstr;
+
 // --- CPU_FALLBACK, Slice variant ---
 typedef struct __attribute__((packed)) {
     NeonOpcode opcode;          // = NeonOpcode::CPU_FALLBACK (0x70)
@@ -1034,6 +1158,83 @@ typedef struct __attribute__((packed)) {
     NeonOpcode opcode;       // = LOOP_END (0x81)
     uint8_t    _pad[3];
 } NeonLoopEndInstr;                                // 4 B
+
+// ============================================================
+// VECTOR-CORE TASK CONTROL  (ISA 1.23)
+//
+// Fine-grained work for a host CPU / vector core whose code was generated by a
+// code-generating backend (device/VP_FX1_C910/toolkit). Unlike CPU_FALLBACK, which
+// runs one whole operator synchronously, a VCORE_LAUNCH names ONE tile of compiled
+// work and returns at once; completion is observed through an event id by
+// VCORE_WAIT, or for every outstanding launch by VCORE_BARRIER.
+//
+// Contract (runtime/executor/VCoreScheduler.h):
+//  * The stream is correct when executed strictly in order with every launch run
+//    to completion immediately and every wait / barrier a no-op. Events express
+//    data dependencies only; whether launches overlap NPU / DMA work is decided by
+//    the runtime (TOOLKIT_COWORKING_README.md C-11).
+//  * The code lives in an object linked into the runner that registers, at program
+//    start,  int64_t neon_t_<kernel_id>(void *const *bufs, const int64_t *args)
+//    (runtime/include/neon/compiled_kernel_abi.h). The .nsm only names it.
+//  * Every tensor a launch binds stays live (NeonMemAlloc.last_use_op) until the
+//    wait / barrier that retires the launch.
+//  * VCORE_* ops never appear inside a LOOP_BEGIN / LOOP_END body.
+// ============================================================
+
+#define NEON_VCORE_NO_EVENT     0xFFFFu
+#define NEON_VCORE_MAX_EVENTS   256u
+#define NEON_VCORE_SPACE_TENSOR 0u   // index = model tensor; pointer = tensors[index].data + byte_offset
+#define NEON_VCORE_SPACE_WEIGHT 1u   // index = 0;            pointer = weight_buffer + byte_offset
+#define NEON_VCORE_ACCESS_READ  1u
+#define NEON_VCORE_ACCESS_WRITE 2u
+
+// One operand of a launch: a byte range of a model tensor or of the weight section.
+typedef struct __attribute__((packed)) {
+    uint8_t  space;        // NEON_VCORE_SPACE_*
+    uint8_t  access;       // NEON_VCORE_ACCESS_* bitmask (READ | WRITE allowed)
+    uint16_t reserved;     // 0
+    uint32_t index;        // tensor index (SPACE_TENSOR), 0 otherwise
+    uint64_t byte_offset;  // start of the tile slice
+    uint64_t size_bytes;   // extent of the slice (runtime bounds check, compiler dependency check)
+} NeonVCoreBuffer;         // 24 B
+
+// --- VCORE_LAUNCH (0x90): start one tile kernel, do not wait ---
+typedef struct __attribute__((packed)) {
+    NeonOpcode opcode;      // = NeonOpcode::VCORE_LAUNCH
+    uint8_t    flags;       // 0 (reserved)
+    uint16_t   event_id;    // signalled on completion; NEON_VCORE_NO_EVENT = none
+    uint32_t   kernel_id;   // FNV-1a 32 of "<fragment>/<entry>" (same key scheme as NeonCPUFallbackKernelInstr)
+    uint32_t   kernels_abi; // 0 = the kernel calls no library code (the only value in ISA 1.23)
+    uint16_t   num_buffers; // >= 1
+    uint16_t   num_args;    // >= 0
+} NeonVCoreLaunchInstr;     // 16 B, followed by NeonVCoreBuffer[num_buffers] then int64_t args[num_args]
+
+// --- VCORE_WAIT (0x91): block until one launch's event is signalled ---
+typedef struct __attribute__((packed)) {
+    NeonOpcode opcode;      // = NeonOpcode::VCORE_WAIT
+    uint8_t    reserved;    // 0
+    uint16_t   event_id;    // < NEON_VCORE_MAX_EVENTS
+} NeonVCoreWaitInstr;       // 4 B
+
+// --- VCORE_BARRIER (0x92): block until every outstanding launch completed ---
+typedef struct __attribute__((packed)) {
+    NeonOpcode opcode;      // = NeonOpcode::VCORE_BARRIER
+    uint8_t    reserved[3];
+} NeonVCoreBarrierInstr;    // 4 B
+
+/// Exact byte size of one VCORE_LAUNCH record (fixed part + trailing arrays). The loader, the
+/// executor and BinaryEmitter all use this one formula.
+static inline size_t neon_vcore_launch_size(uint32_t num_buffers, uint32_t num_args) {
+    return sizeof(NeonVCoreLaunchInstr) + (size_t)num_buffers * sizeof(NeonVCoreBuffer) +
+           (size_t)num_args * sizeof(int64_t);
+}
+
+#ifdef __cplusplus
+static_assert(sizeof(NeonVCoreBuffer) == 24, "NeonVCoreBuffer layout is ABI");
+static_assert(sizeof(NeonVCoreLaunchInstr) == 16, "NeonVCoreLaunchInstr layout is ABI");
+static_assert(sizeof(NeonVCoreWaitInstr) == 4, "NeonVCoreWaitInstr layout is ABI");
+static_assert(sizeof(NeonVCoreBarrierInstr) == 4, "NeonVCoreBarrierInstr layout is ABI");
+#endif
 
 // ============================================================
 // QUANTIZATION PARAMS

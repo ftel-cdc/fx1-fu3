@@ -1,5 +1,5 @@
 #include "npu_v4_native_cfg.h"
-#include "../FX1V47Regs.h"
+#include "../FX1V42Regs.h"
 
 static inline uint32_t iceil(uint32_t a, uint32_t b) {
     if (b == 0) return 0;

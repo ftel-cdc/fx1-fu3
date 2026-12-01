@@ -7,7 +7,7 @@
 #include "../support/NeonLog.h"
 
 namespace {
-constexpr uint32_t kMaxAxisSize = 256;
+constexpr uint32_t kMaxAxisSize = 1024;
 
 // (x + (1 << (s-1))) >> s for s > 0; x << (-s) for s <= 0 — matches
 // Softmax.cpp's own round_shift construction exactly (both the inner

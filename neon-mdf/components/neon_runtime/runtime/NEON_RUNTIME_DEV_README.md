@@ -200,6 +200,16 @@ The caller provides:
 - `scratch`: Shared scratch memory across all fragments (must be at least `graph.max_scratch_bytes` bytes).
 - Caller input and output buffer pointers.
 
+### Payload Release (optional, `GraphRunConfig::release_payload`)
+`GraphLoader` also builds a dependency map of the model buffer (`runtime/graph/PayloadPlan`): one block per
+fragment program (its weights, bias and tables), per CONST tensor, and one for the header and tables. Each block
+records the last fragment that reads it (CONST readers include views; overlapping programs merge). When the
+platform sets `release_payload`, `GraphRunner::run` hands every block back exactly once, right after that
+fragment (header and tables before fragment 0). The platform decides what to do with the bytes. A graph that
+released payloads cannot run again until it is reloaded. C ABI 2: `NeonGraphSetPayloadRelease`,
+`NeonGraphGetPayloadInfo`. VP build: `make NEON_GRAPH_RELEASE=1 [NEON_GRAPH_RELEASE_POISON=1] MODEL_IN_BLOB=1`;
+harness: `graph_e2e.py --release-weights`. Design and limits: `PLAN_RUNTIME_WEIGHT_RELEASE.md`.
+
 ### Memory Layout on Large Models (`MODEL_IN_BLOB=1`)
 For large models exceeding the 16 MiB firmware window (such as YOLOv8m ~44 MB total blob):
 - `linker_segment.ld` defines two regions in the top 64 MiB of DRAM outside SoC peripherals (`0x8C000000 - 0x90000000`):
@@ -209,7 +219,7 @@ For large models exceeding the 16 MiB firmware window (such as YOLOv8m ~44 MB to
 ### `NPUDriver` Hooks
 - `relocateInstruction(instr_bytes, binding, is_write)`: Device driver inspects instruction opcodes and patches device-specific memory addresses/offsets.
 - `beginFragment(fragment_index, binding)`: Notifies driver that a fragment is starting.
-- `endFragment(fragment_index)`: Notifies driver that a fragment has completed.
+- `endFragment(fragment_index)`: Notifies driver that a fragment has completed. Drivers must drop every pointer into the fragment's `NPUModel` here (its weights may be released right after).
 
 ---
 

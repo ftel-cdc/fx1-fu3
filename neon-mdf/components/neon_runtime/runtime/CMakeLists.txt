@@ -1,10 +1,14 @@
 add_library(neon_runtime STATIC
     NeonRuntime.cpp
     loader/ModelLoader.cpp
+    loader/VCoreValidate.cpp
     executor/Executor.cpp
+    executor/VCoreKernelRegistry.cpp
+    executor/VCoreScheduler.cpp
     graph/GraphLoader.cpp
     graph/ArenaPlanner.cpp
     graph/GraphRunner.cpp
+    graph/PayloadPlan.cpp
     binder/OperandBinder.cpp
     capi/NeonCAPI.cpp
 )
@@ -44,6 +48,7 @@ set_target_properties(neon_runtime PROPERTIES
 add_library(neon_opfallbacks STATIC
     opfallbacks/Conv2DCPUFallback.cpp
     opfallbacks/DWConvCPUFallback.cpp
+    opfallbacks/DWConvQCPUFallback.cpp
     opfallbacks/DWIm2ColCPUFallback.cpp
     opfallbacks/MaxPoolCPUFallback.cpp
     opfallbacks/SoftmaxCPUFallback.cpp

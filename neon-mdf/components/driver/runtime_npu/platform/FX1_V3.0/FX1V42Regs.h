@@ -1,17 +1,16 @@
 #pragma once
 
 #include <stdint.h>
-#include "fx1/fx1_memory_map.h"
 
 // ============================================================
-// FX1 V3.0 SAURIA V4.7 Hardware MMIO Registers Map
+// FX1 SAURIA V4.4 Hardware MMIO Registers Map
 //
-// Base: FX1_NPU_VP_BASE (0x13000000)
-// Aperture: 1 MiB (0x13000000..0x130FFFFF)
+// Base: CDC_NPU0_BASE (0x10200000)
+// Aperture: 1 MiB (0x10200000..0x102FFFFF)
 // ============================================================
 
 #ifndef CDC_NPU0_BASE
-#define CDC_NPU0_BASE FX1_NPU_VP_BASE
+#define CDC_NPU0_BASE 0x10200000UL
 #endif
 
 // ============================================================
@@ -248,6 +247,7 @@
 #define FX1_RICH_OP_FUSED_ATTN        0x13u
 #define FX1_RICH_OP_LAYERNORM         0x14u
 #define FX1_RICH_OP_ELEM_WISE         0x15u
+#define FX1_RICH_OP_DMA_TENSOR        0x16u   /* op COPY, HAS_DMA_TENSOR=1 */
 
 // Rich Activation types
 #define FX1_RICH_ACT_NONE             0u
@@ -261,6 +261,9 @@
 #define FX1_RICH_ELEM_MUL             2u
 #define FX1_RICH_ELEM_SUB             3u
 #define FX1_RICH_ELEM_DIV             4u
+#define FX1_RICH_ELEM_AVGPOOL         5u   /* HasNpuTop, POOL_P = 0 */
+#define FX1_RICH_ELEM_DMA_SLICE       6u   /* HAS_DMA_ND=1 */
+#define FX1_RICH_ELEM_DMA_CONCAT      7u   /* HAS_DMA_ND=1 */
 
 /* ---- V4.7 HasNpuTop extended GEMM_FUSED (HAS_CONV2D, K x C_in split) ----
  * Private DRAM window of one extended instruction. The VP copies the whole window
@@ -270,5 +273,6 @@
  * model blob (0x8C000000). 0x8B000000..0x8BFFFFFF is the unused top 16 MiB of
  * CDC_NPU_WORK0 (native scratch at its bottom, rich im2col staging at 0x8A000000).
  * Contents are transient: staged and consumed within one HAS_CONV2D. */
-/* FX1_HAS_WIN_BASE/SIZE come from the shared FX1 memory map. */
+#define FX1_HAS_WIN_BASE   0x8B000000UL
+#define FX1_HAS_WIN_SIZE   0x01000000UL
 

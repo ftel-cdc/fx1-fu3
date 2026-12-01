@@ -17,7 +17,10 @@ set(_neon_runtime_root "${CMAKE_CURRENT_SOURCE_DIR}")
 
 add_library(neon_mdf_neon_runtime STATIC
   runtime/loader/ModelLoader.cpp
+  runtime/loader/VCoreValidate.cpp
   runtime/executor/Executor.cpp
+  runtime/executor/VCoreKernelRegistry.cpp
+  runtime/executor/VCoreScheduler.cpp
   runtime/graph/GraphLoader.cpp
   runtime/graph/ArenaPlanner.cpp
   runtime/graph/GraphRunner.cpp

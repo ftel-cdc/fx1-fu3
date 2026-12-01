@@ -1,4 +1,4 @@
-// FX1 V2 ROWSTACK input staging helper used by HAS_CONV2D.
+// hal/StageRowStack.h -- shared ROWSTACK X' staging helper (used by both HAS_CONV2D and CpuDirect)
 #pragma once
 #include <cstdint>
 #include <cstring>

@@ -1,5 +1,5 @@
 #include "SoftwareRequantFallback.h"
-#include "FX1V47Regs.h"
+#include "FX1V42Regs.h"
 #include <cstring>
 extern "C" {
 #include "uart.h"
@@ -51,13 +51,33 @@ inline AddFusedParams loadAddFusedParams(const int32_t* p) {
     return r;
 }
 
-// q_c = clamp((acc >> n) + z_c): the single rounding of the whole op (round half up,
-// the 2^(n-1) is already inside bias).
-inline int8_t addFusedFinish(int64_t acc, int32_t n, int32_t z_c) {
+// q_c = clamp((acc >> n) + z_c): the single rounding of ADD / SUB / MUL ("Full-flow
+// Add (Optimized).md" §2, "Full-flow Mul (Optimized).md" §3.4). `acc` must already
+// hold the + 2^(n-1) rounding half-integer.
+inline int8_t fusedFinish(int64_t acc, int32_t n, int32_t z_c) {
     int64_t y = (acc >> n) + z_c;
     if (y < -128) y = -128;
     if (y > 127) y = 127;
     return static_cast<int8_t>(y);
+}
+
+// Fused-requant MUL block ("Full-flow Mul (Optimized).md" §3.4), written by
+// MulFusedParamSerializer:
+//   [0] m  [1] n  [2] z_a  [3] z_b  [4] z_c  [5] magic  [6..7] reserved
+struct MulFusedParams {
+    int32_t m;
+    int32_t n;
+    int32_t z_a;
+    int32_t z_b;
+    int32_t z_c;
+};
+
+inline MulFusedParams loadMulFusedParams(const int32_t* p) {
+    return MulFusedParams{p[0], p[1], p[2], p[3], p[4]};
+}
+
+inline int64_t fusedHalf(int32_t n) {
+    return n > 0 ? (int64_t{1} << (n - 1)) : 0;
 }
 
 constexpr size_t kAddLogEvery = 50000;
@@ -165,7 +185,7 @@ void SoftwareRequantFallback::executeADD_broadcast(const int8_t* input_a,
     for (size_t i = 0; i < count; ++i) {
         addLogProgress(i, next_log);
         const int64_t acc = static_cast<int64_t>(input_a[i]) * p.m_a + p.bias;
-        output[i] = addFusedFinish(acc, p.n, p.z_c);
+        output[i] = fusedFinish(acc, p.n, p.z_c);
     }
 }
 
@@ -200,7 +220,7 @@ void SoftwareRequantFallback::executeADD_tensor(const int8_t* input_a,
             addLogProgress(i, next_log);
             const int32_t s = static_cast<int32_t>(input_a[i]) + sb * static_cast<int32_t>(input_b[i]);
             const int64_t acc = static_cast<int64_t>(s) * p.m_a + p.bias;
-            output[i] = addFusedFinish(acc, p.n, p.z_c);
+            output[i] = fusedFinish(acc, p.n, p.z_c);
         }
         return;
     }
@@ -209,34 +229,7 @@ void SoftwareRequantFallback::executeADD_tensor(const int8_t* input_a,
         addLogProgress(i, next_log);
         const int64_t acc = static_cast<int64_t>(input_a[i]) * p.m_a +
                             static_cast<int64_t>(input_b[i]) * p.m_b + p.bias;
-        output[i] = addFusedFinish(acc, p.n, p.z_c);
-    }
-}
-
-void SoftwareRequantFallback::executeMUL_broadcast(const int8_t* input_a,
-                                                    int8_t input_b_scalar,
-                                                    int8_t* output,
-                                                    size_t count,
-                                                    const int32_t* params) {
-    if (!input_a || !output || !params) return;
-
-    const int32_t m0_c = params[0];
-    const int32_t shift_c = params[1];
-    const int32_t z_a = params[2];
-    const int32_t z_b = params[3];
-    const int32_t z_c = params[4];
-
-    const int32_t b_val = static_cast<int32_t>(input_b_scalar) - z_b;
-
-    for (size_t i = 0; i < count; ++i) {
-        const int32_t a_val = static_cast<int32_t>(input_a[i]) - z_a;
-        const int32_t raw = a_val * b_val;
-        int32_t acc = multiplyByQuantizedMultiplier(raw, m0_c, shift_c);
-        acc += z_c;
-
-        if (acc < -128) acc = -128;
-        if (acc > 127) acc = 127;
-        output[i] = static_cast<int8_t>(acc);
+        output[i] = fusedFinish(acc, p.n, p.z_c);
     }
 }
 
@@ -246,22 +239,34 @@ void SoftwareRequantFallback::executeMUL_tensor(const int8_t* input_a,
                                                  size_t count,
                                                  const int32_t* params) {
     if (!input_a || !input_b || !output || !params) return;
+    const MulFusedParams p = loadMulFusedParams(params);
+    const int64_t half = fusedHalf(p.n);
 
-    const int32_t m0_c = params[0];
-    const int32_t shift_c = params[1];
-    const int32_t z_a = params[2];
-    const int32_t z_b = params[3];
-    const int32_t z_c = params[4];
-
+    size_t next_log = kAddLogEvery;
     for (size_t i = 0; i < count; ++i) {
-        const int32_t a_val = static_cast<int32_t>(input_a[i]) - z_a;
-        const int32_t b_val = static_cast<int32_t>(input_b[i]) - z_b;
-        const int32_t raw = a_val * b_val;
-        int32_t acc = multiplyByQuantizedMultiplier(raw, m0_c, shift_c);
-        acc += z_c;
+        addLogProgress(i, next_log);
+        const int32_t d_a = static_cast<int32_t>(input_a[i]) - p.z_a;
+        const int32_t d_b = static_cast<int32_t>(input_b[i]) - p.z_b;
+        const int32_t prod = d_a * d_b;                     // exact, |prod| <= 65025
+        output[i] = fusedFinish(static_cast<int64_t>(prod) * p.m + half, p.n, p.z_c);
+    }
+}
 
-        if (acc < -128) acc = -128;
-        if (acc > 127) acc = 127;
-        output[i] = static_cast<int8_t>(acc);
+void SoftwareRequantFallback::executeMUL_broadcast(const int8_t* input_a,
+                                                    const int8_t* input_b,
+                                                    int8_t* output,
+                                                    size_t count,
+                                                    const int32_t* params) {
+    if (!input_a || !input_b || !output || !params) return;
+    const MulFusedParams p = loadMulFusedParams(params);
+    const int64_t half = fusedHalf(p.n);
+    // (q_b - z_b) * m is one constant for the whole op; |d_a * m_b| < 2^47.
+    const int64_t m_b = static_cast<int64_t>(static_cast<int32_t>(input_b[0]) - p.z_b) * p.m;
+
+    size_t next_log = kAddLogEvery;
+    for (size_t i = 0; i < count; ++i) {
+        addLogProgress(i, next_log);
+        const int32_t d_a = static_cast<int32_t>(input_a[i]) - p.z_a;
+        output[i] = fusedFinish(static_cast<int64_t>(d_a) * m_b + half, p.n, p.z_c);
     }
 }

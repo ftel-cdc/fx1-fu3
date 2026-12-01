@@ -1,9 +1,9 @@
 #include "NPUV4Runtime.h"
 #include "SoftwareRequantFallback.h"
 #include "hal/NPUV4MMIOWriter.h"
+#include "hal/NpuMmio.h"
 #include "hal/StageRowStack.h"
-#include "FX1V47Regs.h"
-#include "Fx1V3RuntimeCompat.h"
+#include "FX1V42Regs.h"
 #include "runtime/opfallbacks/TransposeCPUFallback.h"
 #include "runtime/opfallbacks/Im2ColCPUFallback.h"
 #include "runtime/opfallbacks/DWIm2ColCPUFallback.h"
@@ -28,22 +28,17 @@
 extern "C" {
 #include "FreeRTOS.h"
 #include "bsp_ext/npu_v4_native_driver.h"
-#include "fx1_npu/fx1_npu.h"
-#include "fx1_fw.h"
+#include "soc/soc_memory_map.h"
 #include "task.h"
 #include "uart.h"
 }
 
 // Must match the compiler's switch (toolkit/mlir/LegacyNativeConv.h). 0 = dense CONV2D
 // only ever arrives as HAS_CONV2D; the native CONV2D handler remains for native
-// depthwise, which issues per-channel jobs (channels_in == channels_out == 1).
+// depthwise (has-dw-backend=native, or a layer HasNpuTop cannot run), which issues
+// per-channel jobs (channels_in == channels_out == 1).
 #ifndef NEON_LEGACY_NATIVE_CONV2D
 #define NEON_LEGACY_NATIVE_CONV2D 0
-#endif
-
-// ISA flags[7:4] carry the ROWSTACK output row-pack factor minus one.
-#ifndef NEON_HAS_FLAGS_ROWPACK_SHIFT
-#define NEON_HAS_FLAGS_ROWPACK_SHIFT 4u
 #endif
 
 
@@ -74,20 +69,6 @@ static void validateV45Specs() {
 
 NPUDriverStatus NPUV4Runtime::open() {
   validateV45Specs();
-  const uint32_t required_features = FX1_NPU_FEATURE_NATIVE_GEMM | FX1_NPU_FEATURE_RICH_HAS;
-  const fx1_npu_status_t vp_status = fx1_npu_init(
-      &vp_npu_, FX1_NPU_VP_BASE, required_features, 0, fx1_mtime, FX1_MTIME_HZ);
-  if (vp_status != FX1_NPU_OK) {
-    uart_put_u32("[NPUV4Runtime] FX1 V3 NPU probe/init failed status=", (uint32_t)vp_status, "\r\n");
-    return NPUDriverStatus::ERROR_DEVICE_BUSY;
-  }
-  const fx1_npu_status_t window_status = fx1_npu_set_window(
-      &vp_npu_, static_cast<uint32_t>(FX1_HAS_WIN_BASE),
-      static_cast<uint32_t>(FX1_HAS_WIN_SIZE));
-  if (window_status != FX1_NPU_OK) {
-    uart_put_u32("[NPUV4Runtime] FX1 V3 NPU window setup failed status=", (uint32_t)window_status, "\r\n");
-    return NPUDriverStatus::ERROR_DEVICE_BUSY;
-  }
   CPUFallbackRegistry::get().registerFallback(NEON_CPU_FALLBACK_TRANSPOSE, transposeCPUFallback);
   CPUFallbackRegistry::get().registerFallback(NEON_CPU_FALLBACK_IM2COL, im2colCPUFallback);
   CPUFallbackRegistry::get().registerFallback(NEON_CPU_FALLBACK_DW_IM2COL, dwIm2colCPUFallback);
@@ -123,44 +104,19 @@ NPUDriverStatus NPUV4Runtime::open() {
   uart_puts("[NPUV4Runtime] OBP-A channel mode: ");
   uart_puts(kObpChannelModeName);
   uart_puts("\r\n");
+  cd_coh_.reset();
+  cd_coh_.setStats(cd_exec_.statsPtr());
+  cd_booted_ = false;
   uart_puts("[NPUV4Runtime] open succeeded\r\n");
   return NPUDriverStatus::OK;
 }
 
+#include "RceLutsData.h"
+
 void NPUV4Runtime::initRceLUTs() {
-  // --- EXP LUT (256 bytes) ---
-  // Quantized exp(x) table for Softmax pass2 (same as SoftmaxEmitter::expLut)
-  // exp_lut[j] = round(255 * exp(-(j/31.875 - 8)))  for j in [0,255]
-  uint8_t exp_lut[256];
-  for (int j = 0; j < 256; ++j) {
-    double x = (double)j / 31.875 - 8.0;
-    double v = 255.0 * std::exp(-x);
-    exp_lut[j] = (uint8_t)(v > 255.0 ? 255 : (v < 0.0 ? 0 : (uint8_t)v));
-  }
-  npu_rce_load_exp_a(exp_lut);
-
-  // --- RECIP LUT (512 bytes) ---
-  // recip_lut[j] = round(2^15 / (1 + j/256))  for j in [0,511]
-  // Matches SoftmaxEmitter and hwsim/fx1_sm_recip_lut
-  uint8_t recip_lut[512];
-  for (int j = 0; j < 512; ++j) {
-    double D = 1.0 + (double)j / 256.0;
-    int64_t v = (int64_t)round(32768.0 / D);
-    if (v > 32767) v = 32767;
-    recip_lut[j] = (uint8_t)(v & 0xFF);  // low byte for byte-addressed MMIO
-  }
-  npu_rce_load_recip_a(recip_lut);
-
-  // --- RSQRT LUT (1024 x uint16_t = 2048 bytes) ---
-  // rsqrt_lut[a] = round(32768 / sqrt((1 + (a&0xFF)/256) * 2^(a>>8)))
-  // Matches LayerNormEmitter and pwl_lut_mapping_en.md Step B3
-  uint16_t rsqrt_lut[1024];
-  for (int a = 0; a < 1024; ++a) {
-    double Dpp = (1.0 + (double)(a & 0xFF) / 256.0) * (double)(1 << (a >> 8));
-    int64_t v = (int64_t)round(32768.0 / std::sqrt(Dpp));
-    rsqrt_lut[a] = (uint16_t)(v > 32767 ? 32767 : v);
-  }
-  npu_rce_load_rsqrt_a(rsqrt_lut);
+  npu_rce_load_exp_a(kRceExpLut);
+  npu_rce_load_recip_a(kRceRecipLut);
+  npu_rce_load_rsqrt_a(kRceRsqrtLut);
 }
 
 void NPUV4Runtime::resetPerModelState() {
@@ -178,8 +134,6 @@ void NPUV4Runtime::resetPerModelState() {
   native_out_stride_ = FX1_SA_TILE;
   native_out_ptr_ = nullptr;
   weights_staged_ = false;
-  staged_weights_source_ = nullptr;
-  staged_weights_size_ = 0;
 
   has_native_config_ = false;
   configured_output_zero_point_ = 0;
@@ -204,47 +158,6 @@ void NPUV4Runtime::resetPerModelState() {
 
   pending_ctx_ = {};
   pending_rich_instr_ = {};
-}
-
-NPUDriverStatus NPUV4Runtime::ensureWeightsStaged(const char* consumer) {
-  if (!current_model_ || !current_model_->weight_buffer ||
-      current_model_->weight_buffer_size == 0) {
-    uart_puts("[NPUV4Runtime] ERROR: WGT0 consumer has no weight buffer\r\n");
-    return NPUDriverStatus::ERROR_INVALID_ADDR;
-  }
-
-  const void *source = current_model_->weight_buffer;
-  const size_t size = current_model_->weight_buffer_size;
-  if (weights_staged_ && staged_weights_source_ == source &&
-      staged_weights_size_ == size) {
-#if defined(NEON_WGT_STAGING_TRACE)
-    uart_puts("[NPUV4Runtime] WGT0 cache-hit consumer=");
-    uart_puts(consumer);
-    uart_put_u32(" bytes=", static_cast<uint32_t>(size), "\r\n");
-#else
-    (void)consumer;
-#endif
-    return NPUDriverStatus::OK;
-  }
-
-  // The fragment's BLOB slice is canonical. Stage it only when a WGT0
-  // consumer needs it; HAS_CONV2D stages its own slice into the HAS window.
-  std::memcpy(reinterpret_cast<void *>(static_cast<uintptr_t>(CDC_NPU_WGT0_BASE)),
-              source, size);
-  weights_staged_ = true;
-  staged_weights_source_ = source;
-  staged_weights_size_ = size;
-  current_model_->weights_on_device = true;
-  if (!current_model_->weights.empty())
-    current_model_->weights[0].on_device = true;
-#if defined(NEON_WGT_STAGING_TRACE)
-  uart_puts("[NPUV4Runtime] WGT0 lazy-stage consumer=");
-  uart_puts(consumer);
-  uart_put_u32(" bytes=", static_cast<uint32_t>(size), "");
-  uart_puts(" source_addr=");
-  uart_put_u32("", static_cast<uint32_t>(reinterpret_cast<uintptr_t>(source)), "\r\n");
-#endif
-  return NPUDriverStatus::OK;
 }
 
 void NPUV4Runtime::setModel(const NPUModel *model) {
@@ -332,7 +245,7 @@ NPUDriverStatus NPUV4Runtime::setNSplit(uint8_t n_split) {
   uart_put_u32("[NPUV4Runtime] setNSplit: n_split=",
                static_cast<uint32_t>(n_split), "\r\n");
   // CDC_NPU_NATIVE_CON_NSPLIT is offset 0x0214 from CDC_NPU0_BASE
-  *reinterpret_cast<volatile uint32_t *>(CDC_NPU0_BASE + 0x0214) = n_split;
+  fx1_npu_mmio_write32(0x0214u, n_split);
   return NPUDriverStatus::OK;
 }
 
@@ -377,6 +290,15 @@ NPUDriverStatus NPUV4Runtime::writeInstructionEx(const void *instr_bytes,
 
   // Whole-layer conv on HasNpuTop: keep the instruction and the fragment's bound
   // tensors (OperandBinder::bindTensors set tensors[].data, as the FC path relies on).
+  if (op == NeonOpcode::CD_PROGRAM) {
+    if (size < sizeof(NeonCdProgramInstr)) return NPUDriverStatus::ERROR_INVALID_ADDR;
+    pending_cd_ = *static_cast<const NeonCdProgramInstr *>(instr_bytes);
+    has_in_ptr_  = (current_model_ && input_idx < current_model_->tensors.size())
+        ? static_cast<const int8_t *>(current_model_->tensors[input_idx].data) : nullptr;
+    has_out_ptr_ = (current_model_ && output_idx < current_model_->tensors.size())
+        ? static_cast<int8_t *>(current_model_->tensors[output_idx].data) : nullptr;
+    return NPUDriverStatus::OK;
+  }
   if (op == NeonOpcode::HAS_CONV2D) {
     if (size < sizeof(NeonHasConv2DInstr)) return NPUDriverStatus::ERROR_INVALID_ADDR;
     pending_has_conv_ = *static_cast<const NeonHasConv2DInstr *>(instr_bytes);
@@ -386,9 +308,16 @@ NPUDriverStatus NPUV4Runtime::writeInstructionEx(const void *instr_bytes,
         ? static_cast<int8_t *>(current_model_->tensors[output_idx].data) : nullptr;
     return NPUDriverStatus::OK;
   }
-  if (op == NeonOpcode::HAS_ELEMWISE) {
-    if (size < sizeof(NeonHasElemwiseInstr)) return NPUDriverStatus::ERROR_INVALID_ADDR;
-    pending_has_elem_ = *static_cast<const NeonHasElemwiseInstr *>(instr_bytes);
+  if (op == NeonOpcode::HAS_ELEMWISE || op == NeonOpcode::HAS_LAYERNORM || op == NeonOpcode::HAS_ATTN ||
+      op == NeonOpcode::HAS_DMA) {
+    const size_t need = op == NeonOpcode::HAS_ELEMWISE ? sizeof(NeonHasElemwiseInstr)
+                      : op == NeonOpcode::HAS_LAYERNORM ? sizeof(NeonHasLayerNormInstr)
+                      : op == NeonOpcode::HAS_ATTN ? sizeof(NeonHasAttnInstr) : sizeof(NeonHasDmaInstr);
+    if (size < need) return NPUDriverStatus::ERROR_INVALID_ADDR;
+    if (op == NeonOpcode::HAS_ELEMWISE)  pending_has_elem_ = *static_cast<const NeonHasElemwiseInstr *>(instr_bytes);
+    if (op == NeonOpcode::HAS_LAYERNORM) pending_has_ln_   = *static_cast<const NeonHasLayerNormInstr *>(instr_bytes);
+    if (op == NeonOpcode::HAS_ATTN)      pending_has_attn_ = *static_cast<const NeonHasAttnInstr *>(instr_bytes);
+    if (op == NeonOpcode::HAS_DMA)       pending_has_dma_  = *static_cast<const NeonHasDmaInstr *>(instr_bytes);
     has_in_ptr_  = (current_model_ && input_idx < current_model_->tensors.size())
         ? static_cast<const int8_t *>(current_model_->tensors[input_idx].data) : nullptr;
     has_out_ptr_ = (current_model_ && output_idx < current_model_->tensors.size())
@@ -401,11 +330,6 @@ NPUDriverStatus NPUV4Runtime::writeInstructionEx(const void *instr_bytes,
   }
   if (op == NeonOpcode::OBP_CONFIG && size >= sizeof(NeonOBPConfigInstr)) {
     const auto *instr = static_cast<const NeonOBPConfigInstr *>(instr_bytes);
-    if (instr->bias_offset != 0 || instr->scale_offset != 0 ||
-        instr->shift_offset != 0 || instr->lut_offset != 0) {
-      const NPUDriverStatus stage_status = ensureWeightsStaged("OBP_CONFIG");
-      if (stage_status != NPUDriverStatus::OK) return stage_status;
-    }
     npu_native_set_profile(FX1_PROFILE_V1_SAURIA);
     obp_lut_from_compiler_ = (instr->lut_offset != 0);
 
@@ -463,8 +387,6 @@ NPUDriverStatus NPUV4Runtime::writeInstructionEx(const void *instr_bytes,
     //   // pending_ctx_.output_zero_point, "\r\n");
     // }
     const auto *instr = static_cast<const NeonConv2DInstr *>(instr_bytes);
-    const NPUDriverStatus stage_status = ensureWeightsStaged("CONV2D");
-    if (stage_status != NPUDriverStatus::OK) return stage_status;
 #if !NEON_LEGACY_NATIVE_CONV2D
     if (instr->channels_in != 1 || instr->channels_out != 1) {
       uart_puts("[NPUV4Runtime] ERROR: dense CONV2D on the legacy V4.7 native path is "
@@ -657,11 +579,17 @@ NPUDriverStatus NPUV4Runtime::writeInstructionEx(const void *instr_bytes,
       return NPUDriverStatus::ERROR_INVALID_ADDR;
     }
 
-    const NPUDriverStatus stage_status = ensureWeightsStaged("FC");
-    if (stage_status != NPUDriverStatus::OK) return stage_status;
-
     bias_offset_raw_   = instr->bias_offset;
     weight_offset_raw_ = instr->weight_offset;
+
+    // Stage the weight buffer once: the FC lowering emits no DMA_READ ch1.
+    if (!weights_staged_ && current_model_ && current_model_->weight_buffer &&
+        current_model_->weight_buffer_size > 0) {
+      std::memcpy(reinterpret_cast<void *>(CDC_NPU_WGT0_BASE),
+                  current_model_->weight_buffer,
+                  current_model_->weight_buffer_size);
+      weights_staged_ = true;
+    }
 
     uint8_t *base = reinterpret_cast<uint8_t *>(CDC_NPU_WGT0_BASE);
     const uint32_t oc_padded =
@@ -893,29 +821,8 @@ NPUDriverStatus NPUV4Runtime::writeInstructionEx(const void *instr_bytes,
       }
 #endif
     } else if (instr->channel == 1) {
-      const bool is_full_weight_buffer =
-          current_model_ && current_model_->weight_buffer &&
-          reinterpret_cast<uintptr_t>(current_model_->weight_buffer) ==
-              static_cast<uintptr_t>(instr->src_offset) &&
-          current_model_->weight_buffer_size == instr->size_bytes;
-      if (is_full_weight_buffer) {
-        const NPUDriverStatus stage_status = ensureWeightsStaged("DMA_READ.ch1");
-        if (stage_status != NPUDriverStatus::OK) return stage_status;
-      } else {
-        void *src = reinterpret_cast<void *>(instr->src_offset);
-        std::memcpy((void *)(uintptr_t)CDC_NPU_WGT0_BASE, src,
-                    instr->size_bytes);
-        // A partial or unrelated transfer changes WGT0 contents, so the
-        // current fragment's full-buffer residency can no longer be trusted.
-        weights_staged_ = false;
-        staged_weights_source_ = nullptr;
-        staged_weights_size_ = 0;
-        if (current_model_) {
-          current_model_->weights_on_device = false;
-          if (!current_model_->weights.empty())
-            current_model_->weights[0].on_device = false;
-        }
-      }
+      void *src = reinterpret_cast<void *>(instr->src_offset);
+      std::memcpy((void *)(uintptr_t)CDC_NPU_WGT0_BASE, src, instr->size_bytes);
     }
   } else if (op == NeonOpcode::DMA_WRITE && size >= sizeof(NeonDMAInstr)) {
     const auto *instr = static_cast<const NeonDMAInstr *>(instr_bytes);
@@ -932,7 +839,7 @@ NPUDriverStatus NPUV4Runtime::writeInstructionEx(const void *instr_bytes,
           : reinterpret_cast<uint8_t *>(CDC_ISP_OUT0_BASE);
 
       uint32_t dst_offset_32 = static_cast<uint32_t>(instr->dst_offset);
-      uint32_t out_base_u32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(out_base));
+      uint32_t out_base_u32 = fx1_npu_addr32(out_base);
       uint32_t mlir_offset_int32 = (dst_offset_32 >= out_base_u32)
           ? (dst_offset_32 - out_base_u32)
           : ((dst_offset_32 >= CDC_ISP_OUT0_BASE) ? (dst_offset_32 - CDC_ISP_OUT0_BASE) : dst_offset_32);
@@ -1066,6 +973,7 @@ NPUDriverStatus NPUV4Runtime::writeInstructionEx(const void *instr_bytes,
     native_is_fc_      = false;      // an FC instruction sets this on arrival
     native_out_ptr_    = nullptr;
     native_out_stride_ = FX1_SA_TILE;
+    weights_staged_    = false;      // new layer => restage on the next FC
 
   } else {
     current_k_ = FX1_SA_TILE;
@@ -1401,6 +1309,15 @@ NPUDriverStatus NPUV4Runtime::triggerCpuFallback() {
       return NPUDriverStatus::OK;
     }
 
+    // The weight buffer (only the ADD param block) must be copied to
+    // CDC_NPU_WGT0_BASE: the compiler emits no DMA_READ ch=1 for an ADD-only model.
+    if (current_model_ && current_model_->weight_buffer &&
+        current_model_->weight_buffer_size > 0) {
+      std::memcpy(reinterpret_cast<void *>(CDC_NPU_WGT0_BASE),
+                  current_model_->weight_buffer,
+                  current_model_->weight_buffer_size);
+      weights_staged_ = true;
+    }
     const int8_t *input_a = (current_model_ && current_model_->input_tensor_idx < current_model_->tensors.size() && current_model_->tensors[current_model_->input_tensor_idx].data)
         ? static_cast<const int8_t *>(current_model_->tensors[current_model_->input_tensor_idx].data)
         : reinterpret_cast<const int8_t *>(CDC_RAW_IN0_BASE);
@@ -1420,13 +1337,10 @@ NPUDriverStatus NPUV4Runtime::triggerCpuFallback() {
 
     uart_put_u32("[NPUV4Runtime] ADD CPU fallback, num_elements=",
                  static_cast<uint32_t>(num_elements), "\r\n");
-    const uintptr_t weight_base = current_model_ && current_model_->weight_buffer
-        ? reinterpret_cast<uintptr_t>(current_model_->weight_buffer) : 0;
-    const uintptr_t params_addr =
-        reinterpret_cast<uintptr_t>(pending_ctx_.add_params_ptr);
     uart_put_u32("  -> params_offset=",
-                 static_cast<uint32_t>(weight_base && params_addr >= weight_base
-                     ? params_addr - weight_base : 0),
+                 static_cast<uint32_t>(
+                     reinterpret_cast<uintptr_t>(pending_ctx_.add_params_ptr) -
+                     CDC_NPU_WGT0_BASE),
                  "\r\n");
     uart_put_u32("  -> m_a=", static_cast<uint32_t>(params_ptr[0]), "");
     uart_put_u32(" m_b=", static_cast<uint32_t>(params_ptr[1]), "");
@@ -1454,10 +1368,8 @@ NPUDriverStatus NPUV4Runtime::triggerCpuFallback() {
   }
 
   if (last_op_ == NeonOpcode::MUL) {
-    // Mirrors the ADD block above exactly — same DRAM layout convention
-    // (no DMA_READ/DMA_WRITE for this op; operate directly on DRAM buffers),
-    // same broadcast-vs-tensor branch, same b_is_scalar/params layout idea,
-    // just calling executeMUL_* instead of executeADD_*.
+    // Mirrors the ADD block above: same DRAM layout convention, magic check,
+    // same broadcast-vs-tensor branch, calling executeMUL_* instead of executeADD_*.
     size_t num_elements = mul_num_elements_;
     if (num_elements == 0 && current_model_ &&
         current_model_->output_tensor_idx < current_model_->tensors.size()) {
@@ -1472,25 +1384,45 @@ NPUDriverStatus NPUV4Runtime::triggerCpuFallback() {
     const int8_t *input_a = (current_model_ && current_model_->input_tensor_idx < current_model_->tensors.size() && current_model_->tensors[current_model_->input_tensor_idx].data)
         ? static_cast<const int8_t *>(current_model_->tensors[current_model_->input_tensor_idx].data)
         : reinterpret_cast<const int8_t *>(CDC_RAW_IN0_BASE);
+    if (current_model_ && current_model_->weight_buffer &&
+        current_model_->weight_buffer_size > 0) {
+      std::memcpy(reinterpret_cast<void *>(CDC_NPU_WGT0_BASE),
+                  current_model_->weight_buffer,
+                  current_model_->weight_buffer_size);
+      weights_staged_ = true;
+    }
     const int32_t *params_ptr = pending_ctx_.mul_params_ptr;
     int8_t *output_ptr = (current_model_ && current_model_->output_tensor_idx < current_model_->tensors.size() && current_model_->tensors[current_model_->output_tensor_idx].data)
         ? static_cast<int8_t *>(current_model_->tensors[current_model_->output_tensor_idx].data)
         : reinterpret_cast<int8_t *>(CDC_ISP_OUT0_BASE);
 
+    // A stream compiled before the fused layout carries the 6-int32 block,
+    // whose word 5 is b_scalar, never the magic.
+    if (!params_ptr ||
+        static_cast<uint32_t>(params_ptr[5]) != NEON_MUL_FUSED_PARAMS_MAGIC) {
+      uart_puts("[NPUV4Runtime] MUL: param block is not the fused-requant layout "
+                "(recompile the .nsm)\r\n");
+      return NPUDriverStatus::ERROR_UNSUPPORTED_OP;
+    }
+
     uart_put_u32("[NPUV4Runtime] MUL CPU fallback, num_elements=",
                  static_cast<uint32_t>(num_elements), "\r\n");
 
+    uart_put_u32("  -> m=", static_cast<uint32_t>(params_ptr[0]), "");
+    uart_put_u32(" n=", static_cast<uint32_t>(params_ptr[1]), "\r\n");
+
+    // B is fragment operand 1, or staged right after A (input_b_offset); a
+    // constant scalar B was compiled to a LUT and never reaches this branch.
+    const int8_t *input_b = operand_b_base_
+        ? reinterpret_cast<const int8_t *>(operand_b_base_)
+        : reinterpret_cast<const int8_t *>(static_cast<uint64_t>(CDC_RAW_IN0_BASE) + mul_input_b_offset_);
     if (mul_b_is_scalar_) {
-      // params[5] holds the quantized scalar value of operand B written by
-      // MulParamSerializer.
-      int8_t input_b_scalar =
-          static_cast<int8_t>(params_ptr ? params_ptr[5] : 0);
-      SoftwareRequantFallback::executeMUL_broadcast(
-          input_a, input_b_scalar, output_ptr, num_elements, params_ptr);
+      uart_puts("  -> mode=scalar (B read from memory)\r\n");
+      SoftwareRequantFallback::executeMUL_broadcast(input_a, input_b, output_ptr,
+                                                    num_elements, params_ptr);
     } else {
-      const int8_t *input_b = operand_b_base_
-          ? reinterpret_cast<const int8_t *>(operand_b_base_)
-          : reinterpret_cast<const int8_t *>(static_cast<uint64_t>(CDC_RAW_IN0_BASE) + mul_input_b_offset_);
+      uart_put_u32("  -> mode=tensor, b_offset=",
+                   static_cast<uint32_t>(mul_input_b_offset_), "\r\n");
       SoftwareRequantFallback::executeMUL_tensor(input_a, input_b, output_ptr,
                                                  num_elements, params_ptr);
     }
@@ -1514,6 +1446,13 @@ NPUDriverStatus NPUV4Runtime::triggerCpuFallback() {
     const int8_t *input_a = (current_model_ && current_model_->input_tensor_idx < current_model_->tensors.size() && current_model_->tensors[current_model_->input_tensor_idx].data)
         ? static_cast<const int8_t *>(current_model_->tensors[current_model_->input_tensor_idx].data)
         : reinterpret_cast<const int8_t *>(CDC_RAW_IN0_BASE);
+    if (current_model_ && current_model_->weight_buffer &&
+        current_model_->weight_buffer_size > 0) {
+      std::memcpy(reinterpret_cast<void *>(CDC_NPU_WGT0_BASE),
+                  current_model_->weight_buffer,
+                  current_model_->weight_buffer_size);
+      weights_staged_ = true;
+    }
     const int32_t *params_ptr = pending_ctx_.sub_params_ptr;
     int8_t *output_ptr = (current_model_ && current_model_->output_tensor_idx < current_model_->tensors.size() && current_model_->tensors[current_model_->output_tensor_idx].data)
         ? static_cast<int8_t *>(current_model_->tensors[current_model_->output_tensor_idx].data)
@@ -1565,36 +1504,64 @@ NPUDriverStatus NPUV4Runtime::triggerCpuFallback() {
 // (fold_input_zp) expects the input zero point there.
 // NEON_HAS_IO_ROWMAJOR (FC as 1x1 conv over M = in_w positions): the [M][K] input is
 // transposed to [K][M] on the way in, and the [N][M] result to [M][N] on the way out.
-// Row-stacked HAS_CONV2D supports the compiler's stride and row-pack factor. It packs
-// input rows into channels, then runs a 1xKw convolution with the same horizontal stride.
+// Row-stacked HAS_CONV2D (io_layout NEON_HAS_IO_ROWSTACK, PLAN_has_tiling_search_v2.md §1.4).
+// The instruction carries the original stride-1 Kh x Kw layer (unpadded input, pads, output).
+// The runtime stages
+//   X'[(c, ky)][y * Wp + x] = Xpad[c][y + ky][x],  C' = in_c * kh, one row of OH * Wp + kw - 1,
+// with zp_in on the border and in the kw - 1 tail positions, and runs HasNpuTop as a 1 x kw
+// convolution over that row (no hardware padding). Each output channel then holds OH * Wp
+// positions; the kw - 1 last columns of every output row are discarded on the copy back.
+// The weights were written by the compiler for the stacked geometry (OIHW [O][C][kh][kw] is
+// byte-identical to [O][C*kh][1][kw]); TILE_CIN counts stacked channels.
+// ROWSTACK-HOST-BEGIN (SCRATCH/has_tiling/cpp5/tests/s2_host_test.cpp runs this text on the host)
+// Row-stacked input (PLAN_has_tiling_search_v2.md §1.4, §16.2, §16.3): xs[(c, j)][Y * Wp + x] =
+// Xpad[c][Y * rp * s + j][x] for c < C, j < J, Y < Hq, x < Wp; every position outside the input
+// (border, columns past the row, tail) holds the input zero point, which the folded bias expects.
+static void stageRowStack(int8_t *xs, const int8_t *in, uint32_t C, uint32_t H, uint32_t W,
+                          uint32_t pt, uint32_t pl, uint32_t s, uint32_t rp, uint32_t J,
+                          uint32_t Hq, uint32_t Wp, uint32_t len, int izp) {
+  fx1_stage_rowstack(xs, in, C, H, W, pt, pl, s, rp, J, Hq, Wp, len, izp);
+}
+// [rp * outC][Hq * Wq] -> [outC][OH][OW]: channel (o, d) = o * rp + d holds output rows Y * rp + d;
+// the Wq - OW last columns of every row are dropped.
+static void compactRowStack(int8_t *out, const int8_t *o, uint32_t outC, uint32_t rp, uint32_t OH,
+                            uint32_t OW, uint32_t Hq, uint32_t Wq) {
+  for (uint32_t oc = 0; oc < rp * outC; ++oc)
+    for (uint32_t Y = 0; Y < Hq; ++Y) {
+      const uint32_t y = Y * rp + oc % rp;
+      if (y < OH)
+        std::memcpy(out + (static_cast<size_t>(oc / rp) * OH + y) * OW,
+                    o + static_cast<size_t>(oc) * Hq * Wq + static_cast<size_t>(Y) * Wq, OW);
+    }
+}
+// ROWSTACK-HOST-END
+
 NPUDriverStatus NPUV4Runtime::triggerHasConvRowStack() {
   const NeonHasConv2DInstr &c = pending_has_conv_;
   const uint32_t C = c.in_c, H = c.in_h, W = c.in_w, kh = c.kernel_h, kw = c.kernel_w;
   const uint32_t pt = c.pad_t, pb = c.pad_b, pl = c.pad_l, pr = c.pad_r;
   const uint32_t Hpad = H + pt + pb, Wpad = W + pl + pr, OH = c.out_h, OW = c.out_w;
   const uint32_t s = c.stride ? c.stride : 1u;
-  const uint32_t rp = 1u + ((c.flags >> NEON_HAS_FLAGS_ROWPACK_SHIFT) & 0xFu);
-  if (kh < 2 || kw < 1 || c.tile_h != 1 || OH < 1 || OW < 1 ||
-      Hpad < (OH - 1u) * s + kh || Hpad >= OH * s + kh ||
-      Wpad < (OW - 1u) * s + kw || Wpad >= OW * s + kw) {
-    uart_puts("[NPUV4Runtime] ERROR: HAS_CONV2D row stack geometry is unsupported\r\n");
+  const uint32_t rp = 1u + ((c.flags >> NEON_HAS_FLAGS_ROWPACK_SHIFT) & 0xFu);   // §16.3
+  if (kh < 2 || kw < 1 || c.tile_h != 1 || OH < 1 || OW < 1 || Hpad < (OH - 1) * s + kh ||
+      Hpad >= OH * s + kh || Wpad < (OW - 1) * s + kw || Wpad >= OW * s + kw) {
+    uart_puts("[NPUV4Runtime] ERROR: HAS_CONV2D row stack needs a KxK conv with the full output\r\n");
     return NPUDriverStatus::ERROR_INVALID_ADDR;
   }
-  const uint32_t Wq = OW - 1u + (kw + s - 1u) / s;  // output row pitch
-  const uint32_t Wp = s * Wq;                       // input row pitch
-  const uint32_t Hq = (OH + rp - 1u) / rp;          // packed super-rows
-  const uint32_t J = kh + s * (rp - 1u);            // stacked input rows per channel
-  const uint32_t Cs = C * J;                        // stacked input channels
-  const uint32_t len = Hq * Wp + (kw > s ? kw - s : 0u);
-  const uint32_t outW = Hq * Wq;
-  const uint32_t OC = rp * c.out_c;                 // output channels packed by row
+  const uint32_t Wq = OW - 1 + (kw + s - 1) / s;   // output row pitch (§16.2)
+  const uint32_t Wp = s * Wq;                      // input row pitch
+  const uint32_t Hq = (OH + rp - 1) / rp;          // super-rows
+  const uint32_t J = kh + s * (rp - 1);            // stacked input rows per channel
+  const uint32_t Cs = C * J;                       // stacked input channels
+  const uint32_t len = Hq * Wp + (kw > s ? kw - s : 0u);   // the stacked row
+  const uint32_t outW = Hq * Wq;                   // computed positions per output channel
+  const uint32_t OC = rp * c.out_c;                // hardware output channels (o, d)
   const uint32_t oc4 = OC * 4u;
   const uint32_t w_bytes = static_cast<uint32_t>(c.weight_bytes);
-  // PAD_TAIL pads the final output-channel tile in the compiler-produced weights.
-  const uint64_t wOC = (c.flags & 1u) && c.tile_cout
-      ? uint64_t((OC + c.tile_cout - 1u) / c.tile_cout) * c.tile_cout : OC;
+  // PAD_TAIL: the last band of weights is padded to tile_cout channels (appendSauriaWeights).
+  const uint64_t wOC = (c.flags & 1u) && c.tile_cout ? uint64_t((OC + c.tile_cout - 1) / c.tile_cout) * c.tile_cout : OC;
   if (c.weight_bytes != wOC * Cs * kw) {
-    uart_puts("[NPUV4Runtime] ERROR: HAS_CONV2D row stack weight size mismatch\r\n");
+    uart_puts("[NPUV4Runtime] ERROR: HAS_CONV2D row stack weight_bytes != r * out_c * C' * kw\r\n");
     return NPUDriverStatus::ERROR_INVALID_ADDR;
   }
   auto a64 = [](uint32_t v) { return (v + 63u) & ~63u; };
@@ -1612,10 +1579,10 @@ NPUDriverStatus NPUV4Runtime::triggerHasConvRowStack() {
   }
   uint8_t *win = reinterpret_cast<uint8_t *>(FX1_HAS_WIN_BASE);
 
-  // 1. Stage X'. Border, padded columns and tail use the input zero point expected by bias folding.
+  // 1. Stage X' (border, extra columns and tail = input zero point, which the folded bias expects).
   const int izp = static_cast<int>(static_cast<int8_t>(c.input_zero_point));
-  fx1_stage_rowstack(reinterpret_cast<int8_t *>(win + in_off), has_in_ptr_, C, H, W,
-                     pt, pl, s, rp, J, Hq, Wp, len, izp);
+  stageRowStack(reinterpret_cast<int8_t *>(win + in_off), has_in_ptr_, C, H, W, pt, pl, s, rp, J,
+                Hq, Wp, len, izp);
   // 2. Weights and per-channel tables, verbatim.
   const uint8_t *wb = static_cast<const uint8_t *>(current_model_->weight_buffer);
   std::memcpy(win + w_off,  wb + c.weight_offset, w_bytes);
@@ -1623,7 +1590,7 @@ NPUDriverStatus NPUV4Runtime::triggerHasConvRowStack() {
   std::memcpy(win + sc_off, wb + c.scale_offset,  oc4);
   std::memcpy(win + sh_off, wb + c.shift_offset,  oc4);
   if (c.act_type != 0) std::memcpy(win + lut_off, wb + c.lut_offset, 256);
-  __asm__ volatile("fence" ::: "memory");
+  fx1_npu_mmio_fence();
 
   // 3. Program a 1 x kw convolution over one row, no hardware padding.
   const uint32_t base = static_cast<uint32_t>(FX1_HAS_WIN_BASE);
@@ -1639,15 +1606,15 @@ NPUDriverStatus NPUV4Runtime::triggerHasConvRowStack() {
   g.pad_t = g.pad_l = g.pad_b = g.pad_r = 0u; g.pad_value = 0;
   g.act_type = c.act_type;
   g.zp_out = c.output_zero_point;
-  g.flags = c.flags & 0x0Fu;  // high nibble carries row packing, not HasNpuTop flags
+  g.flags = c.flags & 0x0Fu;   // FLAGS[7:4] is the row packing, not a HasNpuTop flag
   g.tile_cout = c.tile_cout; g.tile_h = c.tile_h; g.tile_w = c.tile_w;
   g.tile_cin = c.tile_cin;   g.y_used = c.y_used;
   uart_put_u32("[NPUV4Runtime] HAS_CONV2D rowstack cin=", Cs, "");
   uart_put_u32(" len=", len, "");
   uart_put_u32(" tile_cin=", c.tile_cin, "");
   uart_put_u32(" cout=", OC, "");
-  uart_put_u32(" stride=", s, "");
-  uart_put_u32(" rowpack=", rp, "");
+  uart_put_u32(" s=", s, "");
+  uart_put_u32(" r=", rp, "");
   uart_put_u32(" tile_w=", c.tile_w, "\r\n");
   const int rc = npu_has_gemm_conv(&g);
   if (rc <= 0) {
@@ -1655,16 +1622,61 @@ NPUDriverStatus NPUV4Runtime::triggerHasConvRowStack() {
     return NPUDriverStatus::ERROR_DEVICE_BUSY;
   }
 
-  // 4. Unpack output channels/rows and drop unused columns from each computed row.
-  const int8_t *o = reinterpret_cast<const int8_t *>(win + out_off);
-  for (uint32_t oc = 0; oc < OC; ++oc)
-    for (uint32_t Y = 0; Y < Hq; ++Y) {
-      const uint32_t y = Y * rp + oc % rp;
-      if (y < OH)
-        std::memcpy(has_out_ptr_ + (static_cast<size_t>(oc / rp) * OH + y) * OW,
-                    o + static_cast<size_t>(oc) * Hq * Wq + static_cast<size_t>(Y) * Wq, OW);
-    }
+  // 4. [OC][Hq * Wq] -> [out_c][OH][OW].
+  compactRowStack(has_out_ptr_, reinterpret_cast<const int8_t *>(win + out_off), c.out_c, rp, OH, OW,
+                  Hq, Wq);
   return NPUDriverStatus::OK;
+}
+
+// Depthwise channel groups (io_layout NEON_HAS_IO_DWGROUP[_ROWSTACK], PLAN_has_tiling_search_v2.md
+// §9.2.3). The instruction carries the whole depthwise layer; group i (channels [c0, c0 + g_i),
+// g = tile_cout) is an ordinary CHW or row-stacked HAS_CONV2D on the contiguous [g_i][H][W] slices of
+// the bound tensors, with its own weight block (the blocks follow each other) and the per-channel
+// tables from entry c0. Each group re-enters triggerHasConv with pending_has_conv_ / has_*_ptr_ set
+// to the group; both are restored afterwards.
+NPUDriverStatus NPUV4Runtime::triggerHasConvGroups() {
+  const NeonHasConv2DInstr all = pending_has_conv_;
+  const int8_t *in0 = has_in_ptr_;
+  int8_t *out0 = has_out_ptr_;
+  const uint32_t C = all.in_c, g = all.tile_cout, kk = all.kernel_h * all.kernel_w;
+  const bool rs = all.io_layout == NEON_HAS_IO_DWGROUP_ROWSTACK;
+  uint64_t wsum = 0;
+  for (uint32_t c0 = 0; g && c0 < C; c0 += g) {
+    const uint64_t gi = (C - c0 < g) ? C - c0 : g;
+    wsum += gi * gi * kk;
+  }
+  if (!g || all.out_c != C || all.flags != 0 || wsum != all.weight_bytes) {
+    uart_puts("[NPUV4Runtime] ERROR: HAS_CONV2D groups need out_c = in_c, tile_cout > 0, no FLAGS and "
+              "weight_bytes = sum of the group blocks\r\n");
+    return NPUDriverStatus::ERROR_INVALID_ADDR;
+  }
+  auto gcd = [](uint32_t a, uint32_t b) { while (b) { const uint32_t t = a % b; a = b; b = t; } return a; };
+  uart_put_u32("[NPUV4Runtime] HAS_CONV2D groups c=", C, "");
+  uart_put_u32(" g=", g, rs ? " rowstack\r\n" : "\r\n");
+  NPUDriverStatus st = NPUDriverStatus::OK;
+  uint64_t woff = all.weight_offset;
+  for (uint32_t c0 = 0; c0 < C && st == NPUDriverStatus::OK; c0 += g) {
+    const uint32_t gi = (C - c0 < g) ? C - c0 : g;
+    NeonHasConv2DInstr s = all;
+    s.io_layout = rs ? NEON_HAS_IO_ROWSTACK : NEON_HAS_IO_CHW;
+    s.in_c = s.out_c = gi;
+    s.tile_cout = gi;
+    s.tile_cin = gcd(all.tile_cin, rs ? gi * all.kernel_h : gi);
+    s.weight_offset = woff;
+    s.weight_bytes = uint64_t(gi) * gi * kk;
+    woff += s.weight_bytes;
+    s.bias_offset  = all.bias_offset  + 4u * c0;
+    s.scale_offset = all.scale_offset + 4u * c0;
+    s.shift_offset = all.shift_offset + 4u * c0;
+    pending_has_conv_ = s;
+    has_in_ptr_  = in0  + static_cast<size_t>(c0) * all.in_h * all.in_w;
+    has_out_ptr_ = out0 + static_cast<size_t>(c0) * all.out_h * all.out_w;
+    st = triggerHasConv();
+  }
+  pending_has_conv_ = all;
+  has_in_ptr_ = in0;
+  has_out_ptr_ = out0;
+  return st;
 }
 
 NPUDriverStatus NPUV4Runtime::triggerHasConv() {
@@ -1673,6 +1685,8 @@ NPUDriverStatus NPUV4Runtime::triggerHasConv() {
     uart_puts("[NPUV4Runtime] ERROR: HAS_CONV2D without bound tensors or weights\r\n");
     return NPUDriverStatus::ERROR_INVALID_ADDR;
   }
+  if (c.io_layout == NEON_HAS_IO_DWGROUP || c.io_layout == NEON_HAS_IO_DWGROUP_ROWSTACK)
+    return triggerHasConvGroups();
   if (c.io_layout == NEON_HAS_IO_ROWSTACK)
     return triggerHasConvRowStack();
   if (c.io_layout != NEON_HAS_IO_CHW && c.io_layout != NEON_HAS_IO_ROWMAJOR) {
@@ -1752,7 +1766,7 @@ NPUDriverStatus NPUV4Runtime::triggerHasConv() {
   std::memcpy(win + sc_off, wb + c.scale_offset,  oc4);
   std::memcpy(win + sh_off, wb + c.shift_offset,  oc4);
   if (c.act_type != 0) std::memcpy(win + lut_off, wb + c.lut_offset, 256);
-  __asm__ volatile("fence" ::: "memory");
+  fx1_npu_mmio_fence();
 
   // 3. Program, push, wait (bsp_ext/npu_v4_native_driver.c).
   const uint32_t base = static_cast<uint32_t>(FX1_HAS_WIN_BASE);
@@ -1872,7 +1886,7 @@ NPUDriverStatus NPUV4Runtime::triggerHasElemwise() {
     }
     std::memcpy(win + a_off, has_in_ptr_, n);
     if (!b_is_a) std::memcpy(win + b_off, b, n);
-    __asm__ volatile("fence" ::: "memory");
+    fx1_npu_mmio_fence();
 
     npu_has_add_t a = {};
     a.win_base = base;
@@ -1905,7 +1919,7 @@ NPUDriverStatus NPUV4Runtime::triggerHasElemwise() {
       return NPUDriverStatus::ERROR_UNSUPPORTED_OP;
     }
     std::memcpy(win + i_off, has_in_ptr_, in_bytes);
-    __asm__ volatile("fence" ::: "memory");
+    fx1_npu_mmio_fence();
 
     npu_has_pool_t p = {};
     p.win_base = base;
@@ -1932,11 +1946,247 @@ NPUDriverStatus NPUV4Runtime::triggerHasElemwise() {
   return NPUDriverStatus::OK;
 }
 
+// ---- V4.7 4a4a54a: LAYERNORM, FUSED_ATTN, DMA on HasNpuTop (PLAN_v47_gvu_ops_dma_encoder.md 2.E) ----
+
+static uint32_t a64u(uint32_t v) { return (v + 63u) & ~63u; }
+
+// HAS_LAYERNORM: [x][LNP1][y] in the HasNpuTop window, one LAYERNORM push.
+NPUDriverStatus NPUV4Runtime::triggerHasLayerNorm() {
+  const NeonHasLayerNormInstr &l = pending_has_ln_;
+  if (!has_in_ptr_ || !has_out_ptr_ || !current_model_ || !current_model_->weight_buffer) {
+    uart_puts("[NPUV4Runtime] ERROR: HAS_LAYERNORM without bound tensors or weights\r\n");
+    return NPUDriverStatus::ERROR_INVALID_ADDR;
+  }
+  const uint32_t n = l.rows * l.h;
+  uint32_t off = 0;
+  const uint32_t x_off = off; off = a64u(off + n);
+  const uint32_t p_off = off; off = a64u(off + l.param_bytes);
+  const uint32_t y_off = off; off = a64u(off + n);
+  if (off > FX1_HAS_WIN_SIZE) return NPUDriverStatus::ERROR_UNSUPPORTED_OP;
+  uint8_t *win = reinterpret_cast<uint8_t *>(FX1_HAS_WIN_BASE);
+  const uint32_t base = static_cast<uint32_t>(FX1_HAS_WIN_BASE);
+  std::memcpy(win + x_off, has_in_ptr_, n);
+  std::memcpy(win + p_off, static_cast<const uint8_t *>(current_model_->weight_buffer) + l.param_offset, l.param_bytes);
+  fx1_npu_mmio_fence();
+  npu_has_ln_t a = {base, (off + 4095u) & ~4095u, base + x_off, base + y_off, base + p_off, l.h, l.rows, l.flags};
+  uart_put_u32("[NPUV4Runtime] HAS_LAYERNORM rows=", l.rows, "");
+  uart_put_u32(" H=", l.h, "\r\n");
+  const int rc = npu_has_layernorm(&a);
+  if (rc <= 0) { uart_put_i32("[NPUV4Runtime] ERROR: HAS_LAYERNORM rc=", rc, "\r\n"); return NPUDriverStatus::ERROR_DEVICE_BUSY; }
+  std::memcpy(has_out_ptr_, win + y_off, n);
+  return NPUDriverStatus::OK;
+}
+
+// HAS_ATTN: Q K V (token-major [L][C]), mask, ATN1, then per head: mode-6 slices of Q / K / V into contiguous
+// [L][D] blocks, FUSED_ATTN, mode-7 placement of the head output into O. The window stays staged in RAM between
+// the pushes of the instruction; O is copied back once.
+NPUDriverStatus NPUV4Runtime::triggerHasAttn() {
+  const NeonHasAttnInstr &t = pending_has_attn_;
+  const int8_t *k = (current_model_ && t.k_operand < current_model_->tensors.size())
+      ? static_cast<const int8_t *>(current_model_->tensors[t.k_operand].data) : nullptr;
+  const int8_t *v = (current_model_ && t.v_operand < current_model_->tensors.size())
+      ? static_cast<const int8_t *>(current_model_->tensors[t.v_operand].data) : nullptr;
+  if (!has_in_ptr_ || !k || !v || !has_out_ptr_ || !current_model_->weight_buffer) {
+    uart_puts("[NPUV4Runtime] ERROR: HAS_ATTN without bound q/k/v/out or weights\r\n");
+    return NPUDriverStatus::ERROR_INVALID_ADDR;
+  }
+  const uint32_t C = t.model_dim, NQ = t.rows_q, L = t.seq_k, D = t.head_dim;
+  const bool masked = (t.flags & NEON_HAS_ATTN_MASK) != 0;
+  uint32_t off = 0;
+  const uint32_t q_off = off; off = a64u(off + NQ * C);
+  const uint32_t k_off = off; off = a64u(off + L * C);
+  const uint32_t v_off = off; off = a64u(off + L * C);
+  const uint32_t m_off = off; off = a64u(off + (masked ? NQ * L : 0u));
+  const uint32_t p_off = off; off = a64u(off + 1080u);
+  const uint32_t qh = off; off = a64u(off + NQ * D);
+  const uint32_t kh = off; off = a64u(off + L * D);
+  const uint32_t vh = off; off = a64u(off + L * D);
+  const uint32_t oh = off; off = a64u(off + NQ * D);
+  const uint32_t o_off = off; off = a64u(off + NQ * C);
+  if (off > FX1_HAS_WIN_SIZE) return NPUDriverStatus::ERROR_UNSUPPORTED_OP;
+  uint8_t *win = reinterpret_cast<uint8_t *>(FX1_HAS_WIN_BASE);
+  const uint32_t base = static_cast<uint32_t>(FX1_HAS_WIN_BASE), wsz = (off + 4095u) & ~4095u;
+  const uint8_t *wb = static_cast<const uint8_t *>(current_model_->weight_buffer);
+  std::memcpy(win + q_off, has_in_ptr_, NQ * C);
+  std::memcpy(win + k_off, k, L * C);
+  std::memcpy(win + v_off, v, L * C);
+  if (masked) std::memcpy(win + m_off, wb + t.mask_offset, NQ * L);
+  std::memcpy(win + p_off, wb + t.param_offset, 1080u);
+  fx1_npu_mmio_fence();
+  uart_put_u32("[NPUV4Runtime] HAS_ATTN heads=", t.heads, "");
+  uart_put_u32(" L=", L, "");
+  uart_put_u32(" D=", D, masked ? " mask\r\n" : "\r\n");
+  for (uint32_t h = 0; h < t.heads; ++h) {
+    int rc = 1;
+    const npu_has_nd_t sq = {base, wsz, base + q_off, base + qh, 1u, NQ, C, 2u, h * D, D, 1u};
+    const npu_has_nd_t sk = {base, wsz, base + k_off, base + kh, 1u, L, C, 2u, h * D, D, 1u};
+    const npu_has_nd_t sv = {base, wsz, base + v_off, base + vh, 1u, L, C, 2u, h * D, D, 1u};
+#ifdef NEON_HAS_ATTN_SW_GATHER                      // diagnostic: mode-6 slices by memcpy (isolates the DMA)
+    for (uint32_t r = 0; r < NQ; ++r) std::memcpy(win + qh + r * D, win + q_off + r * C + h * D, D);
+    for (uint32_t r = 0; r < L; ++r) {
+      std::memcpy(win + kh + r * D, win + k_off + r * C + h * D, D);
+      std::memcpy(win + vh + r * D, win + v_off + r * C + h * D, D);
+    }
+    fx1_npu_mmio_fence();
+    (void)sq; (void)sk; (void)sv;
+#else
+    if (rc > 0) rc = npu_has_dma_slice(&sq);
+    if (rc > 0) rc = npu_has_dma_slice(&sk);
+    if (rc > 0) rc = npu_has_dma_slice(&sv);
+#endif
+    if (rc > 0) {
+      const npu_has_attn_t at = {base, wsz, base + qh, base + kh, base + vh, base + oh, base + p_off,
+                                 masked ? base + m_off : 0u, L, D, NQ, 0u};
+      rc = npu_has_fused_attn(&at);
+    }
+    if (rc > 0) {
+      const npu_has_nd_t po = {base, wsz, base + oh, base + o_off, 1u, NQ, C, 2u, h * D, D, 1u};
+#ifdef NEON_HAS_ATTN_SW_GATHER
+      fx1_npu_mmio_fence();
+      for (uint32_t r = 0; r < NQ; ++r) std::memcpy(win + o_off + r * C + h * D, win + oh + r * D, D);
+      (void)po;
+#else
+      rc = npu_has_dma_concat_part(&po);
+#endif
+    }
+    if (rc <= 0) {
+      uart_put_u32("[NPUV4Runtime] ERROR: HAS_ATTN head ", h, "");
+      uart_put_i32(" rc=", rc, "\r\n");    // -5 UNSUPPORTED_MODE: VP run with HAS_DMA_ND=0
+      return NPUDriverStatus::ERROR_DEVICE_BUSY;
+    }
+  }
+  std::memcpy(has_out_ptr_, win + o_off, NQ * C);
+  return NPUDriverStatus::OK;
+}
+
+// HAS_DMA in place: the window spans the source and destination tensors themselves (no firmware copy) when the span
+// fits FX1_HAS_WIN_SIZE; otherwise, or when HasNpuTop refuses the push, the move is done by memcpy (counted).
+NPUDriverStatus NPUV4Runtime::triggerHasDma() {
+  const NeonHasDmaInstr &d = pending_has_dma_;
+  if (!has_in_ptr_ || !has_out_ptr_) {
+    uart_puts("[NPUV4Runtime] ERROR: HAS_DMA without bound tensors\r\n");
+    return NPUDriverStatus::ERROR_INVALID_ADDR;
+  }
+  const uintptr_t src = reinterpret_cast<uintptr_t>(has_in_ptr_), dst = reinterpret_cast<uintptr_t>(has_out_ptr_);
+  uint32_t src_n, dst_n;
+  if (d.op == NEON_HAS_DMA_COPY)        { src_n = uint32_t(d.src_offset) + d.bytes; dst_n = uint32_t(d.dst_offset) + d.bytes; }
+  else if (d.op == NEON_HAS_DMA_SLICE)  { src_n = d.c * d.h * d.w; dst_n = d.c * d.length * d.w; }
+  else                                  { src_n = d.c * d.length * d.w; dst_n = d.c * d.h * d.w; }
+  const uintptr_t lo = (src < dst ? src : dst) & ~uintptr_t(4095);
+  const uintptr_t hi = ((src + src_n > dst + dst_n ? src + src_n : dst + dst_n) + 4095u) & ~uintptr_t(4095);
+  int rc = 0;
+  if (hi - lo <= FX1_HAS_WIN_SIZE) {
+    const uint32_t wb = uint32_t(lo), ws = uint32_t(hi - lo);
+    fx1_npu_mmio_fence();
+    if (d.op == NEON_HAS_DMA_COPY) {
+      const npu_has_copy_t c = {wb, ws, fx1_npu_addr32(reinterpret_cast<const void*>(src + d.src_offset)), fx1_npu_addr32(reinterpret_cast<const void*>(dst + d.dst_offset)), d.bytes};
+      rc = npu_has_dma_copy(&c);
+    } else {
+      const npu_has_nd_t s = {wb, ws, fx1_npu_addr32(reinterpret_cast<const void*>(src)), fx1_npu_addr32(reinterpret_cast<const void*>(dst)), d.c, d.h, d.w, d.axis, d.start, d.length, d.step};
+      rc = d.op == NEON_HAS_DMA_SLICE ? npu_has_dma_slice(&s) : npu_has_dma_concat_part(&s);
+    }
+    uart_put_u32("[NPUV4Runtime] HAS_DMA op=", d.op, "");
+    uart_put_i32(" rc=", rc, "\r\n");
+  }
+  if (rc > 0) return NPUDriverStatus::OK;
+  // memcpy reference (same semantics as the instruction)
+  ++has_dma_cpu_fallbacks_;
+  uart_put_i32("[NPUV4Runtime] HAS_DMA on the CPU (span or refused), rc=", rc, "\r\n");
+  if (d.op == NEON_HAS_DMA_COPY) {
+    std::memcpy(has_out_ptr_ + d.dst_offset, has_in_ptr_ + d.src_offset, d.bytes);
+  } else {
+    // axis 1 only (what the compiler emits): rows of w bytes
+    for (uint32_t ci = 0; ci < d.c; ++ci)
+      for (uint32_t r = 0; r < d.length; ++r) {
+        const uint32_t sh = d.op == NEON_HAS_DMA_SLICE ? d.h : d.length, dh = d.op == NEON_HAS_DMA_SLICE ? d.length : d.h;
+        const uint32_t sr = d.op == NEON_HAS_DMA_SLICE ? d.start + r * (d.step ? d.step : 1u) : r;
+        const uint32_t dr = d.op == NEON_HAS_DMA_SLICE ? r : d.start + r;
+        std::memcpy(has_out_ptr_ + (size_t(ci) * dh + dr) * d.w, has_in_ptr_ + (size_t(ci) * sh + sr) * d.w, d.w);
+      }
+  }
+  return NPUDriverStatus::OK;
+}
+
+void NPUV4Runtime::syncOutputToSystemRam(const void *ptr, size_t bytes) {
+  if (!cd_booted_ || !ptr || bytes == 0) return;
+  cd_coh_.ensureSysValid(fx1_npu_addr32(ptr), static_cast<uint32_t>(bytes));
+}
+
+NPUDriverStatus NPUV4Runtime::triggerCpuDirect() {
+  const NeonCdProgramInstr &c = pending_cd_;
+  if (c.prog_bytes < 16) {
+    return NPUDriverStatus::ERROR_INVALID_ADDR;
+  }
+  const uint32_t *prog_ptr = nullptr;
+  if (!current_model_ || !current_model_->weight_buffer ||
+      c.prog_offset + c.prog_bytes > current_model_->weight_buffer_size) {
+    return NPUDriverStatus::ERROR_INVALID_ADDR;
+  }
+  const uint8_t *wb = static_cast<const uint8_t *>(current_model_->weight_buffer);
+  prog_ptr = reinterpret_cast<const uint32_t *>(wb + c.prog_offset);
+  if (c.prog_bytes < 16 || prog_ptr[1] != NEON_CDP_MAGIC) {
+    uart_puts("[NPUV4Runtime] ERROR: CD_PROGRAM bad CDP magic\r\n");
+    return NPUDriverStatus::ERROR_INVALID_ADDR;
+  }
+  if (!has_in_ptr_ || !has_out_ptr_) {
+    return NPUDriverStatus::ERROR_INVALID_ADDR;
+  }
+
+  if (!cd_booted_) {
+    cd_exec_.boot();
+    cd_booted_ = true;
+  }
+
+  const uint32_t wb_addr  = fx1_npu_addr32(wb);
+  const uint32_t in0_addr = fx1_npu_addr32(has_in_ptr_);
+  const uint32_t in1_addr = operand_b_base_ ? fx1_npu_addr32(operand_b_base_) : 0u;
+  const uint32_t out_addr = fx1_npu_addr32(has_out_ptr_);
+
+  CpuDirectExecutor::Bases b{};
+  b.sp[CDP_SPACE_LOCAL]  = 0u;
+  b.sp[CDP_SPACE_CONST]  = wb_addr + static_cast<uint32_t>(c.const_offset);
+  b.sp[CDP_SPACE_STAGE]  = static_cast<uint32_t>(FX1_HAS_WIN_BASE);
+  b.sp[CDP_SPACE_IN0]    = in0_addr + c.in0_offset;
+  b.sp[CDP_SPACE_IN1]    = (c.flags & 1u) ? (in1_addr + c.in1_offset) : 0u;
+  b.sp[CDP_SPACE_OUT]    = out_addr + c.out_offset;
+  b.sp[CDP_SPACE_ROWSTK] = static_cast<uint32_t>(FX1_HAS_WIN_BASE) + 0x40000u;
+
+  if (c.const_bytes > 0) {
+    cd_coh_.ensureConstValid(b.sp[CDP_SPACE_CONST], c.const_bytes);
+  }
+  if (c.in0_bytes > 0) {
+    cd_coh_.ensureModelValid(b.sp[CDP_SPACE_IN0], c.in0_bytes);
+  }
+  if ((c.flags & 1u) && b.sp[CDP_SPACE_IN1] != 0u && c.in1_bytes > 0) {
+    cd_coh_.ensureModelValid(b.sp[CDP_SPACE_IN1], c.in1_bytes);
+  }
+  if (c.flags & 2u) {
+    cd_coh_.ensureDramSized(b.sp[CDP_SPACE_STAGE], 0x40000u);
+  }
+  if (c.out_bytes > 0) {
+    cd_coh_.ensureDramSized(b.sp[CDP_SPACE_OUT], c.out_bytes);
+  }
+
+  const int rc = cd_exec_.run(c, prog_ptr, b, &cd_coh_);
+  if (rc == 0 && c.out_bytes > 0) {
+    cd_coh_.markModelDirty(b.sp[CDP_SPACE_OUT], c.out_bytes);
+  }
+  return rc ? NPUDriverStatus::ERROR_DEVICE_BUSY : NPUDriverStatus::OK;
+}
+
 NPUDriverStatus NPUV4Runtime::trigger() {
+  if (last_op_ == NeonOpcode::CD_PROGRAM)
+    return triggerCpuDirect();
   if (last_op_ == NeonOpcode::HAS_CONV2D)
     return triggerHasConv();
   if (last_op_ == NeonOpcode::HAS_ELEMWISE)
     return triggerHasElemwise();
+  if (last_op_ == NeonOpcode::HAS_LAYERNORM)
+    return triggerHasLayerNorm();
+  if (last_op_ == NeonOpcode::HAS_ATTN)
+    return triggerHasAttn();
+  if (last_op_ == NeonOpcode::HAS_DMA)
+    return triggerHasDma();
   if (last_op_ == NeonOpcode::GEMM_FUSED || last_op_ == NeonOpcode::ELEM_WISE ||
       last_op_ == NeonOpcode::LAYERNORM  || last_op_ == NeonOpcode::FUSED_ATTN)
     return triggerRich();

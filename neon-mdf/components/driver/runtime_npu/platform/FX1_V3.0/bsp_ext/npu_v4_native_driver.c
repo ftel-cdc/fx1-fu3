@@ -1,16 +1,16 @@
 #include "npu_v4_native_driver.h"
-#include "../FX1V47Regs.h"
-#include "../Fx1V3RuntimeCompat.h"
+#include "../FX1V42Regs.h"
 #include "soc/regs/soc_regs_npu_v4.h"
+#include "hal/NpuMmio.h"
 
 extern void uart_puts(const char *s);
 
 static inline void npu_write32(uint32_t offset, uint32_t val) {
-    *(volatile uint32_t *)(uintptr_t)(CDC_NPU0_BASE + offset) = val;
+    fx1_npu_mmio_write32(offset, val);
 }
 
 static inline uint32_t npu_read32(uint32_t offset) {
-    return *(volatile uint32_t *)(uintptr_t)(CDC_NPU0_BASE + offset);
+    return fx1_npu_mmio_read32(offset);
 }
 
 void npu_native_set_profile(uint32_t profile) {
@@ -100,6 +100,7 @@ static void perf_fold_one(uint32_t i, uint64_t cur) {
 }
 
 static void perf_job_end(void) {              /* after done, error or timeout */
+    fx1_npu_cache_after_job();
     if (!s_perf_in_flight) return;
     for (uint32_t i = 0; i < NPU_PERF_COUNT; ++i) {
         const uint64_t post = npu_perf_read(k_perf_lo[i]);
@@ -116,6 +117,7 @@ static void perf_job_end(void) {              /* after done, error or timeout */
 }
 
 static void perf_job_begin(void) {            /* before the start write */
+    fx1_npu_cache_before_job();
     if (s_perf_in_flight) perf_job_end();     /* previous start was never waited for */
     perf_init();
     for (uint32_t i = 0; i < NPU_PERF_COUNT; ++i) {
@@ -351,14 +353,15 @@ int npu_has_gemm_conv(const npu_has_gemm_t *g) {
 
 /* Push one ELEM_WISE and wait without a poll limit (the RTL-accurate model runs the whole tensor),
  * then report a sticky HasNpuTop error as -(code) like npu_has_gemm_conv. */
-static int has_elem_push_wait(void) {
-    npu_rich_push(FX1_RICH_OP_ELEM_WISE, 0);
+static int has_push_wait(uint8_t opcode) {
+    npu_rich_push(opcode, 0);
     int rc = npu_rich_wait_done(0xFFFFFFFFu);
     const uint32_t st = npu_read32(CDC_NPU_VP_RICH_STATUS);
     if (rc > 0 && (st & 4u) != 0u)                  /* bit 2 sticky error, code in [31:16] */
         rc = -(int)((st >> 16) & 0xFFFFu);
     return rc;
 }
+static int has_elem_push_wait(void) { return has_push_wait(FX1_RICH_OP_ELEM_WISE); }
 
 int npu_has_elem_add(const npu_has_add_t *a) {
     npu_write32(CDC_NPU_RICH_WINDOW_BASE, a->win_base);
@@ -402,6 +405,84 @@ int npu_has_maxpool(const npu_has_pool_t *p) {
     npu_write32(CDC_NPU_VP_RICH_POOL_P,    p->pad);
     npu_write32(CDC_NPU_VP_RICH_POOL_MODE, p->mode);
     return has_elem_push_wait();
+}
+
+static void has_window(uint32_t base, uint32_t size) {
+    npu_write32(CDC_NPU_RICH_WINDOW_BASE, base);
+    npu_write32(CDC_NPU_RICH_WINDOW_SIZE, size);
+    npu_write32(CDC_NPU_VP_RICH_STATUS, 0u);
+}
+
+static void has_nd_regs(const npu_has_nd_t *s, uint32_t mode) {
+    has_window(s->win_base, s->win_size);
+    npu_write32(FX1_RICH_Q_GAMMA_A_ADDR, s->src);
+    npu_write32(FX1_RICH_K_B_ADDR,       0u);            /* mode 7: one part */
+    npu_write32(FX1_RICH_OUT_ADDR,       s->dst);
+    npu_write32(FX1_RICH_HEADS_DIM_MODE, mode);
+    npu_write32(FX1_RICH_STRIDE,         s->step ? s->step : 1u);
+    npu_write32(FX1_RICH_HAS_SKIP,       0u);
+}
+
+int npu_has_dma_slice(const npu_has_nd_t *s) {
+    has_nd_regs(s, FX1_RICH_ELEM_DMA_SLICE);
+    npu_write32(CDC_NPU_VP_RICH_IN_C, s->c);
+    npu_write32(CDC_NPU_VP_RICH_IN_H, s->h);
+    npu_write32(CDC_NPU_VP_RICH_IN_W, s->w);
+    npu_write32(CDC_NPU_VP_RICH_POOL_MODE, s->axis);
+    npu_write32(CDC_NPU_VP_RICH_POOL_P,    s->start);
+    npu_write32(CDC_NPU_VP_RICH_POOL_K,    s->length);
+    return has_elem_push_wait();
+}
+
+int npu_has_dma_concat_part(const npu_has_nd_t *s) {
+    has_nd_regs(s, FX1_RICH_ELEM_DMA_CONCAT);
+    npu_write32(CDC_NPU_VP_RICH_OUT_C, s->c);
+    npu_write32(CDC_NPU_VP_RICH_OUT_H, s->h);
+    npu_write32(CDC_NPU_VP_RICH_OUT_W, s->w);
+    npu_write32(CDC_NPU_VP_RICH_POOL_MODE, s->axis);
+    npu_write32(CDC_NPU_VP_RICH_POOL_P,    s->start);
+    npu_write32(CDC_NPU_VP_RICH_POOL_K,    s->length);
+    return has_elem_push_wait();
+}
+
+int npu_has_dma_copy(const npu_has_copy_t *c) {
+    has_window(c->win_base, c->win_size);
+    npu_write32(FX1_RICH_Q_GAMMA_A_ADDR, c->src);
+    npu_write32(FX1_RICH_OUT_ADDR,       c->dst);
+    npu_write32(FX1_RICH_SEQ_LEN,        c->bytes);
+    npu_write32(FX1_RICH_HEADS_DIM_MODE, 0u);            /* op COPY */
+    /* The system wrapper (npu_tlm.cpp prepare_rich_job) stages the DRAM window only after an extension-register
+     * write and rejects a plain 0x16 push; ROWS is ignored by DMA_TENSOR and cleared by the push (PLAN 0.1). */
+    npu_write32(CDC_NPU_VP_RICH_ROWS, 1u);
+    return has_push_wait(FX1_RICH_OP_DMA_TENSOR);
+}
+
+int npu_has_fused_attn(const npu_has_attn_t *a) {
+    has_window(a->win_base, a->win_size);
+    npu_write32(FX1_RICH_Q_GAMMA_A_ADDR, a->q);
+    npu_write32(FX1_RICH_K_B_ADDR,       a->k);
+    npu_write32(FX1_RICH_V_BETA_ADDR,    a->v);
+    npu_write32(FX1_RICH_OUT_ADDR,       a->out);
+    npu_write32(FX1_RICH_SEQ_LEN,        a->seq_k);
+    npu_write32(FX1_RICH_HEAD_DIM_EPS,   a->head_dim);
+    npu_write32(FX1_RICH_HAS_SKIP,       0u);
+    npu_write32(CDC_NPU_VP_RICH_ROWS,       a->rows_q);
+    npu_write32(CDC_NPU_VP_RICH_PARAM_ADDR, a->param);
+    if (a->mask) npu_write32(CDC_NPU_VP_RICH_MASK_ADDR, a->mask);
+    npu_write32(CDC_NPU_VP_RICH_FLAGS,      a->flags);
+    return has_push_wait(FX1_RICH_OP_FUSED_ATTN);
+}
+
+int npu_has_layernorm(const npu_has_ln_t *l) {
+    has_window(l->win_base, l->win_size);
+    npu_write32(FX1_RICH_IN_ADDR,  l->in);
+    npu_write32(FX1_RICH_OUT_ADDR, l->out);
+    npu_write32(FX1_RICH_SEQ_LEN,  l->h);
+    npu_write32(FX1_RICH_HAS_SKIP, 0u);
+    npu_write32(CDC_NPU_VP_RICH_ROWS,       l->rows);
+    npu_write32(CDC_NPU_VP_RICH_PARAM_ADDR, l->param);
+    npu_write32(CDC_NPU_VP_RICH_FLAGS,      l->flags);
+    return has_push_wait(FX1_RICH_OP_LAYERNORM);
 }
 
 // --- Stage 3.1: SRAM staging via the rich DMA loader ---
@@ -554,7 +635,7 @@ void npu_native_program_obp(const int32_t *bias, const int32_t *multiplier,
 
 // --- Stage 3.4: Start, wait, and read back ---
 void npu_native_start(void) {
-    __asm__ volatile("fence" ::: "memory");
+    fx1_npu_mmio_fence();
     PERF_JOB_BEGIN();
     npu_write32(FX1_REG_NATIVE_CONTROL, FX1_NATIVE_CTRL_START_PULSE);
     PERF_JOB_STARTED();

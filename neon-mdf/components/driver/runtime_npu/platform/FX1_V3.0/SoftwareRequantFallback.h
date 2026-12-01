@@ -45,16 +45,21 @@ public:
   static void executeADD_broadcast(const int8_t *input_a, int8_t *output,
                                    size_t count, const int32_t *params);
 
-  // `params` is the 5-int32 block written by MulParamSerializer, in order:
-  //   [0] m0_c   [1] shift_c   [2] z_a   [3] z_b   [4] z_c
-  // out = clamp(round(M * (q_a - z_a) * (q_b - z_b)) + z_c), M encoded as
-  // (m0_c, shift_c) via the Q31 multiplyByQuantizedMultiplier() convention.
-  static void executeMUL_broadcast(const int8_t *input_a, int8_t input_b_scalar,
-                                   int8_t *output, size_t count,
-                                   const int32_t *params);
-
+  // Fused-requant MUL ("Full-flow Mul (Optimized).md" §4). `params` is the
+  // NEON_MUL_FUSED_PARAMS_WORDS-int32 block written by MulFusedParamSerializer
+  // (layout in core/NPU_ISA.h):
+  //   [0] m  [1] n  [2] z_a  [3] z_b  [4] z_c  [5] magic  [6] 0  [7] 0
+  //   q_c = clamp(((((q_a - z_a) * (q_b - z_b)) * m + 2^(n-1)) >> n) + z_c)
+  // The arithmetic must match TopToLinalg/OpLowering/Mul.cpp operation for
+  // operation. A constant scalar B never comes here (compiled to a LUT).
   static void executeMUL_tensor(const int8_t *input_a, const int8_t *input_b,
                                 int8_t *output, size_t count,
                                 const int32_t *params);
+
+  // Scalar-B variant for a B that is not a compile-time constant: B is read
+  // from input_b[0].
+  static void executeMUL_broadcast(const int8_t *input_a, const int8_t *input_b,
+                                   int8_t *output, size_t count,
+                                   const int32_t *params);
 
 };

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import pty
 from pathlib import Path
 import re
 import subprocess
@@ -72,7 +73,6 @@ def main() -> int:
         "--timeout-ms", str(args.timeout_ms),
         "--quantum-ns", str(args.quantum_ns),
         "--uart-log", str(uart_log),
-        "--quiet-uart",
         "--dump", f"0x{OUTPUT_BASE:08x}:0x{OUTPUT_END - OUTPUT_BASE:x}:{output_dump}",
     ]
     env = os.environ.copy()
@@ -82,18 +82,40 @@ def main() -> int:
     print(f"Firmware: {firmware}")
     print(f"Model: {model} ({model_size} bytes, ELF segment at BLOB 0x{MODEL_BLOB_BASE:08x})")
     print(f"ISP RGB: {input_rgb} ({RGB_FRAME_BYTES} bytes, ELF segment at CDC_RAW_IN0 0x{RGB_INPUT_BASE:08x})")
-    print("Running VP; inference logs are written to runtime_uart.log")
-    with vp_log.open("w", encoding="utf-8") as console:
-        result = subprocess.run(cmd, cwd=VP_DIR, env=env, stdout=console,
-                                stderr=subprocess.STDOUT, check=False)
+    print(f"Running VP; live console output and logs: {uart_log}", flush=True)
+    master_fd, slave_fd = pty.openpty()
+    try:
+        with vp_log.open("wb") as console:
+            process = subprocess.Popen(
+                cmd,
+                cwd=VP_DIR,
+                env=env,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                close_fds=True,
+            )
+            os.close(slave_fd)
+            slave_fd = -1
+            while True:
+                try:
+                    chunk = os.read(master_fd, 8192)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+                console.write(chunk)
+                console.flush()
+            result_code = process.wait()
+    finally:
+        os.close(master_fd)
+        if slave_fd >= 0:
+            os.close(slave_fd)
 
     if not uart_log.is_file():
         fail(f"VP did not create its UART log; console log: {vp_log}")
     lines = uart_log.read_text(encoding="utf-8", errors="replace").splitlines()
-    for line in lines:
-        if "[NEON_RT_NPU_E2E]" in line:
-            print(line)
-
     graph_info = None
     fragment_ends: list[tuple[int, int]] = []
     outputs: dict[int, tuple[int, int, int]] = {}
@@ -110,8 +132,8 @@ def main() -> int:
             outputs[index] = (address, size, digest)
 
     passed = any("[NEON_RT_NPU_E2E] PASS " in line for line in lines)
-    if result.returncode != 0 or not passed:
-        print(f"VP inference failed (exit={result.returncode}); UART: {uart_log}; VP: {vp_log}", file=sys.stderr)
+    if result_code != 0 or not passed:
+        print(f"VP inference failed (exit={result_code}); UART: {uart_log}; VP: {vp_log}", file=sys.stderr)
         return 1
     if graph_info is None:
         fail("PASS marker was printed without GRAPH_INFO")
