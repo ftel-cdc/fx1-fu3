@@ -16,6 +16,10 @@ neon_camera_result_t neon_camera_session_start(neon_camera_session_t *s)
     s->status.claimed = true;
     s->status.drained = false;
     s->status.profile_pending = true;
+    s->status.profile_progress = NEON_CAMERA_PROFILE_PREPARING;
+    s->status.profile_serial = s->pending_payload.serial;
+    s->status.profile_id = s->config.baseline.id;
+    s->status.profile_applied_frame = 0;
     s->status.hardware = (neon_isp_hw_snapshot_t){0};
     s->status.submitted = s->status.retired = 0;
     s->status.state = NEON_CAMERA_STARTING;
@@ -31,6 +35,7 @@ neon_camera_result_t neon_camera_session_start(neon_camera_session_t *s)
         for (unsigned i=0;i<NEON_ISP_SESSION_SLOTS;++i) s->buffers[i]=NEON_CAMERA_BUFFER_FREE;
         s->status.claimed = s->status.profile_pending = false;
         s->status.state = NEON_CAMERA_CONFIGURED;
+        s->status.profile_progress = NEON_CAMERA_PROFILE_NONE;
     } else if (r != NEON_CAMERA_OK && r != NEON_CAMERA_PENDING) return camera_fail(s, r);
     s->status.last_error = r == NEON_CAMERA_UNSUPPORTED ? r : NEON_CAMERA_OK;
     return r == NEON_CAMERA_OK ? NEON_CAMERA_PENDING : r;

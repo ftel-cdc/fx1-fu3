@@ -14,7 +14,7 @@ static neon_camera_result_t test_submit(neon_camera_session_t *s, uint32_t tag)
 #include "isp/neon_isp_claim.h"
 #include "isp/platform/fx1/fx1_isp_profile_txn.h"
 #include "host/isp_runtime_mmio.h"
-static fx1_isp_scalar_profile_t scalar = FX1_ISP_SCALAR_PROFILE_INITIALIZER;
+static fx1_isp_profile_t scalar = FX1_ISP_PROFILE_INITIALIZER;
 static neon_camera_session_config_t configuration(fx1_isp_backend_t *b)
 {
     neon_camera_session_config_t c = {.backend = fx1_isp_backend_ops(), .device = b,
@@ -37,7 +37,7 @@ static void setup(neon_camera_session_t *s, fx1_isp_backend_t *b, isp_mmio_t *m)
     m->owner = s;
     CHECK_EQ(neon_camera_session_start(s), NEON_CAMERA_PENDING);
     mmio_recovery_done(m, 0);
-    for (unsigned i = 0; i < 9; ++i) (void)neon_camera_session_poll(s);
+    for (unsigned i = 0; i < 128; ++i) (void)neon_camera_session_poll(s);
     m->reset_requests = 0;
     CHECK_EQ(m->reg[R(TUNE_STATUS)/4] & M(TUNE_STATUS_PENDING), M(TUNE_STATUS_PENDING));
     CHECK_EQ(s->status.state, NEON_CAMERA_STARTING);
@@ -119,7 +119,7 @@ static void profile_rotation_and_leases(void)
     while (neon_camera_session_collect_request(&s, &result) == NEON_CAMERA_OK) {}
     CHECK_EQ(neon_camera_session_start(&s), NEON_CAMERA_PENDING);
     mmio_recovery_done(&m, 0);
-    for (unsigned n = 0; n < 9; ++n) (void)neon_camera_session_poll(&s);
+    for (unsigned n = 0; n < 24; ++n) (void)neon_camera_session_poll(&s);
     CHECK_EQ(s.cursor, 0); CHECK_EQ(neon_camera_session_return(&s, &held[0]), NEON_CAMERA_STALE);
     shutdown_session(&s, &m); /* Second detach expected separately. */
 }
@@ -307,7 +307,7 @@ static void native_raw10_input_domain(void)
     neon_camera_session_config_t c=configuration(&b); c.stream.raw_depth=10;
     CHECK_EQ(neon_camera_session_init(&s,&c),NEON_CAMERA_OK);
     CHECK_EQ(neon_camera_session_start(&s),NEON_CAMERA_PENDING); mmio_recovery_done(&m,0);
-    for (unsigned i=0;i<9;++i) (void)neon_camera_session_poll(&s);
+    for (unsigned i=0;i<24;++i) (void)neon_camera_session_poll(&s);
     CHECK_EQ(m.reg[R(COMMON_INPUT_FORMAT)/4],1); CHECK_EQ(m.reg[R(IDMA_STRIDE)/4],128);
     shutdown_session(&s,&m);
 }
@@ -348,7 +348,7 @@ static void geometry_and_direct_stream(void)
     m.reg[R(TUNE_CAPS)/4]|=M(TUNE_CAPS_INPUT_STREAM);
     CHECK_EQ(neon_camera_session_start(&s),NEON_CAMERA_PENDING);
     mmio_recovery_done(&m,0);
-    for(unsigned n=0;n<9;++n) (void)neon_camera_session_poll(&s);
+    for(unsigned n=0;n<24;++n) (void)neon_camera_session_poll(&s);
     CHECK_EQ(m.reg[R(INPUT_SRC_CTRL)/4],3);
     CHECK(m.reg[R(DMA_CTRL)/4]&M(DMA_CTRL_IDMA_EN));
     CHECK_EQ(m.valid_writes,0);
@@ -395,7 +395,7 @@ static void geometry_and_direct_stream(void)
     CHECK_EQ(neon_camera_session_init(&s,&c),NEON_CAMERA_OK);
     CHECK_EQ(neon_camera_session_start(&s),NEON_CAMERA_PENDING);
     mmio_recovery_done(&m,0);
-    for(unsigned i=0;i<4;++i) (void)neon_camera_session_poll(&s);
+    for(unsigned i=0;i<8;++i) (void)neon_camera_session_poll(&s);
     CHECK(m.reg[R(COMMON_INPUT_FORMAT)/4]&M(COMMON_INPUT_FORMAT_CROP));
     /* Explicit formatter readback fixture, not a pixel model. */
     m.reg[R(RESIZER_OUT_W)/4]=62; m.reg[R(RESIZER_OUT_H)/4]=46;
@@ -434,8 +434,148 @@ static void unexpected_empty_recovery_quarantines(void)
     CHECK_EQ(test_submit(&s,1),NEON_CAMERA_BUSY);
     shutdown_session(&s,&m);
 }
+static void native_iq_tables_and_readback(void)
+{
+    scalar=(fx1_isp_profile_t)FX1_ISP_PROFILE_INITIALIZER;
+    scalar.iq.lsc.enabled=1;scalar.iq.lsc.nx=scalar.iq.lsc.ny=2;scalar.iq.lsc.strength_q16=65536;
+    for(unsigned i=0;i<16;++i) scalar.iq.lsc.gain_q18[i]=0x40000u+i;
+    scalar.iq.gamma.enabled=1;
+    for(unsigned i=0;i<256;++i) scalar.iq.gamma.curve[i]=(uint16_t)(i*16u);
+    scalar.iq.noise.enabled=1;scalar.iq.noise.mode=2;
+    for(unsigned i=0;i<17;++i) scalar.iq.noise.variance_curve[i]=(uint16_t)(100u+i);
+    scalar.iq.bpc.enabled=scalar.iq.bpc.factory_enabled=1;scalar.iq.bpc.factory_count=1;
+    scalar.iq.bpc.points[0].x=2;scalar.iq.bpc.points[0].y=3;
+    scalar.iq.gtm.enabled=scalar.iq.gtm.manual=1;
+    for(unsigned i=0;i<65;++i) scalar.iq.gtm.ratio_q8[i]=(uint16_t)(256u+i);
+    scalar.iq.ee.enabled=1;scalar.iq.ee.alpha_q15=16384;
+    for(unsigned i=0;i<64;++i) scalar.iq.ee.luma_q15[i]=scalar.iq.ee.activity_q15[i]=32768;
+    for(unsigned i=0;i<32;++i) scalar.iq.ee.contrast_pos_q15[i]=scalar.iq.ee.contrast_neg_q15[i]=32768;
+    neon_camera_session_t s={0};fx1_isp_backend_t b;isp_mmio_t m;setup(&s,&b,&m);
+    CHECK_EQ(m.lsc_count,16);CHECK_EQ(m.gamma[0][255],4080);CHECK_EQ(m.nr[0][16],116);
+    CHECK_EQ(m.bpc[0][0],2u|(3u<<16));CHECK_EQ(m.gtm[0][64],320);
+    CHECK_EQ(m.ee[0][3][31],32768);CHECK_EQ(b.bank_resident[0],0);CHECK(b.bank_resident_valid[0]);
+    shutdown_session(&s,&m);
+    /* Same payload with a failed readback must never reach SEAL/APPLY. */
+    s=(neon_camera_session_t){0};mmio_init(&m);m.corrupt_table_read=true;
+    fx1_isp_backend_port_t port=mmio_port(&m);CHECK_EQ(fx1_isp_backend_init(&b,&port),NEON_CAMERA_OK);
+    neon_camera_session_config_t c=configuration(&b);CHECK_EQ(neon_camera_session_init(&s,&c),NEON_CAMERA_OK);
+    CHECK_EQ(neon_camera_session_start(&s),NEON_CAMERA_PENDING);mmio_recovery_done(&m,0);
+    for(unsigned i=0;i<40;++i) (void)neon_camera_session_poll(&s);
+    CHECK_EQ(s.status.state,NEON_CAMERA_FAULTED);CHECK(!(m.reg[R(TUNE_STATUS)/4]&M(TUNE_STATUS_PENDING)));
+    CHECK(!b.outputs_armed);shutdown_session(&s,&m);
+    scalar.iq.cnf.enabled=1;CHECK(!fx1_isp_profile_valid(&c.baseline));
+    scalar=(fx1_isp_profile_t)FX1_ISP_PROFILE_INITIALIZER;
+}
+/* Real backend FSM, with CSR ownership represented by the host fixture. */
+static void recycle_bank_and_apply_progress(void)
+{
+    neon_camera_session_t s={0};fx1_isp_backend_t b;isp_mmio_t m;
+    setup(&s,&b,&m);
+    CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_ARMED);
+    mmio_admit(&m);(void)neon_camera_session_poll(&s);
+    CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_APPLIED);
+    CHECK_EQ(s.status.profile_id,7);CHECK_EQ(s.status.profile_applied_frame,1);
+    uint64_t serial=s.status.profile_serial;
+    /* Four replacements recycle both sealed banks. No probe UNSEAL. */
+    for(unsigned n=0;n<4;++n) {
+        neon_isp_session_transaction_t t={{&scalar,sizeof(scalar),8+n},NEON_ISP_APPLY_NEXT,0};
+        unsigned bank=(m.reg[R(TUNE_STATUS)/4]&1u)^1u;
+        unsigned unseals=m.unseals[bank];
+        bool sealed=(m.reg[R(TUNE_STATUS)/4]&(bank?M(TUNE_STATUS_BANK1_VALID):M(TUNE_STATUS_BANK0_VALID)))!=0;
+        CHECK_EQ(neon_camera_session_apply(&s,&t,2+n),NEON_CAMERA_PENDING);
+        CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_PREPARING);
+        CHECK(s.status.profile_serial>serial);serial=s.status.profile_serial;
+        CHECK_EQ(s.status.profile_id,8+n);
+        for(unsigned k=0;k<16 && s.status.profile_progress!=NEON_CAMERA_PROFILE_ARMED;++k)
+            (void)neon_camera_session_poll(&s);
+        CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_ARMED);
+        CHECK_EQ(m.unseals[bank],unseals+(sealed?1u:0u));
+        CHECK(s.pending_payload_live);CHECK(s.status.profile_pending);
+        mmio_admit(&m);(void)neon_camera_session_poll(&s);
+        CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_APPLIED);
+        CHECK_EQ(s.status.profile_applied_frame,2+n);CHECK_EQ(s.status.profile_id,8+n);
+    }
+    CHECK_EQ(m.unseals[0],2);CHECK_EQ(m.unseals[1],1);
+    shutdown_session(&s,&m);
+}
+static void recycle_protection_and_failed_unseal(void)
+{
+    /* Both target banks; recheck pins arriving after queue acceptance, without
+     * relying on BUSY alone. Failure must retain software resident ownership. */
+    const uint32_t blocks[]={M(TUNE_STATUS_PENDING),M(TUNE_STATUS_CHECK_BUSY),
+        M(TUNE_STATUS_BANK0_PENDING),M(TUNE_STATUS_BANK0_REFERENCED),
+        M(TUNE_STATUS_BANK0_BUSY)};
+    for(unsigned bank=0;bank<2;++bank) {
+        isp_mmio_t m;mmio_init(&m);fx1_isp_backend_t b;
+        fx1_isp_backend_port_t p=mmio_port(&m);CHECK_EQ(fx1_isp_backend_init(&b,&p),NEON_CAMERA_OK);
+        b.config=configuration(&b).stream;
+        neon_isp_session_transaction_t t={{&scalar,sizeof(scalar),99},NEON_ISP_APPLY_NEXT,0};
+        uint32_t base=M(TUNE_STATUS_ACTIVE_VALID)|(bank^1u);
+        uint32_t valid=bank?M(TUNE_STATUS_BANK1_VALID):M(TUNE_STATUS_BANK0_VALID);
+        uint32_t busy=bank?M(TUNE_STATUS_BANK1_BUSY):M(TUNE_STATUS_BANK0_BUSY);
+        for(unsigned k=0;k<sizeof(blocks)/sizeof(blocks[0]);++k) {
+            uint32_t block=blocks[k];
+            if(bank && k>=2) block<<=1;
+            m.reg[R(TUNE_STATUS)/4]=base|block;
+            CHECK_EQ(fx1_isp_profile_queue(&b,&t),NEON_CAMERA_BUSY);
+            CHECK_EQ(m.writes,0);
+        }
+        m.reg[R(TUNE_STATUS)/4]=base|valid|busy;
+        CHECK_EQ(fx1_isp_profile_queue(&b,&t),NEON_CAMERA_PENDING);
+        b.bank_resident[bank]=2;b.bank_resident_valid[bank]=true;
+        b.bank_resident[bank^1u]=0;b.bank_resident_valid[bank^1u]=true;
+        neon_isp_session_observation_t o={0};
+        uint32_t refs=bank?M(TUNE_STATUS_BANK1_REFERENCED):M(TUNE_STATUS_BANK0_REFERENCED);
+        m.reg[R(TUNE_STATUS)/4]|=refs;
+        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_BUSY);CHECK_EQ(m.writes,0);
+        m.reg[R(TUNE_STATUS)/4]=M(TUNE_STATUS_ACTIVE_VALID)|bank|valid|busy;
+        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_BUSY);CHECK_EQ(m.writes,0);
+        m.reg[R(TUNE_STATUS)/4]=base|valid|busy;m.reject_unseal=true;
+        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_PENDING);
+        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_HW_ERROR);
+        CHECK(b.bank_resident_valid[bank]);CHECK_EQ(b.bank_resident[bank],2);CHECK_EQ(m.inits[bank],0);
+        /* Even without an error bit, unchanged sealed readback is not proof. */
+        m.reg[R(TUNE_ERROR)/4]=0;m.reject_unseal=false;m.ignore_unseal=true;b.phase=FX1_PROFILE_LOAD;
+        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_PENDING);
+        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_HW_ERROR);
+        CHECK(b.bank_resident_valid[bank]);CHECK_EQ(m.inits[bank],0);
+        m.ignore_unseal=false;b.phase=FX1_PROFILE_LOAD;
+        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_PENDING);
+        /* Keep the pin while CHECK_BUSY prevents interpreting completion. */
+        m.reg[R(TUNE_STATUS)/4]|=M(TUNE_STATUS_CHECK_BUSY);
+        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_PENDING);CHECK(b.bank_resident_valid[bank]);
+        m.reg[R(TUNE_STATUS)/4]&=~M(TUNE_STATUS_CHECK_BUSY);
+        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_PENDING);
+        CHECK(!b.bank_resident_valid[bank]);CHECK_EQ(m.inits[bank],1);
+        CHECK(b.bank_resident_valid[bank^1u]);CHECK_EQ(b.resident,1);
+    }
+}
+static void exact_target_passed_during_preparation(void)
+{
+    neon_camera_session_t s={0};fx1_isp_backend_t b;isp_mmio_t m;
+    setup(&s,&b,&m);mmio_admit(&m);(void)neon_camera_session_poll(&s);
+    neon_isp_session_transaction_t t={{&scalar,sizeof(scalar),8},NEON_ISP_APPLY_EXACT,2};
+    CHECK_EQ(neon_camera_session_apply(&s,&t,2),NEON_CAMERA_PENDING);
+    CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_PREPARING);
+    /* STREAM may admit an old-profile SOF while SDK prepares; EXACT must not
+     * silently become NEXT once its requested target has passed. */
+    mmio_admit(&m);CHECK_EQ(m.reg[R(TUNE_ACTIVE_ID)/4],7);
+    for(unsigned k=0;k<8 && s.status.last_error==NEON_CAMERA_OK;++k)
+        (void)neon_camera_session_poll(&s);
+    CHECK_EQ(s.status.last_error,NEON_CAMERA_HW_ERROR);
+    CHECK(!(m.reg[R(TUNE_STATUS)/4]&M(TUNE_STATUS_PENDING)));
+    CHECK(s.pending_payload_live);CHECK(s.status.profile_pending);CHECK(s.status.claimed);
+    CHECK_EQ(neon_camera_session_timeout(&s),NEON_CAMERA_TIMEOUT);
+    CHECK(s.pending_payload_live);CHECK(s.status.claimed);
+    shutdown_session(&s,&m);
+    CHECK(!s.pending_payload_live);CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_DRAINED);
+}
 int main(void)
 {
+    RUN(exact_target_passed_during_preparation);
+    RUN(recycle_bank_and_apply_progress);
+    RUN(recycle_protection_and_failed_unseal);
+    RUN(native_iq_tables_and_readback);
     RUN(unexpected_empty_recovery_quarantines);
     RUN(statistics_capture_not_discarded);
     RUN(geometry_and_direct_stream);

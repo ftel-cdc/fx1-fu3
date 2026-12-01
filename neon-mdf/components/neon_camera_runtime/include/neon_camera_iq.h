@@ -1,17 +1,13 @@
 #ifndef NEON_CAMERA_IQ_H
 #define NEON_CAMERA_IQ_H
-#include "neon_camera_frame.h"
-/* Integration boundary only; no shipped IQ ABI/archive is claimed by this header.
- * Caller owns tuning/workspace/output storage for their whole use. No MMIO/tasks.
- * Output is a complete immutable profile, including table/resident requirements,
- * never a partial WB update. Backend owns packing/confirmation and bank locks. */
-typedef struct {
-    uint32_t valid; /* Lux/CCT validity belongs to the algorithm, not AE index. */
-    int32_t lux_index_q16_16;
-    uint32_t cct_kelvin;
-    neon_camera_controls_t controls;
-} neon_camera_iq_input_t;
-/* No resolver ABI is declared here: the required supported IQ distribution
- * header/archive and complete output/table contract have not been handed off.
- * Do not replace this dependency with callback-injected camera algorithms. */
+#include "neon_camera_3a.h"
+#include "fpt_iq.h"
+/* Pure ABI adapter: no algorithm, CSR, JSON or sensor I/O. */
+typedef struct { void *workspace; size_t bytes; bool initialized; } neon_fpt_iq_adapter_t;
+fpt_iq_status_t neon_fpt_iq_init(neon_fpt_iq_adapter_t *,void *,size_t,
+    const fpt_iq_config_t *,const void *,size_t,const void *,size_t);
+fpt_iq_status_t neon_fpt_iq_startup(neon_fpt_iq_adapter_t *,const fpt_3a_info_t *,fpt_iq_profile_t *);
+fpt_iq_status_t neon_fpt_iq_resolve(neon_fpt_iq_adapter_t *,const fpt_3a_result_t *,
+    const fpt_3a_controls_t *measured,fpt_iq_profile_t *);
+void neon_fpt_iq_reset(neon_fpt_iq_adapter_t *);
 #endif

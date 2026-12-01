@@ -346,17 +346,16 @@ static void profile_history_survives_reuse_and_repeated_id(void)
     neon_camera_session_t s={0}; fake_t f={0}; setup(&s,&f); activate(&s,&f,7,1);
     CHECK_EQ(test_submit(&s,1),NEON_CAMERA_OK); complete(&s,&f,1,7);
     neon_camera_frame_t old,current; CHECK_EQ(neon_camera_session_acquire(&s,&old),NEON_CAMERA_OK);
-    uint32_t payload=456,copy=0,id=0; size_t bytes=0;
+    uint32_t payload=456;
     neon_isp_session_transaction_t t={{&payload,sizeof(payload),7},NEON_ISP_APPLY_NEXT,0};
     CHECK_EQ(neon_camera_session_apply(&s,&t,2),NEON_CAMERA_PENDING); activate(&s,&f,7,2);
     CHECK_EQ(test_submit(&s,2),NEON_CAMERA_OK); complete(&s,&f,2,7);
     CHECK_EQ(neon_camera_session_acquire(&s,&current),NEON_CAMERA_OK);
-    CHECK(old.profile_payload.serial!=current.profile_payload.serial);
+    CHECK(old.profile_serial!=current.profile_serial);
     CHECK_EQ(old.observed_applied_frame,1); CHECK_EQ(current.observed_applied_frame,2);
-    CHECK_EQ(neon_camera_session_profile_copy(&s,s.status.generation,1,&copy,sizeof(copy),&bytes,&id),NEON_CAMERA_OK);
-    CHECK_EQ(copy,profile); CHECK_EQ(id,7); CHECK_EQ(bytes,sizeof(copy));
-    CHECK_EQ(neon_camera_session_profile_copy(&s,s.status.generation,2,&copy,sizeof(copy),&bytes,&id),NEON_CAMERA_OK);
-    CHECK_EQ(copy,456);
+    neon_camera_frame_t metadata;
+    CHECK_EQ(neon_camera_session_history(&s,s.status.generation,1,&metadata),NEON_CAMERA_OK);
+    CHECK_EQ(metadata.profile_serial,old.profile_serial);
     neon_camera_frame_t returns[2]={current,old};
     CHECK_EQ(neon_camera_session_return_batch(&s,returns,2),NEON_CAMERA_OK);
     for (uint32_t i=3;i<16;++i) {
@@ -364,11 +363,10 @@ static void profile_history_survives_reuse_and_repeated_id(void)
         CHECK_EQ(neon_camera_session_acquire(&s,&current),NEON_CAMERA_OK);
         CHECK_EQ(neon_camera_session_return(&s,&current),NEON_CAMERA_OK);
     }
-    neon_isp_session_profile_t view;
-    CHECK_EQ(neon_camera_profile_view(&s.profiles,old.profile_payload,&view),NEON_CAMERA_STALE);
-    CHECK_EQ(neon_camera_session_profile_copy(&s,s.status.generation,1,&copy,sizeof(copy),&bytes,&id),NEON_CAMERA_NO_DATA);
-    CHECK_EQ(neon_camera_session_profile_copy(&s,s.status.generation,15,&copy,sizeof(copy),&bytes,&id),NEON_CAMERA_OK);
-    CHECK_EQ(copy,456); drain(&s,&f,NEON_CAMERA_OK);
+    CHECK_EQ(neon_camera_session_history(&s,s.status.generation,1,&metadata),NEON_CAMERA_NO_DATA);
+    CHECK_EQ(neon_camera_session_history(&s,s.status.generation,15,&metadata),NEON_CAMERA_OK);
+    CHECK_EQ(metadata.profile_serial,current.profile_serial);
+    CHECK_EQ(NEON_CAMERA_PROFILE_SLOTS,2);drain(&s,&f,NEON_CAMERA_OK);
 }
 int main(void)
 {

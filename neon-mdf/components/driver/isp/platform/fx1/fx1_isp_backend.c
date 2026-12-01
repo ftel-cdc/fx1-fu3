@@ -1,5 +1,6 @@
 #include "fx1_isp_backend.h"
 #include "fx1_isp_profile_txn.h"
+#include "fx1_isp_iq_loader.h"
 #include "fx1_isp_stats.h"
 #include "isp/neon_isp_geometry.h"
 #include "isp/neon_isp_claim.h"
@@ -66,7 +67,9 @@ static neon_camera_result_t begin(void *device, const neon_isp_session_config_t 
     if (c->stats_capture_mask & 2u) required |= M(TUNE_CAPS_AWB_COLOR);
     b->capabilities = rd(b, R(TUNE_CAPS));
     b->version = rd(b, R(COMMON_VER_ID)); b->tune_id = rd(b, R(TUNE_ID));
-    if (!fx1_isp_profile_valid(p) || (c->raw_depth != 12 && c->raw_depth != 10) || neon_isp_active_geometry(c, &width, &height) != NEON_CAMERA_OK ||
+    if(!fx1_isp_profile_valid(p)) return NEON_CAMERA_UNSUPPORTED;
+    required|=fx1_isp_iq_caps(p->data);
+    if (!fx1_isp_profile_valid(p) || !fx1_isp_iq_geometry(p->data,c) || (c->raw_depth != 12 && c->raw_depth != 10) || neon_isp_active_geometry(c, &width, &height) != NEON_CAMERA_OK ||
         c->dma_alignment < 16 || (c->raw_stride | c->y_stride | c->uv_stride) & 15u ||
         b->version != FX1_ISP_COMMON_VER_ID_RESET ||
         b->tune_id != FX1_ISP_TUNE_ID_RESET || (b->capabilities & required) != required)
@@ -119,6 +122,12 @@ static neon_camera_result_t progress_setup(fx1_isp_backend_t *b)
         if (lsc) wr(b, R(LSC_ERROR), lsc);
         if (ee) wr(b, R(EE_STATUS), ee);
         wr(b, R(DMA_CTRL), 0); wr(b, R(TUNE_MODE), 0); barrier(b);
+        if (rd(b, R(TUNE_ERROR)) || rd(b, R(TUNE_STATUS))) return NEON_CAMERA_HW_ERROR;
+        b->bank_resident_valid[0]=b->bank_resident_valid[1]=false;
+        /* Recovery proved quiescence and mode exit released sealed pins.
+         * Disable live table consumers before INIT snapshots configuration;
+         * no stale resident selection may participate in a new load. */
+        wr(b,R(LSC_CTRL),0);wr(b,R(EE_CTRL),0);wr(b,R(GAMMA_CTRL),0);wr(b,R(GTM_CTRL),0);barrier(b);
         b->admission_origin = rd(b, R(TUNE_NEXT_FRAME));
         b->retirement_origin = rd(b, R(IDMA_FRAME_COUNT));
         b->counter_tracking = true;
@@ -130,11 +139,18 @@ static neon_camera_result_t progress_setup(fx1_isp_backend_t *b)
     if (b->phase == FX1_SETUP_WIDTH) {
         wr(b, R(COMMON_FRAME_WIDTH), b->config.width); b->phase = FX1_SETUP_HEIGHT;
     } else if (b->phase == FX1_SETUP_HEIGHT) {
-        wr(b, R(COMMON_FRAME_HEIGHT), b->config.height); b->phase = FX1_SETUP_REST;
-    } else {
-        wr(b, R(COMMON_BAYER), b->config.bayer_pattern);
+        wr(b, R(COMMON_FRAME_HEIGHT), b->config.height); b->phase = FX1_SETUP_BAYER;
+    } else if(b->phase==FX1_SETUP_BAYER) {
+        wr(b,R(COMMON_BAYER),b->config.bayer_pattern);b->phase=FX1_SETUP_FORMAT;
+    } else if(b->phase==FX1_SETUP_FORMAT) {
         wr(b, R(COMMON_INPUT_FORMAT), (b->config.raw_depth == 10 ? 1u : 0u) |
             (b->config.input_policy == NEON_ISP_INPUT_CROP ? M(COMMON_INPUT_FORMAT_CROP) : 0u));
+        b->phase=FX1_SETUP_MESH;
+    } else if(b->phase==FX1_SETUP_MESH) {
+        const fx1_isp_profile_t *p=b->transaction.profile.data;
+        if(p->iq.lsc.enabled) wr(b,R(LSC_MESH_NODES),p->iq.lsc.nx|((uint32_t)p->iq.lsc.ny<<8));
+        b->phase=FX1_SETUP_REST;
+    } else {
         wr(b, R(INPUT_SRC_CTRL), b->config.source == NEON_ISP_SOURCE_STREAM ?
             M(INPUT_SRC_CTRL_SEL) | (b->config.stream_drop ? M(INPUT_SRC_CTRL_DROP) : 0u) : 0u);
         wr(b, R(CH0_CROP_CTRL), 0); wr(b, R(RESIZER_CTRL), 0);
@@ -223,6 +239,11 @@ static bool discard_stats(fx1_isp_backend_t *b)
 static void snapshot(fx1_isp_backend_t *b, fx1_isp_irq_bits_t irq)
 {
     neon_isp_hw_snapshot_t *e = &b->evidence;
+    e->ingress_ready=b->outputs_armed && (b->config.source!=NEON_ISP_SOURCE_STREAM ||
+        (rd(b,R(DMA_CTRL))&M(DMA_CTRL_IDMA_EN))!=0);
+    e->lsc_profile_status=rd(b,R(LSC_PROFILE_STATUS));e->lsc_load_status=rd(b,R(LSC_LOAD_STATUS));
+    e->profile_load_stage=(uint32_t)b->phase|((uint32_t)b->table_stage<<16);
+    e->tune_mode=rd(b,R(TUNE_MODE));
     e->valid |= NEON_ISP_DIAG_COMMON | NEON_ISP_DIAG_DMA | NEON_ISP_DIAG_OUTPUT | NEON_ISP_DIAG_TUNE;
     e->common_status = rd(b, R(COMMON_STATUS)); e->common_irq = irq.common;
     e->dma_status = rd(b, R(DMA_STAT)); e->dma_error = rd(b, R(DMA_ERR)); e->dma_irq = irq.dma;
@@ -294,7 +315,7 @@ static neon_camera_result_t poll(void *device, neon_isp_session_observation_t *o
     if (!b->stopping && !b->faulted) {
         neon_camera_result_t r = b->phase >= FX1_SETUP_RECOVERY && b->phase <= FX1_SETUP_REST ?
             progress_setup(b) : fx1_isp_profile_progress(b, o);
-        if (r == NEON_CAMERA_HW_ERROR) {
+        if (r != NEON_CAMERA_OK && r != NEON_CAMERA_PENDING && r != NEON_CAMERA_NO_DATA && r != NEON_CAMERA_BUSY) {
             b->faulted = true; o->flags |= NEON_ISP_OBS_FAULT;
             snapshot(b, irq); /* Keep rejection produced during this turn. */
         }

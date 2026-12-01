@@ -1,6 +1,8 @@
 /* Executes the handed-off RV32 archive, without ISP MMIO or sensor feedback. */
 #include "neon_camera_jobs.h"
 #include "fpt_iq.h"
+#include "neon_camera_iq.h"
+#include "isp/platform/fx1/fx1_isp_iq_loader.h"
 #include "fx1_fw.h"
 #include <stdalign.h>
 #include <string.h>
@@ -12,6 +14,7 @@ static neon_fpt_3a_adapter_t adapter;
 static neon_camera_stats_snapshot_t statistics;
 static neon_camera_pipeline_t pipeline;
 static fpt_iq_profile_t iq_profile;
+static fx1_isp_profile_t native_profile;
 static unsigned pending_samples;
 static neon_camera_result_t fixture_read(void *device,unsigned engine,struct neon_isp_stats_sample *sample)
 {
@@ -50,6 +53,23 @@ static void probe_iq(const fpt_3a_info_t *info, size_t sensor_bytes, size_t tuni
         iq_profile.wb.gain_q8[2] == triggers.wb_blue_q8, 0xc324);
     fpt_iq_reset(workspace);
     check(fpt_iq_resolve(workspace, NULL, &iq_profile) == FPT_IQ_E_STATE, 0xc325);
+    neon_fpt_iq_adapter_t iq_adapter={0};
+    check(neon_fpt_iq_init(&iq_adapter,workspace,sizeof(workspace),&config,camera_sensor_bin,sensor_bytes,
+        camera_tuning_bin,tuning_bytes)==FPT_IQ_OK,0xc326);
+    check(neon_fpt_iq_startup(&iq_adapter,info,&native_profile.iq)==FPT_IQ_OK,0xc327);
+    native_profile.abi=FX1_ISP_PROFILE_ABI;
+    check(native_profile.iq.wb.gain_q8[0]==info->initial.wb_red_q8 &&
+        native_profile.iq.wb.gain_q8[2]==info->initial.wb_blue_q8,0xc328);
+    check(fx1_isp_iq_valid(&native_profile),0xc329);
+    fpt_3a_result_t proposal={.flags=FPT_3A_RESULT_LUX_VALID|FPT_3A_RESULT_CCT_VALID,
+        .lux_index_q16_16=100*65536,.cct_kelvin=5000,.proposed=info->initial};
+    proposal.proposed.analog_gain_q8=1024;
+    check(neon_fpt_iq_resolve(&iq_adapter,&proposal,&info->initial,&native_profile.iq)==FPT_IQ_OK,0xc32a);
+    check(fx1_isp_iq_valid(&native_profile),0xc32b);
+    neon_fpt_iq_reset(&iq_adapter);config.width+=2;
+    check(neon_fpt_iq_init(&iq_adapter,workspace,sizeof(workspace),&config,camera_sensor_bin,sensor_bytes,
+        camera_tuning_bin,tuning_bytes)==FPT_IQ_E_MODE,0xc32c);
+    fx1_puts("[PASS] IQ_ADAPTER: authored startup WB, measured-gain resolve, native validation, wrong-mode refusal\n");
     fx1_log_hex("IQ_PROFILE_BYTES", sizeof(iq_profile));
     fx1_puts("[PASS] IQ_PACKAGE_PROBE: baseline, triggers and reset via release ABI\n");
 }

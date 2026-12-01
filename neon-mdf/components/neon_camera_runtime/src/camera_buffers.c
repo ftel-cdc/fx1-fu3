@@ -73,7 +73,6 @@ neon_camera_result_t neon_camera_session_return_batch(neon_camera_session_t *s, 
     neon_camera_result_t r = s->config.backend->release_outputs(s->config.device, slots);
     if (r != NEON_CAMERA_OK) return r;
     for (unsigned i = 0; i < NEON_ISP_SESSION_SLOTS; ++i) if (slots & (1u << i)) {
-        (void)neon_camera_profile_release(&s->profiles, s->frames[i].profile_payload);
         s->buffers[i] = s->status.claimed && !s->stop_requested && s->status.state != NEON_CAMERA_FAULTED ?
             NEON_CAMERA_BUFFER_ARMED : NEON_CAMERA_BUFFER_FREE;
         --s->status.consumer_held;

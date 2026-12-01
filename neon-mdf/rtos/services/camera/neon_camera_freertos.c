@@ -57,6 +57,7 @@ static void execute(neon_camera_freertos_t *s, uint8_t index)
         if (s->config.pipeline && (s->config.pipeline->proposal_count || !neon_camera_pipeline_idle(s->config.pipeline))) { reply.result=NEON_CAMERA_BUSY; break; }
         reply.result = neon_camera_session_start(&s->session);
         if (reply.result == NEON_CAMERA_PENDING) {
+            neon_camera_feedback_baseline(s->config.feedback,&s->session);
             s->storm = s->timed_out = s->deadline_active = false; s->unproductive = 0;
             s->profile_timing = s->stop_timing = false;
             memset(s->request_timing, 0, sizeof(s->request_timing));
@@ -67,12 +68,14 @@ static void execute(neon_camera_freertos_t *s, uint8_t index)
     case NEON_CAMERA_CMD_SUBMIT: reply.result = neon_camera_session_submit(&s->session, &c->input); break;
     case NEON_CAMERA_CMD_SUBMIT_BATCH: reply.result = neon_camera_session_submit_batch(&s->session, c->inputs, c->count); break;
     case NEON_CAMERA_CMD_APPLY:
-        reply.result = neon_camera_session_apply(&s->session, &c->transaction, s->session.status.hardware.next_frame); break;
+        reply.result = s->config.feedback ? NEON_CAMERA_UNSUPPORTED :
+            neon_camera_session_apply(&s->session, &c->transaction, s->session.status.hardware.next_frame); break;
     case NEON_CAMERA_CMD_COLLECT_REQUEST: reply.result = neon_camera_session_collect_request(&s->session, &reply.request); break;
     case NEON_CAMERA_CMD_ACQUIRE: reply.result = neon_camera_session_acquire(&s->session, &reply.frame); break;
     case NEON_CAMERA_CMD_RETURN: reply.result = neon_camera_session_return(&s->session, &c->frame); break;
     case NEON_CAMERA_CMD_RETURN_BATCH: reply.result = neon_camera_session_return_batch(&s->session, c->frames, c->count); break;
     case NEON_CAMERA_CMD_CAPTURE_EVIDENCE: {
+        if(s->config.feedback) {reply.result=NEON_CAMERA_UNSUPPORTED;break;}
         neon_camera_frame_t frame;
         reply.result=neon_camera_session_history(&s->session,c->generation,c->capture.key.frame,&frame);
         if(reply.result==NEON_CAMERA_OK) {
@@ -83,7 +86,7 @@ static void execute(neon_camera_freertos_t *s, uint8_t index)
         break;
     }
     case NEON_CAMERA_CMD_COLLECT_PROPOSAL:
-        reply.result=s->config.pipeline ? neon_camera_pipeline_collect(s->config.pipeline,&reply.proposal) : NEON_CAMERA_UNSUPPORTED;
+        reply.result=s->config.pipeline && !s->config.feedback ? neon_camera_pipeline_collect(s->config.pipeline,&reply.proposal) : NEON_CAMERA_UNSUPPORTED;
         break;
     case NEON_CAMERA_CMD_STATUS: reply.result = NEON_CAMERA_OK; break;
     default: reply.result = NEON_CAMERA_INVALID; break;
@@ -111,6 +114,7 @@ static bool worker_turn(neon_camera_freertos_t *s)
     taskEXIT_CRITICAL();
     if (stop && generation == s->session.status.generation) {
         neon_camera_pipeline_stop(s->config.pipeline);
+        neon_camera_feedback_cancel(s->config.feedback,&s->session,s->config.pipeline);
         s->session.compute_pending=!neon_camera_pipeline_idle(s->config.pipeline);
         (void)neon_camera_session_stop(&s->session);
     }
@@ -234,6 +238,9 @@ neon_camera_result_t neon_camera_freertos_create(neon_camera_freertos_t *s, cons
         c->pipeline->config.engines!=c->session.stream.stats_capture_mask || c->pipeline->running ||
         !neon_camera_pipeline_idle(c->pipeline) || sizeof(TickType_t)!=sizeof(uint32_t))) return NEON_CAMERA_INVALID;
     if(c->session.stream.stats_capture_mask && !c->pipeline) return NEON_CAMERA_INVALID;
+    if(c->pipeline && c->pipeline->config.iq_workspace && !c->feedback) return NEON_CAMERA_INVALID;
+    if(c->feedback && (!c->pipeline || !c->pipeline->prepared || !c->pipeline->config.iq_workspace ||
+        !c->feedback->port.capture || c->feedback->statistics.engines!=c->session.stream.stats_capture_mask)) return NEON_CAMERA_INVALID;
     if(c->pipeline) {
         uint32_t width,height;
         const neon_camera_pipeline_config_t *p=&c->pipeline->config;

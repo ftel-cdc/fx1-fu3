@@ -2,12 +2,7 @@
 #define FX1_ISP_BACKEND_H
 #include "isp/neon_isp_session.h"
 #include "fx1_isp_irq.h"
-/* Minimal, versioned scalar profile. All table consumers and statistics disabled.
- * Demosaic uses INIT scalar defaults, CSC BT.601 limited range. No legacy blob
- * adapter; arbitrary CSR writes and uninitialised SRAM are deliberately absent. */
-#define FX1_ISP_SCALAR_PROFILE_ABI 1u
-typedef struct { uint32_t abi, wb_r, wb_g, wb_b, digital_gain; } fx1_isp_scalar_profile_t;
-#define FX1_ISP_SCALAR_PROFILE_INITIALIZER {FX1_ISP_SCALAR_PROFILE_ABI, 256u, 256u, 256u, 256u}
+#include "fx1_isp_profile.h"
 typedef struct {
     fx1_isp_io_t io;
     /* Cache hooks required even on coherent/no-cache platforms (explicit no-op).
@@ -36,6 +31,10 @@ typedef struct {
     bool counter_tracking;
     unsigned phase;
     uint8_t bank, head;
+    uint8_t resident;
+    unsigned table_stage, table_index;
+    uint8_t bank_resident[2];
+    bool bank_resident_valid[2];
     bool outputs_armed, attached, stopping, reset_requested, faulted, recovery_valid;
 } fx1_isp_backend_t;
 neon_camera_result_t fx1_isp_backend_init(fx1_isp_backend_t *, const fx1_isp_backend_port_t *);

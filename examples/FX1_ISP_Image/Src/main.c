@@ -24,7 +24,7 @@ static neon_camera_freertos_t camera;
 static struct {
     uint32_t frame, slot, next, sof, eof, admitted, retired;
 } trace[FRAME_COUNT];
-static const fx1_isp_scalar_profile_t profile = FX1_ISP_SCALAR_PROFILE_INITIALIZER;
+static const fx1_isp_profile_t profile = FX1_ISP_PROFILE_INITIALIZER;
 static neon_camera_reply_t call(neon_camera_command_t c)
 {
     neon_camera_reply_t reply;

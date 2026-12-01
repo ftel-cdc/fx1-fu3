@@ -14,11 +14,24 @@ typedef struct {
     unsigned prepared, completed, attaches, detaches;
     unsigned ready[3], leased[3], releases[3];
     bool attach_fail, unstable_sequence, stuck_irq;
+    uint16_t gamma[2][256],nr[2][17],gtm[2][65],ee[3][4][64];
+    uint32_t bpc[2][1024],lsc_count;
+    bool corrupt_table_read, reject_unseal, ignore_unseal;
+    unsigned unseals[2], inits[2];
     const void *owner;
 } isp_mmio_t;
 static uint32_t mmio_read(void *user, uint32_t offset)
 {
     isp_mmio_t *m = user;
+    unsigned bank=m->reg[R(TUNE_BANK)/4]&1u;
+    uint32_t value=0;bool table=true;
+    if(offset==R(TUNE_GAMMA_DATA)) value=m->gamma[bank][m->reg[R(TUNE_GAMMA_PORT)/4]&255u];
+    else if(offset==R(TUNE_NR_LUT_DATA)) value=m->nr[bank][m->reg[R(TUNE_NR_LUT_ADDR)/4]%17u];
+    else if(offset==R(TUNE_BPC_DATA)) value=m->bpc[bank][m->reg[R(TUNE_BPC_ADDR)/4]&1023u];
+    else if(offset==R(GTM_LUT_RDATA)) value=m->gtm[bank][m->reg[R(GTM_LUT_ADDR)/4]%65u];
+    else if(offset==R(EE_LUT_RDATA)) value=m->ee[(m->reg[R(EE_CTRL)/4]>>4)%3u][(m->reg[R(EE_LUT_CTRL)/4]>>1)&3u][m->reg[R(EE_LUT_ADDR)/4]&63u];
+    else table=false;
+    if(table) return value^(m->corrupt_table_read?1u:0u);
     if (m->unstable_sequence && offset == R(COMMON_RECOVERY_SEQUENCE)) return ++m->reg[offset / 4];
     return m->reg[offset / 4];
 }
@@ -26,6 +39,28 @@ static void mmio_write(void *user, uint32_t offset, uint32_t value)
 {
     isp_mmio_t *m = user;
     ++m->writes;
+    unsigned bank=m->reg[R(TUNE_BANK)/4]&1u;
+    if(offset==R(TUNE_GAMMA_DATA)) m->gamma[bank][m->reg[R(TUNE_GAMMA_PORT)/4]&255u]=(uint16_t)value;
+    if(offset==R(TUNE_NR_LUT_DATA)) m->nr[bank][m->reg[R(TUNE_NR_LUT_ADDR)/4]%17u]=(uint16_t)value;
+    if(offset==R(TUNE_BPC_DATA)) m->bpc[bank][m->reg[R(TUNE_BPC_ADDR)/4]&1023u]=value;
+    if(offset==R(GTM_LUT_DATA)) m->gtm[bank][m->reg[R(GTM_LUT_ADDR)/4]++%65u]=(uint16_t)value;
+    if(offset==R(EE_LUT_WDATA)) m->ee[(m->reg[R(EE_CTRL)/4]>>4)%3u][(m->reg[R(EE_LUT_CTRL)/4]>>1)&3u][m->reg[R(EE_LUT_ADDR)/4]++&63u]=(uint16_t)value;
+    if(offset==R(TUNE_TABLE_CMD)) m->reg[R(TUNE_TABLE_STATUS)/4]|=value;
+    if(offset==R(EE_LUT_CTRL) && (value&M(EE_LUT_CTRL_PROFILE_LOAD_CONFIRM)))
+        m->reg[R(EE_STATUS)/4]|=1u<<(4u+((m->reg[R(EE_CTRL)/4]>>4)%3u));
+    if(offset==R(LSC_LOAD_CTRL) && (value&M(LSC_LOAD_CTRL_LOAD_BEGIN))) {
+        m->lsc_count=0;m->reg[R(LSC_LOAD_STATUS)/4]=M(LSC_LOAD_STATUS_LOAD_BUSY)|((value&3u)<<18);
+    }
+    if(offset==R(LSC_COEF_DATA)) {
+        ++m->lsc_count;
+        unsigned nodes=m->reg[R(LSC_MESH_NODES)/4];unsigned count=(nodes&255u)*((nodes>>8)&255u)*4u;
+        m->reg[R(LSC_LOAD_STATUS)/4]=(m->reg[R(LSC_LOAD_STATUS)/4]&0xe0000u)|m->lsc_count|
+            (m->lsc_count==count?M(LSC_LOAD_STATUS_LOAD_FULL):0u);
+    }
+    if(offset==R(LSC_LOAD_CTRL) && (value&M(LSC_LOAD_CTRL_LOAD_VALIDATE))) {
+        m->reg[R(LSC_LOAD_STATUS)/4]&=~M(LSC_LOAD_STATUS_LOAD_BUSY);
+        m->reg[R(LSC_PROFILE_STATUS)/4]|=1u<<(value&3u);
+    }
     if (offset == R(IDMA_BUF_VALID)) ++m->valid_writes;
     if (offset == R(ODMA_BUF_DONE)) ++m->done_writes;
     if (offset == R(ODMA_BUF_FREE)) ++m->free_writes;
@@ -47,11 +82,22 @@ static void mmio_write(void *user, uint32_t offset, uint32_t value)
     if (offset == R(COMMON_FRAME_HEIGHT)) m->reg[R(RESIZER_OUT_H) / 4] = value;
     if (offset == R(TUNE_MODE) && !value) m->reg[R(TUNE_STATUS) / 4] = 0;
     if (offset == R(TUNE_CMD)) {
-        uint32_t bank = m->reg[R(TUNE_BANK) / 4] & 1u;
-        if (value & M(TUNE_CMD_UNSEAL)) m->reg[R(TUNE_STATUS) / 4] &= ~(bank ? M(TUNE_STATUS_BANK1_VALID) : M(TUNE_STATUS_BANK0_VALID));
-        if (value & M(TUNE_CMD_SEAL)) m->reg[R(TUNE_STATUS) / 4] |= bank ? M(TUNE_STATUS_BANK1_VALID) : M(TUNE_STATUS_BANK0_VALID);
-        if (value & M(TUNE_CMD_APPLY)) m->reg[R(TUNE_STATUS) / 4] |= M(TUNE_STATUS_PENDING);
-        if (value & M(TUNE_CMD_CANCEL)) m->reg[R(TUNE_STATUS) / 4] &= ~M(TUNE_STATUS_PENDING);
+        uint32_t valid=bank?M(TUNE_STATUS_BANK1_VALID):M(TUNE_STATUS_BANK0_VALID);
+        uint32_t busy=bank?M(TUNE_STATUS_BANK1_BUSY):M(TUNE_STATUS_BANK0_BUSY);
+        uint32_t pending=bank?M(TUNE_STATUS_BANK1_PENDING):M(TUNE_STATUS_BANK0_PENDING);
+        uint32_t refs=bank?M(TUNE_STATUS_BANK1_REFERENCED):M(TUNE_STATUS_BANK0_REFERENCED);
+        uint32_t status=m->reg[R(TUNE_STATUS)/4];
+        if (value & M(TUNE_CMD_INIT)) ++m->inits[bank];
+        if (value & M(TUNE_CMD_UNSEAL)) {
+            ++m->unseals[bank];
+            if (m->reject_unseal || (status&(pending|refs)) ||
+                ((status&M(TUNE_STATUS_ACTIVE_VALID)) && (status&1u)==bank))
+                m->reg[R(TUNE_ERROR)/4]|=M(TUNE_ERROR_LOCKED);
+            else if (!m->ignore_unseal) m->reg[R(TUNE_STATUS)/4]&=~(valid|busy);
+        }
+        if (value & M(TUNE_CMD_SEAL)) m->reg[R(TUNE_STATUS)/4]|=valid|busy;
+        if (value & M(TUNE_CMD_APPLY)) m->reg[R(TUNE_STATUS)/4]|=M(TUNE_STATUS_PENDING)|pending|busy;
+        if (value & M(TUNE_CMD_CANCEL)) m->reg[R(TUNE_STATUS)/4]&=~(M(TUNE_STATUS_PENDING)|M(TUNE_STATUS_BANK0_PENDING)|M(TUNE_STATUS_BANK1_PENDING));
     }
     if (offset == R(DMA_CTRL) && (value & M(DMA_CTRL_SOFT_RESET))) {
         ++m->reset_requests;
@@ -97,7 +143,7 @@ static void mmio_admit(isp_mmio_t *m)
 {
     uint32_t frame = m->reg[R(TUNE_NEXT_FRAME) / 4]++;
     if (m->reg[R(TUNE_STATUS) / 4] & M(TUNE_STATUS_PENDING)) {
-        m->reg[R(TUNE_STATUS) / 4] &= ~(M(TUNE_STATUS_PENDING) | M(TUNE_STATUS_ACTIVE_BANK));
+        m->reg[R(TUNE_STATUS) / 4] &= ~(M(TUNE_STATUS_PENDING) | M(TUNE_STATUS_BANK0_PENDING) | M(TUNE_STATUS_BANK1_PENDING) | M(TUNE_STATUS_ACTIVE_BANK));
         m->reg[R(TUNE_STATUS) / 4] |= M(TUNE_STATUS_ACTIVE_VALID) | m->reg[R(TUNE_BANK) / 4];
         m->reg[R(TUNE_ACTIVE_ID) / 4] = m->reg[R(TUNE_PROFILE_ID) / 4];
         m->reg[R(TUNE_ACTIVE_FRAME) / 4] = frame;

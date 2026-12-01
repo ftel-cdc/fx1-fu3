@@ -2,8 +2,8 @@
 #define NEON_CAMERA_CONTROLS_H
 #include <stdint.h>
 #include "isp/neon_isp_session.h"
-/* Software/sensor policy, not MAS register fields. Applied validity can only be
- * supplied by sensor evidence; RAW replay exposure/gain remain proposals. */
+/* Exposure/analog-gain validity requires sensor evidence. WB/ISP DG validity
+ * comes from the frame's confirmed profile identity. Replay AE stays proposed. */
 #define NEON_CAMERA_CONTROL_EXPOSURE 1u
 #define NEON_CAMERA_CONTROL_ANALOGUE_GAIN 2u
 #define NEON_CAMERA_CONTROL_DIGITAL_GAIN 4u
@@ -11,6 +11,8 @@
 #define NEON_CAMERA_CONTROL_WB_BLUE 16u
 #define NEON_CAMERA_CONTROL_ALL 31u
 typedef struct {
+    /* digital_gain_q8 is the ISP DG here. Sensor digital gain is outside the
+     * delivered 3A ABI and must be fixed/qualified in the sensor mode contract. */
     uint32_t valid, exposure_lines, analogue_gain_q8, digital_gain_q8;
     uint32_t wb_red_q8, wb_blue_q8;
 } neon_camera_controls_t;

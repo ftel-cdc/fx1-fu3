@@ -1,0 +1,289 @@
+{
+  "acceptance": "SDK bank recycling through the real component; sequential VP replay with test-only residents 1/2. No FPGA/production acceptance.",
+  "active_geometry": [
+    2686,
+    1518
+  ],
+  "range": "BT601 full",
+  "checks": {
+    "A_PACKAGE_WIDTH": [
+      2686
+    ],
+    "A_PACKAGE_HEIGHT": [
+      1518
+    ],
+    "A_PACKAGE_DEPTH": [
+      12
+    ],
+    "A_PACKAGE_CFA": [
+      0
+    ],
+    "A_IQ_INIT_STATUS": [
+      0
+    ],
+    "A_LOAD_RESIDENT": [
+      1,
+      2,
+      1,
+      2,
+      1
+    ],
+    "A_ACQUIRE_RESULT": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "A_ACQUIRE_FRAME": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "A_ACQUIRE_PROFILE": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "A_OUTPUT_FRAME": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "A_OUTPUT_PROFILE": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "A_FRAME_LSC_STATUS": [
+      210,
+      230,
+      214,
+      230,
+      214
+    ],
+    "A_HW_SCALAR_UE": [
+      1098682,
+      1098682,
+      1098682,
+      1098682,
+      1098682
+    ],
+    "A_JSON_SCALAR_UE": [
+      1098682,
+      1098682,
+      1098682,
+      1098682,
+      1098682
+    ],
+    "A_HW_SCALAR_OE": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "A_JSON_SCALAR_OE": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "A_STATS_FRAME": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "A_STATS_PROFILE": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "A_AWB_POPULATIONS_VALID": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "A_3A_FLAGS": [
+      25,
+      25,
+      25,
+      25,
+      25
+    ],
+    "A_LUMA": [
+      30,
+      30,
+      30,
+      30,
+      30
+    ],
+    "A_LUX_Q16": [
+      14236893,
+      14052024,
+      14052024,
+      14052024,
+      14052024
+    ],
+    "A_CCT": [
+      3277,
+      3276,
+      3276,
+      3276,
+      3276
+    ],
+    "A_AWB_VALID_ROIS": [
+      196,
+      196,
+      196,
+      196,
+      196
+    ],
+    "A_WB_R": [
+      372,
+      372,
+      372,
+      372,
+      372
+    ],
+    "A_WB_B": [
+      657,
+      657,
+      657,
+      657,
+      657
+    ],
+    "A_PROPOSED_EXPOSURE_REFERENCE_ONLY": [
+      759,
+      785,
+      794,
+      800,
+      804
+    ],
+    "A_PROPOSED_GAIN_REFERENCE_ONLY": [
+      256,
+      256,
+      256,
+      256,
+      256
+    ],
+    "A_IQ_CCM_RR": [
+      967,
+      967,
+      967,
+      967,
+      967
+    ],
+    "A_APPLY_BUSY_RETRIES": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "A_APPLY_RESULT": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "A_APPLY_ARMED_FOR_FRAME": [
+      2,
+      3,
+      4,
+      5
+    ]
+  },
+  "unseal_hook": false,
+  "frames": [
+    {
+      "frame": 1,
+      "profile": 7,
+      "resident": 1,
+      "awb_valid_rois": 196,
+      "png": "image/A_bank_recycle_20261201/frame_01.png",
+      "png_sha256": "6f5937f23a06449ef7910fb91d14566f9b802ab5533b9bc2b1b37da9620e83a2",
+      "raw_planes_sha256": "261500e8138522bb43dc1e2c5ccfc388e4e6ffd68751d4c95db664bd52347616",
+      "y_minmax": [
+        0,
+        255
+      ]
+    },
+    {
+      "frame": 2,
+      "profile": 8,
+      "resident": 2,
+      "awb_valid_rois": 196,
+      "png": "image/A_bank_recycle_20261201/frame_02.png",
+      "png_sha256": "1e9cf84b5e137a80d94ae82868cc44b660f697bc75d99d20b8c4cb55cdc4e41e",
+      "raw_planes_sha256": "0a50c70c54d146cde5efdea9f0c2b6f11ae9b0f2c75c793c12a8450a3be525e0",
+      "y_minmax": [
+        0,
+        255
+      ]
+    },
+    {
+      "frame": 3,
+      "profile": 9,
+      "resident": 1,
+      "awb_valid_rois": 196,
+      "png": "image/A_bank_recycle_20261201/frame_03.png",
+      "png_sha256": "1e9cf84b5e137a80d94ae82868cc44b660f697bc75d99d20b8c4cb55cdc4e41e",
+      "raw_planes_sha256": "0a50c70c54d146cde5efdea9f0c2b6f11ae9b0f2c75c793c12a8450a3be525e0",
+      "y_minmax": [
+        0,
+        255
+      ]
+    },
+    {
+      "frame": 4,
+      "profile": 10,
+      "resident": 2,
+      "awb_valid_rois": 196,
+      "png": "image/A_bank_recycle_20261201/frame_04.png",
+      "png_sha256": "1e9cf84b5e137a80d94ae82868cc44b660f697bc75d99d20b8c4cb55cdc4e41e",
+      "raw_planes_sha256": "0a50c70c54d146cde5efdea9f0c2b6f11ae9b0f2c75c793c12a8450a3be525e0",
+      "y_minmax": [
+        0,
+        255
+      ]
+    },
+    {
+      "frame": 5,
+      "profile": 11,
+      "resident": 1,
+      "awb_valid_rois": 196,
+      "png": "image/A_bank_recycle_20261201/frame_05.png",
+      "png_sha256": "1e9cf84b5e137a80d94ae82868cc44b660f697bc75d99d20b8c4cb55cdc4e41e",
+      "raw_planes_sha256": "0a50c70c54d146cde5efdea9f0c2b6f11ae9b0f2c75c793c12a8450a3be525e0",
+      "y_minmax": [
+        0,
+        255
+      ]
+    }
+  ],
+  "remaining_probe_hooks": [
+    "resident 1/2 constraint for known VP resident-0 rejection",
+    "owner copies leased statistics to diagnostic application; no automatic compute jobs"
+  ],
+  "sha256": {
+    "CC/A_raw_2688x1520_5376.raw": "4eb01957681981c57bef6527c4db192198b19699c074610485676b2f4c78903a",
+    "CC/awb_ue_oe.json": "2ce8d89aec5152035226e37a57f3df9da4b66122c7ea9db4c4de9def51951a20",
+    "fx1-fu3/neon-mdf/components/neon_camera_runtime/algorithms/isp_3a/lib/fx1/libisp_3a.a": "682591bb353d39c9d981ad99584804e2af9e404351cbf2635882c16e25b83738",
+    "firmware.elf": "a70b9ff17974ce9ed7f6601552ae634004f43c019b9a57ae7eb445c477073c35"
+  }
+}

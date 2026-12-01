@@ -17,12 +17,40 @@ neon_camera_result_t neon_camera_pipeline_init(neon_camera_pipeline_t *p, const 
         return NEON_CAMERA_INVALID;
     /* AF transport may be requested, but fpt_3a does not implement AF actuation. */
     neon_fpt_3a_reset(&p->adapter); /* No live jobs; end the previous binary/workspace borrow. */
+    neon_fpt_iq_reset(&p->iq_adapter);
+    p->prepared=false;
     p->config = *c;
     return NEON_CAMERA_OK;
+}
+neon_camera_result_t neon_camera_pipeline_prepare(neon_camera_pipeline_t *p,fpt_iq_profile_t *out)
+{
+    if(!p || !out || p->running || !neon_camera_pipeline_idle(p) || p->proposal_count) return NEON_CAMERA_BUSY;
+    const neon_camera_pipeline_config_t *c=&p->config;
+    if(!c->iq_workspace || !c->iq_workspace_bytes) return NEON_CAMERA_INVALID;
+    uintptr_t aw=(uintptr_t)c->workspace,iw=(uintptr_t)c->iq_workspace;
+    if(aw<=iw ? iw-aw<c->workspace_bytes : aw-iw<c->iq_workspace_bytes) return NEON_CAMERA_INVALID;
+    neon_fpt_3a_reset(&p->adapter);neon_fpt_iq_reset(&p->iq_adapter);p->prepared=false;
+    fpt_3a_status_t r=neon_fpt_3a_init(&p->adapter,c->workspace,c->workspace_bytes,&c->algorithm,
+        c->sensor_bin,c->sensor_bytes,c->tuning_bin,c->tuning_bytes,1,0);
+    if(r!=FPT_3A_OK) return NEON_CAMERA_UNSUPPORTED;
+    p->startup=p->adapter.info;
+    fpt_iq_config_t iq={FPT_IQ_ABI_VERSION,c->algorithm.width,c->algorithm.height,c->algorithm.raw_bits,c->algorithm.bayer_pattern};
+    if(neon_fpt_iq_init(&p->iq_adapter,c->iq_workspace,c->iq_workspace_bytes,&iq,
+        c->sensor_bin,c->sensor_bytes,c->tuning_bin,c->tuning_bytes)!=FPT_IQ_OK) return NEON_CAMERA_UNSUPPORTED;
+    if(neon_fpt_iq_startup(&p->iq_adapter,&p->startup,out)!=FPT_IQ_OK) return NEON_CAMERA_UNSUPPORTED;
+    p->prepared=true;return NEON_CAMERA_OK;
+}
+neon_camera_result_t neon_camera_pipeline_release_iq(neon_camera_pipeline_t *p,uint64_t serial)
+{
+    if(!p || !serial || p->iq_borrow_serial!=serial) return NEON_CAMERA_STALE;
+    for(unsigned i=0;i<NEON_CAMERA_COMPUTE_JOBS;++i)
+        if(p->jobs[i].live && p->jobs[i].job.serial==serial) return NEON_CAMERA_BUSY;
+    p->iq_borrow_serial=0;return NEON_CAMERA_OK;
 }
 neon_camera_result_t neon_camera_pipeline_start(neon_camera_pipeline_t *p, uint64_t generation, uint32_t epoch)
 {
     if (!p || !generation || !p->config.workspace || p->run_serial==UINT64_MAX) return NEON_CAMERA_INVALID;
+    if(p->config.iq_workspace && !p->prepared) return NEON_CAMERA_INVALID;
     if (p->running || p->proposal_count || !neon_camera_pipeline_idle(p)) return NEON_CAMERA_BUSY;
     ++p->run_serial;
     p->have_enqueued_frame=false;
@@ -46,7 +74,7 @@ bool neon_camera_pipeline_idle(const neon_camera_pipeline_t *p)
 {
     if (!p) return true;
     for (unsigned i=0;i<NEON_CAMERA_COMPUTE_JOBS;++i) if (p->jobs[i].live) return false;
-    return true;
+    return p->iq_borrow_serial==0;
 }
 neon_camera_result_t neon_camera_pipeline_capture(neon_camera_pipeline_t *p, const neon_camera_capture_evidence_t *e, uint32_t now)
 {
@@ -127,6 +155,7 @@ neon_camera_result_t neon_camera_pipeline_job(neon_camera_pipeline_t *p,uint32_t
     if(!p || !out) return NEON_CAMERA_INVALID;
     neon_camera_pipeline_expire(p,now);
     if(!p->running) return NEON_CAMERA_NO_DATA;
+    if(p->config.iq_workspace && (!p->prepared || p->iq_borrow_serial)) return NEON_CAMERA_BUSY;
     unsigned job;
     unsigned live=0;
     for(job=0;job<NEON_CAMERA_COMPUTE_JOBS;++job) live += p->jobs[job].live ? 1u : 0u;
@@ -160,6 +189,7 @@ neon_camera_result_t neon_camera_pipeline_job(neon_camera_pipeline_t *p,uint32_t
         neon_camera_compute_job_t j={.serial=++p->serial,.run=p->run_serial,.started=now,.deadline=now+p->config.timeout_ticks,
             .lease={p->pool.slots[slot].serial,(uint8_t)slot},.snapshot=s,.capture=e};
         p->last_enqueued_frame=frame; p->have_enqueued_frame=true;
+        if(p->config.iq_workspace) p->iq_borrow_serial=j.serial;
         p->jobs[job].job=j; p->jobs[job].live=true; p->jobs[job].expired=false; *out=j;
         return NEON_CAMERA_OK;
     }
@@ -180,6 +210,11 @@ void neon_camera_pipeline_compute(neon_camera_pipeline_t *p,const neon_camera_co
     }
     out->result=neon_fpt_3a_process(a,j->snapshot,&j->capture.effective,j->capture.controls_valid,
         &out->proposal,&out->library_status);
+    if(out->result==NEON_CAMERA_OK && p->config.iq_workspace) {
+        out->iq_status=neon_fpt_iq_resolve(&p->iq_adapter,&out->proposal,&j->capture.effective,&p->iq_output);
+        if(out->iq_status!=FPT_IQ_OK) out->result=NEON_CAMERA_UNSUPPORTED;
+        else out->iq=&p->iq_output;
+    }
 }
 neon_camera_result_t neon_camera_pipeline_complete(neon_camera_pipeline_t *p,const neon_camera_compute_result_t *r,uint32_t now)
 {
@@ -189,7 +224,7 @@ neon_camera_result_t neon_camera_pipeline_complete(neon_camera_pipeline_t *p,con
         bool stale=p->jobs[i].expired || !p->running || elapsed(now,j->deadline) ||
             !same_key(&r->key,&j->capture.key) || r->key.generation!=p->generation || r->key.recovery_epoch!=p->epoch;
         (void)neon_camera_stats_release(&p->pool,j->lease); p->jobs[i].live=false;
-        if(stale) { ++p->stale; return NEON_CAMERA_STALE; }
+        if(stale) { if(p->iq_borrow_serial==r->serial) p->iq_borrow_serial=0; ++p->stale; return NEON_CAMERA_STALE; }
         if(p->proposal_count>=NEON_CAMERA_PROPOSALS) return NEON_CAMERA_HW_ERROR; /* Reserved before compute. */
         unsigned n=(p->proposal_head+p->proposal_count)%NEON_CAMERA_PROPOSALS;
         p->proposals[n]=*r; ++p->proposal_count; ++p->computed;

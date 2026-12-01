@@ -68,6 +68,15 @@ void neon_camera_compute_turn(neon_camera_freertos_t *s,uint32_t now)
             neon_camera_pipeline_stop(p);
             (void)neon_camera_session_report_error(&s->session,r);
         }
+        if(s->config.feedback) {
+            r=neon_camera_feedback_turn(s->config.feedback,&s->session,p,now);
+            if(r!=NEON_CAMERA_OK && r!=NEON_CAMERA_PENDING && r!=NEON_CAMERA_NO_DATA &&
+               r!=NEON_CAMERA_BUSY && r!=NEON_CAMERA_STALE) {
+                neon_camera_pipeline_stop(p);
+                neon_camera_feedback_cancel(s->config.feedback,&s->session,p);
+                (void)neon_camera_session_report_error(&s->session,r);
+            }
+        }
         neon_camera_compute_job_t job;
         if(p->running && neon_camera_pipeline_job(p,now,&job)==NEON_CAMERA_OK) {
             if(xQueueSend(s->compute_jobs,&job,0)!=pdTRUE) {
@@ -76,6 +85,7 @@ void neon_camera_compute_turn(neon_camera_freertos_t *s,uint32_t now)
             }
         }
     }
+    else if(s->config.feedback) neon_camera_feedback_cancel(s->config.feedback,&s->session,p);
     neon_camera_pipeline_expire(p,now);
     s->session.compute_pending=!neon_camera_pipeline_idle(p);
     s->session.status.pipeline_configured=true;
@@ -84,4 +94,12 @@ void neon_camera_compute_turn(neon_camera_freertos_t *s,uint32_t now)
     s->session.status.stats_copied=p->copied;
     s->session.status.stats_lost=p->invalid+p->unmatched+p->incomplete+p->saturated+p->stale;
     s->session.status.proposals_ready=p->proposal_count;
+    if(s->config.feedback) {
+        s->session.status.feedback_queued=s->config.feedback->queued;
+        s->session.status.feedback_unchanged=s->config.feedback->unchanged;
+        s->session.status.feedback_discarded=s->config.feedback->discarded;
+        s->session.status.sensor_blocked=s->config.feedback->blocked;
+        s->session.status.sensor_observed=s->config.feedback->observed;
+        s->session.status.feedback_error=s->config.feedback->last_error;
+    }
 }

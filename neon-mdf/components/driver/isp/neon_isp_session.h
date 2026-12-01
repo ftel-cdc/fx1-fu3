@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /* Single-owner MAS profile/streaming contract; no legacy orchestration adapter. */
-#define NEON_ISP_SESSION_ABI 3u
+#define NEON_ISP_SESSION_ABI 4u
 #define NEON_ISP_SESSION_SLOTS 4u
 #define NEON_ISP_CAP_PROFILE (1u << 0)
 #define NEON_ISP_CAP_OUTPUT_IDENTITY (1u << 1)
@@ -93,8 +93,10 @@ typedef struct {
     uint32_t output_status[3], output_geometry[3], output_irq;
     uint32_t tune_status, tune_error, active_id, active_frame, next_frame;
     uint32_t pipeline_admitted, pipeline_retired, pipeline_peak;
+    bool ingress_ready; /* Output ownership armed; STREAM gate actually enabled. */
     uint32_t stats_status[3], stats_drop[3];
     uint32_t lsc_error, ee_status, stream_error, stream_error_seen, stream_drops;
+    uint32_t lsc_profile_status,lsc_load_status,profile_load_stage,tune_mode;
     uint32_t recovery_live_status, recovery_live_sequence;
     uint32_t recovery_status, recovery_sequence, recovery_count;
     struct { uint32_t ingress_frame, outcome; } recovery_records[4];
@@ -104,6 +106,8 @@ typedef struct {
 #define NEON_ISP_OBS_OUTPUT (1u << 1)
 #define NEON_ISP_OBS_DRAINED (1u << 2)
 #define NEON_ISP_OBS_FAULT (1u << 3)
+/* Owner observed hardware acceptance, distinct from API queue acceptance. */
+#define NEON_ISP_OBS_APPLY_ARMED (1u << 4)
 typedef struct {
     uint32_t flags, applied_id, applied_frame;
     uint32_t output_count;
@@ -139,6 +143,8 @@ typedef struct {
  * at most four requests per call, one W1S VALID after metadata/cache prepare.
  * apply: accepted transaction is immutable; payload stays alive until observed
  * APPLIED or authoritative drain. Busy must leave existing transaction intact.
+ * poll emits APPLY_ARMED after CSR acceptance, then APPLIED with actual ID/frame.
+ * SOF may be needed between these events; STREAM continues using frame tokens.
  * stop: block ingress, resolve pending APPLY and begin safe drain. Timeout never
  * constitutes drain. No reset escalation is inferred by this interface.
  * release: called only after DRAINED and all consumer/ready outputs returned

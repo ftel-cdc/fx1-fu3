@@ -1,4 +1,4 @@
-# Camera runtime — ABI 3, 30/11/2026
+# Camera runtime — ABI 4, 30/11/2026
 
 Production có một session core, một FreeRTOS camera service và một owner ISP.
 Không còn API/service orchestration compatibility hoặc simulation trong firmware.
@@ -57,16 +57,20 @@ Capture time có validity riêng. FX1 chỉ nhận timestamp thật trong timeba
 Baseline được copy từ config ở mỗi START; baseline source phải còn sống cho START
 sau hoặc được thay bằng reconfigure. APPLY copy payload vào pool cố định. Payload
 queued cho worker phải sống tới command reply; accepted command dùng bản copy RAM.
-Pool có 14 slots × 4096 bytes: tối đa 8 trace records + 4 live outputs + active + pending.
-Bound này dành cho scalar ABI hiện có, chưa chứng minh đủ cho full IQ/table payload.
+Pool staging có 2 slots × 24576 bytes, chứa native profile gồm output `fpt_iq_profile_t`
+và cấu hình statistics. Hai slot giữ active/pending; output và history chỉ giữ
+profile serial, ID, target/applied frame và controls, không pin payload. API copy
+nguyên payload từ frame history đã bỏ; dùng `neon_camera_session_history` lấy metadata.
+Serial phân biệt những lần áp dụng dùng lại cùng profile ID. Association dùng activation
+thật và watermark retirement modulo, không đọc current ACTIVE_ID để gán cho frame cũ.
 
-Pending payload bất biến; timeout giữ reference. APPLIED chuyển pin sang active
-history; DRAINED giải quyết pending borrow. Frame/trace giữ reference riêng; RETURN
-và trace eviction trả đúng reference. `neon_camera_session_profile_copy` copy đầy đủ
-payload scalar được giữ cho frame. Serial phân biệt các version dùng cùng profile ID;
-association dùng activation thật và watermark retirement modulo, không current ACTIVE_ID.
-RAM pool không sở hữu `.bin`, algorithm workspace, hardware bank hoặc resident/table
-pins. Hardware vẫn tuân theo UNSEAL/reference protection dù RAM có thể tái sử dụng.
+Compute có một output scratch IQ riêng (21784 bytes trên RV32), chỉ worker ghi.
+Một IQ job được dispatch tại một thời điểm; borrow serial chặn ghi đè cho tới khi
+owner đã copy vào staging hoặc hủy sau khi worker trả về. Không đưa struct 22 KiB
+vào queue hoặc stack. Binaries, hai algorithm workspaces, scratch, staging và hardware
+bank/table/resident references có lifetime riêng. Timeout không giải phóng borrow.
+`APPLIED` giữ active cho association; thay profile hoặc authoritative DRAINED trả pin.
+RETURN/eviction ảnh không giữ hay giải phóng payload nữa.
 
 ## Statistics và thuật toán
 
@@ -101,18 +105,54 @@ Pool 4 snapshots, 2 job reservations và 2 proposals, 8 capture evidence records
 expiry. Owner nhận `CAPTURE_EVIDENCE` từ source đã qualified: frame/profile/context
 mapping, source sequence, controls thực sự effective và capture validity. Thiếu proof
 không chạy compute. Command `COLLECT_PROPOSAL` trả result/flags/provenance của .a;
-proposal không tự trở thành sensor command hoặc effective control. Chỉ compute worker
+với AE-only manual mode proposal không tự trở thành sensor command hoặc effective control. Chỉ compute worker
 truy cập adapter/workspace khi chạy. Serial/generation/recovery/run chống stale work;
 STOP cancel queued jobs và giữ active snapshot/claim tới worker trả result. Không free
 bins/workspace khi service worker còn sống; reset/reconfigure cần hết mọi job/borrow.
 
-**Full closed loop chưa hoàn tất:** scalar baseline vẫn tắt stats/table consumers;
-chưa baseline đầy đủ từ .bin, full IQ/table/resident loading hoặc automatic sensor/AF
-actuation. Public IQ ABI `fpt_iq.h` và archive tương ứng đã được copy vào runtime.
-IQ profile resolve đã có đường probe RV32. Production còn thiếu profile loader và
-đường nối vào owner; AF chưa có bộ bàn giao riêng. Không có thuật toán thay thế,
-runtime JSON hoặc fallback về scalar khi yêu cầu full IQ. Các examples hiện chỉ scalar
-replay diagnostic. Xem guide/camera-runtime-evidence/FPGA_INTEGRATION.md.
+## IQ và phản hồi tự động
+
+`algorithms/fpt_iq_adapter.c` gọi public `fpt_iq.h`/archive đã bàn giao, không có
+thuật toán trong SDK. `neon_camera_pipeline_prepare` chạy trước worker, kiểm mode
+nghiêm ngặt, init AE/AWB/IQ và resolve startup. Gain/WB startup lấy từ `fpt_3a_info_t`;
+không giả Lux từ exposure index hay luma target. Khi có snapshot hợp lệ, compute gọi
+AE/AWB rồi IQ: gain là measured gain, Lux/CCT chỉ set validity theo result flags.
+
+`camera_feedback.c` tiêu thụ kết quả trong owner, ghi nhận sensor proposal/acceptance
+qua board transport và stage native IQ profile. Sensor observation độc lập mới cấp
+validity effective; I2C OK không làm việc đó. WB/ISP DG được gán theo profile serial
+của frame, trước khi gọi board capture provider; provider chỉ bổ sung exposure/gain
+sensor có proof và mapping source sequence. Journal 14 records nhỏ giữ metadata
+WB/DG/context và IQ source frame/gain/Lux/CCT/validity, không chứa payload/LUT.
+Profile mới giữ đúng measured gain của source, không dùng proposed sensor gain
+chưa có proof. Nếu IQ output giống active profile thì không reload/APPLY vô ích;
+`feedback_unchanged` đếm các lần resolve đó. History được cập nhật khi evidence đến, vì vậy
+validity trong bản frame đã acquire sớm có thể chưa đầy đủ.
+
+Service có `feedback != NULL` sẽ tự APPLY; manual APPLY/CAPTURE_EVIDENCE/
+COLLECT_PROPOSAL bị từ chối để tránh hai orchestrator. IQ workspace trong service
+bắt buộc có feedback consumer. Primitive pipeline vẫn có collect/release_iq cho owner;
+borrow không được bỏ quên khi STOP. Port callbacks là transport/evidence, không phải
+callback thay thuật toán. Chúng phải bounded, nonblocking và sống cùng service.
+
+`fx1_isp_profile.h` là contract native duy nhất, thay scalar ABI cũ. Driver kiểm toàn
+bộ profile trước MMIO. Loader tách scalar và table, mỗi lượt tối đa 64 entries;
+readback/confirmation rồi SEAL/APPLY. LSC shared geometry chỉ đổi lúc stopped/legacy;
+resident được quản lý theo cả sealed-bank pin và in-flight bank protection. Gamma,
+NR, factory BPC, GTM manual, LSC và EE có quy tắc nạp riêng. Không dùng legacy
+orchestration/helper yêu cầu legacy để nạp profile mode.
+
+CNF enabled bị từ chối: public IQ ABI hiện chỉ có thresholds cũ, không có MAS
+`CNF_GF_EPS`. Resizer/crop/rotation/packed input ngoài contract CH0 fixed geometry
+cũng bị từ chối; không đổi geometry từ algorithm proposal. AF algorithm chưa export.
+AWB ROI UE/OE chưa có đầy đủ trong hardware readout nên vẫn giữ library held;
+không tiêm counts từ JSON/qualified counts. Các dependency này chưa nghiệm thu.
+
+Example FPGA: `examples/FX1_CAMERA_STREAM`, dùng cùng service và direct-stream PAD
+16-bit samples. Cần `FX1_CAMERA_BOARD_SOURCE` cung cấp CSI/sensor mode, output spans,
+AE bounds và capture/effective-control proof đã xác minh. Default báo BLOCKED trước
+khi start camera; review-only sensor sketches không được link. Package hiện là
+2592×1944 RAW10 RGGB; mode khác cần package phù hợp, không bỏ qua strict init.
 
 ## STOP, IRQ và kiểm chứng
 

@@ -2,6 +2,7 @@
 #define NEON_CAMERA_FREERTOS_H
 #include "neon_camera_runtime.h"
 #include "neon_camera_jobs.h"
+#include "neon_camera_feedback.h"
 #include "isp/platform/fx1/fx1_isp_backend.h"
 #include "FreeRTOS.h"
 #include "queue.h"
@@ -30,6 +31,7 @@ typedef struct {
 typedef struct { uint64_t serial; uint8_t index; } neon_camera_ticket_t;
 typedef struct {
     neon_camera_pipeline_t *pipeline; /* Optional resources; required when stats capture is requested. */
+    neon_camera_feedback_t *feedback; /* Automatic owner application; requires prepared IQ pipeline. */
     uint32_t compute_priority, compute_stack_words;
     neon_camera_session_config_t session; /* backend/device overridden with FX1 backend */
     uint32_t irq_priority, worker_priority, stack_words, storm_budget;

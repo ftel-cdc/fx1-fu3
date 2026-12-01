@@ -2,18 +2,24 @@
 #include <string.h>
 static bool live(const neon_camera_profile_pool_t *p, neon_camera_profile_lease_t l)
 { return p && l.slot < NEON_CAMERA_PROFILE_SLOTS && l.serial && p->slots[l.slot].refs && p->slots[l.slot].serial == l.serial; }
-neon_camera_result_t neon_camera_profile_stage(neon_camera_profile_pool_t *p, const neon_isp_session_profile_t *v, neon_camera_profile_lease_t *out)
+neon_camera_result_t neon_camera_profile_reserve(neon_camera_profile_pool_t *p,size_t bytes,uint32_t id,neon_camera_profile_lease_t *out,void **data)
 {
-    if (!p || !v || !out || !v->data || !v->bytes || v->bytes > NEON_CAMERA_PROFILE_BYTES || p->serial == UINT64_MAX) return NEON_CAMERA_INVALID;
+    if (!p || !out || !data || !bytes || bytes > NEON_CAMERA_PROFILE_BYTES || p->serial == UINT64_MAX) return NEON_CAMERA_INVALID;
     for (uint8_t i = 0; i < NEON_CAMERA_PROFILE_SLOTS; ++i) if (!p->slots[i].refs) {
-        /* memmove also supports restaging an existing pool payload. */
-        memmove(p->slots[i].payload, v->data, v->bytes);
         p->slots[i].serial = ++p->serial; p->slots[i].refs = 1;
-        p->slots[i].id = v->id; p->slots[i].bytes = v->bytes;
+        p->slots[i].id = id; p->slots[i].bytes = bytes;
         p->slots[i].applied = false; p->slots[i].generation = 0;
-        *out = (neon_camera_profile_lease_t){p->serial, i}; return NEON_CAMERA_OK;
+        *out = (neon_camera_profile_lease_t){p->serial, i}; *data=p->slots[i].payload;return NEON_CAMERA_OK;
     }
     return NEON_CAMERA_BUSY;
+}
+neon_camera_result_t neon_camera_profile_stage(neon_camera_profile_pool_t *p,const neon_isp_session_profile_t *v,neon_camera_profile_lease_t *out)
+{
+    if(!v || !v->data) return NEON_CAMERA_INVALID;
+    void *data;
+    neon_camera_result_t r=neon_camera_profile_reserve(p,v->bytes,v->id,out,&data);
+    if(r==NEON_CAMERA_OK) memmove(data,v->data,v->bytes);
+    return r;
 }
 neon_camera_result_t neon_camera_profile_view(const neon_camera_profile_pool_t *p, neon_camera_profile_lease_t l, neon_isp_session_profile_t *out)
 {

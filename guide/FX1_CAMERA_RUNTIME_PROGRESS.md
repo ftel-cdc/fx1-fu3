@@ -1,6 +1,124 @@
 # Camera runtime implementation — 30/11/2026
 
 **Đã thay đổi code, nhưng chưa hoàn thành nghiệm thu toàn bộ M0–M7.**
+
+## Sửa recycle bank và công bố APPLY progress — 01/12/2026
+
+Đã sửa SDK precheck/FSM theo MAS v1.07: sealed-only inactive bank được UNSEAL,
+kiểm tra lại active/pending/referenced/CHECK_BUSY trước mutation; chỉ bỏ pin bank
+sau readback UNSEAL thành công. Startup giữ pins tới recovery/mode-exit xác nhận.
+API vẫn trả PENDING khi nhận yêu cầu; status phân biệt PREPARING → ARMED →
+APPLIED với serial/ID/frame, qua owner/service đồng bộ. Hai DDR probes chờ ARMED
+trước SOF tiếp theo. Không đổi STREAM thành replay tuần tự; giữ identity thực tế.
+
+**3937 checks / 5 suite host PASS**, backend/service **3067 checks ASan+UBSan**
+PASS (LSan không chạy); package audit năm hash và RV32 cross-build PASS.
+VP A 5 frame đã PASS profile 7→11, statistics identity, native recycle hai bank
+không còn hook UNSEAL, bốn API ARMED, DMA không lỗi/outstanding và STOP drained.
+Năm PNG mới tại `image/A_bank_recycle_20261201/`. Vẫn dùng hook resident 1/2
+riêng probe để tránh lỗi VP resident-0; allocator production vẫn cho resident 0.
+Đây là **SDK recycle acceptance có giới hạn VP**, chưa phải production/FPGA PASS,
+không đóng toàn bộ M0–M7. Evidence và inventory/diff riêng lượt sửa:
+[Bank recycle / APPLY progress](camera-runtime-evidence/bank-recycle-20261201/README.md).
+
+Phần A replay bên dưới giữ nguyên như lịch sử trước bản sửa precheck này.
+
+## A replay 5 frame với AE/AWB + IQ — 01/12/2026
+
+Đã chạy đủ 5 frame ảnh A bằng archive bàn giao; statistics thật từ VP và UE/OE
+offline từ `CC/awb_ue_oe.json` (khớp 256/256 ROI theo MAS). AWB không held,
+196 ROI hợp lệ trên cả 5 frame; profile 7→11, resident 1/2 luân phiên, bốn
+feedback APPLY, STOP drained PASS. Đủ năm PNG tại `image/A_algorithms_20261201/`
+ở workspace root. Không sửa component: hash trước/sau cả 352 file giống nhau.
+
+Đây là nghiệm thu **probe tuần tự**, chưa phải production/FPGA: phải dùng binary
+replay riêng đúng geometry/domain sidecar, hook resident 1/2 và owner-only UNSEAL
+bank inactive không pending/referenced trước queue. Lượt thử phát hiện precheck
+production trả BUSY với bank inactive còn sealed, nên chưa tự recycle được qua
+đường này. Hardware xác nhận UNSEAL `TUNE_STATUS 0x7B→0x53` / `0x7A→0x2A`,
+sau đó loader/SEAL/APPLY và frame identity đúng. Không sửa precheck trong lượt
+test theo yêu cầu giữ nguyên component. AF/CNF/sensor-effective/FPGA timing vẫn
+chưa nghiệm thu; không xem RAW replay là exposure/gain đã có hiệu lực.
+Chi tiết, giới hạn, các lượt fail và bằng chứng:
+[A algorithms replay](camera-runtime-evidence/A-algorithms-20261201/README.md).
+
+## Thử resident 1 cho frame đầu, không sửa component
+
+Probe có lựa chọn build test-only `FX1_IQ_PROBE_FIRST_RESIDENT=1`. Đã chạy một frame
+RGGB RAW10 2592×1944 qua DDR CROP, giữ IQ authored: resident 1 nạp/validate thành
+công, frame 1/profile 7 và STOP PASS. LSC status 0xD2 chứng minh resident 1 valid/active.
+DMA đủ 10.077.696 byte đọc và 7.558.272 byte ghi, không lỗi.
+
+Đối chứng cùng hook với resident 0 xác định lỗi xuất hiện chính xác sau ghi
+LSC_LOAD_CTRL=0x100 (offset 0x410), LSC_ERROR 0→1; TUNE_MODE=1, profile status=0x80.
+Giữ nguyên component (đã đối chiếu diff và hash file mới trước/sau). Chỉ probe,
+CMake option và tài liệu/evidence thay đổi. Allocator production vẫn mặc định chọn 0;
+không tự đưa hook này thành fallback hoặc tuyên bố stream/3A/FPGA đã qua.
+Chi tiết: [đối chứng resident](camera-runtime-evidence/resident-20261130/README.md).
+
+## Nối feedback 3A/IQ vào runtime — lượt triển khai hiện tại
+
+Kế hoạch hiện tại: [FX1_CAMERA_RUNTIME_PLAN.md](FX1_CAMERA_RUNTIME_PLAN.md).
+Working tree sạch khi bắt đầu; không tìm thấy AGENTS.md áp dụng hoặc file plan gốc
+ở workspace. Không sửa producer, distribution headers, archive hoặc hai binary.
+
+| Mốc | Đã triển khai | Giới hạn nghiệm thu |
+|---|---|---|
+| M0 | Audit 5 handoff hashes, exported 3A/IQ APIs; MAS §6.4.7, LSC/EE, §9.6–9.9; inventory caller | Package 2592×1944 RAW10 RGGB. AF API chưa có; CNF ABI thiếu GF_EPS; sensor port chưa bàn giao |
+| M1 | Native profile ABI 2 thay scalar format; session ABI 4; 2 staging slots × 24576 bytes; history/output metadata không pin payload | Có một IQ output scratch 21784 bytes riêng cho worker, không giả là không tốn RAM |
+| M2 | Native profile bật/configure statistics. Owner tiếp tục leased read → snapshot → release → identity matching | AWB ROI scalar UE/OE chưa có trong readout; không dùng JSON/AEC/qualified counts bù vào |
+| M3 | `fpt_iq_adapter.c`, startup strict init, AE/AWB → IQ với measured gain và Lux/CCT validity từ library | AWB giữ held theo ABI; không có AF algorithm/actuator. Không bỏ qua mode mismatch |
+| M4 | Scalar/table loader bounded 64 entries/turn, readback/confirmation, resident pins, SEAL/APPLY. Owner tự tiêu thụ kết quả, không dừng ở proposal queue | VP native enabled test bị chặn LSC resident 0; chưa có hardware acceptance |
+| M5 | Sensor submit/observe/capture port, proposed/accepted/effective records; WB/DG journal theo profile serial; startup controls từ `.a` | Sensor files cũ là review-only sketches, không được chọn. Chưa có vendor mode/register/capture-effective contract đã xác minh |
+| M6 | IQ scratch borrow qua serial; retry giữ staged payload; stale/timeout/STOP không ghi đè output đang dùng. DROP/quarantine giữ quy tắc runtime | Host tests không chứng minh WCET/cache/IRQ/backpressure trên FPGA. Accepted sensor records chưa observed vẫn giữ |
+| M7 | Example `FX1_CAMERA_STREAM` dùng cùng service, PAD phần cứng, STREAM không input DDR ring; cross-build | Default `board_missing.c` trả UNSUPPORTED, không giả chạy board. Chưa có thiết bị UART/board port cho nghiệm thu FPGA |
+
+Luồng code mới: statistics snapshot + capture proof → worker AE/AWB `.a` → IQ `.a`
+→ owner sensor submit và native profile staging → table checks → SEAL/APPLY →
+output identity/applied frame. Metadata IQ ghi source frame/profile/sequence,
+measured exposure/gain, Lux/CCT và library flags; startup không gắn nhãn measured.
+IQ output không đổi được giữ active, không tạo reload/APPLY/drain không cần thiết.
+Sensor observation cấp validity riêng; không coi I2C OK
+là effective. Board capture nhận identity/context và WB đã gắn đúng profile serial;
+provider bổ sung source sequence/exposure/analog gain có bằng chứng.
+
+Chỉ một consumer tự động trong service. Khi bật feedback, manual APPLY,
+CAPTURE_EVIDENCE và COLLECT_PROPOSAL bị từ chối. Không có runtime hoặc owner thứ hai.
+API copy toàn bộ profile từ frame history đã xóa; caller/test chuyển sang metadata
+history. Giữ block helpers hiện có; không dùng helper legacy để nạp profile mode.
+
+Kiểm chứng hiện có:
+
+- 5 host suites chọn theo phần thay đổi: session 547, profiles 220, pipeline 103,
+  backend 431, service 2461 checks; tổng 3762 checks, 0 failures. Bao gồm full
+  table transport/readback negative case và automatic IQ feedback/APPLY BUSY retry,
+  acceptance chưa phải effective, STOP với profile chưa có SOF áp dụng.
+- Cross-build DDR example, RV32 package probe, native IQ loader probe và stream app.
+  Chỉ còn warning linker RWX segment từ linker layout hiện có.
+- RV32 trên VP: adapter startup WB, measured-gain resolve, native validation và
+  wrong-mode refusal PASS. Đây là archive/adapter evidence, không là ảnh/FPGA.
+- DDR DMA diagnostic 8 frame PASS, giữ default IQ/statistics disabled. Không dùng
+  kết quả này để kết luận feedback đầy đủ hoặc timing bên trong các block.
+- Native enabled VP test: LSC LOAD_BEGIN resident 0 thất bại trước frame đầu.
+  TUNE_MODE=1, TUNE_STATUS=0, LSC_PROFILE_STATUS=0x80 (geometry valid, không resident
+  valid/active), LOAD_STATUS=0, LSC_ERROR=1 ACTIVE_LOAD_REJECT, TUNE_ERROR=0.
+  Đối chiếu MAS §6.9.4.1 trang 79–80: sau reset không có active resident, load đầu
+  vào resident 0 phải được nhận. Đã giữ failure, không đổi caps/read-only hoặc né
+  bằng scalar fallback. Cần đối chiếu VP/RTL thực trước khi nghiệm thu loader.
+
+Không đánh dấu M4/M5/M7 hoàn tất. Các phần còn bị chặn được liệt kê trong README
+của example stream; chưa flash board, chưa commit/push.
+
+Bằng chứng lưu trong repository: [host checks](camera-runtime-evidence/feedback-20261130/host-tests.txt),
+[RV32 package probe](camera-runtime-evidence/feedback-20261130/package-probe.log),
+[DMA report](camera-runtime-evidence/feedback-20261130/dma-report.md),
+[LSC failure](camera-runtime-evidence/feedback-20261130/iq-loader-blocked.log),
+[board port chưa bàn giao](camera-runtime-evidence/feedback-20261130/stream-no-port.log),
+[artifact hashes](camera-runtime-evidence/feedback-20261130/artifacts.txt).
+Lượt LSC cuối đã tắt live consumers trong pha idle trước INIT và chỉ bật sau load;
+VP vẫn trả cùng rejection. Chưa có full IQ image/timing acceptance.
+
+Các mục bên dưới là lịch sử trước đợt nối feedback này.
 Chuẩn thực thi là `FX1_CAMERA_RUNTIME_PLAN.md` và MAS v1.07 SHA-256
 `c66dd1c52825e3655fc4b58f7012c51cf82ffeb5d335576fec8138e5adef9f1b`.
 File guide cũ là mô tả baseline/lịch sử. Không có AGENTS.md áp dụng trong workspace/repo.

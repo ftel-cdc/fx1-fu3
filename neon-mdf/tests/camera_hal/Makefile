@@ -59,13 +59,14 @@ $(BUILD)/test_ftel_isp_contract: test_ftel_isp_contract.c host/ftel_isp_mmio.h $
 	  "$(FTEL)/rgb domain/ccm/ftel_isp_ccm.c" "$(FTEL)/yuv domain/cnf/ftel_isp_cnf.c"
 
 FX1_SESSION_HEADERS := $(wildcard $(DRV)/isp/platform/fx1/fx1_isp_*.h) $(ARCH)/fx1_isp/fx1_isp_csr.h $(DRV)/isp/neon_isp_session.h $(wildcard $(RT)/include/*.h)
-FX1_SESSION_SRC := $(DRV)/isp/platform/fx1/fx1_isp_stats.c $(DRV)/isp/platform/fx1/fx1_isp_irq.c $(DRV)/isp/platform/fx1/fx1_isp_backend.c $(DRV)/isp/platform/fx1/fx1_isp_profile_txn.c
+FX1_IQ_SRC := $(DRV)/isp/platform/fx1/fx1_isp_iq_loader.c $(DRV)/isp/platform/fx1/fx1_isp_iq_tables.c
+FX1_SESSION_SRC := $(FX1_IQ_SRC) $(DRV)/isp/platform/fx1/fx1_isp_stats.c $(DRV)/isp/platform/fx1/fx1_isp_irq.c $(DRV)/isp/platform/fx1/fx1_isp_backend.c $(DRV)/isp/platform/fx1/fx1_isp_profile_txn.c
 $(BUILD)/test_fx1_camera_irq: test_fx1_camera_irq.c host/isp_runtime_mmio.h $(FX1_SESSION_HEADERS) $(FX1_SESSION_SRC) $(SESSION_SRC) $(CLAIM_SRC) | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ test_fx1_camera_irq.c $(FX1_SESSION_SRC) $(SESSION_SRC) $(CLAIM_SRC)
 
 CAMERA_SERVICE := ../../rtos/services/camera
 $(BUILD)/test_camera_freertos: test_camera_freertos.c host/isp_runtime_mmio.h $(wildcard host/freertos/*.h) $(CAMERA_SERVICE)/neon_camera_freertos.c $(CAMERA_SERVICE)/neon_camera_compute_freertos.c $(RT)/src/camera_jobs.c host/fpt_library.c $(CAMERA_SERVICE)/include/neon_camera_freertos.h $(FX1_SESSION_HEADERS) $(FX1_SESSION_SRC) $(SESSION_SRC) $(CLAIM_SRC) | $(BUILD)
-	$(CC) -Ihost/freertos $(CFLAGS) -I$(CAMERA_SERVICE)/include -o $@ test_camera_freertos.c $(CAMERA_SERVICE)/neon_camera_compute_freertos.c $(FX1_SESSION_SRC) $(SESSION_SRC) $(CLAIM_SRC) $(RT)/src/camera_jobs.c $(RT)/src/camera_stats.c $(RT)/algorithms/fpt_3a_adapter.c host/fpt_library.c
+	$(CC) -Ihost/freertos $(CFLAGS) -I$(CAMERA_SERVICE)/include -o $@ test_camera_freertos.c $(CAMERA_SERVICE)/neon_camera_compute_freertos.c $(FX1_SESSION_SRC) $(SESSION_SRC) $(CLAIM_SRC) $(RT)/src/camera_jobs.c $(RT)/src/camera_stats.c $(RT)/src/camera_feedback.c $(RT)/src/camera_controls.c $(RT)/algorithms/fpt_3a_adapter.c $(RT)/algorithms/fpt_iq_adapter.c host/fpt_library.c
 
 $(BUILD)/test_camera_stats: test_camera_stats.c $(RT)/src/camera_stats.c $(DRV)/isp/platform/fx1/fx1_isp_stats.c $(DRV)/isp/platform/fx1/fx1_isp_stats.h $(DRV)/isp/neon_isp_stats.h | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ test_camera_stats.c $(DRV)/isp/platform/fx1/fx1_isp_stats.c $(RT)/src/camera_stats.c
@@ -82,6 +83,6 @@ $(BUILD)/test_camera_controls: test_camera_controls.c $(RT)/src/camera_controls.
 $(BUILD)/test_camera_csi_stream: test_camera_csi_stream.c $(PHY_SRC) $(CSI_SRC) $(DRV)/csi/neon_csi.h | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ test_camera_csi_stream.c $(PHY_SRC) $(CSI_SRC)
 
-PIPELINE_SRC := $(RT)/src/camera_jobs.c $(RT)/src/camera_stats.c $(RT)/algorithms/fpt_3a_adapter.c host/fpt_library.c
+PIPELINE_SRC := $(RT)/src/camera_jobs.c $(RT)/src/camera_stats.c $(RT)/algorithms/fpt_3a_adapter.c $(RT)/algorithms/fpt_iq_adapter.c host/fpt_library.c
 $(BUILD)/test_camera_pipeline: test_camera_pipeline.c $(PIPELINE_SRC) $(wildcard $(RT)/include/*.h) | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ test_camera_pipeline.c $(PIPELINE_SRC)

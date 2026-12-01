@@ -2,6 +2,10 @@
 neon_camera_result_t camera_observe(neon_camera_session_t *s, const neon_isp_session_observation_t *o)
 {
     neon_camera_result_t result = (o->flags & NEON_ISP_OBS_FAULT) ? NEON_CAMERA_HW_ERROR : NEON_CAMERA_OK;
+    if (o->flags & NEON_ISP_OBS_APPLY_ARMED) {
+        if (!s->status.profile_pending) return NEON_CAMERA_HW_ERROR;
+        s->status.profile_progress = NEON_CAMERA_PROFILE_ARMED;
+    }
     if (o->flags & NEON_ISP_OBS_APPLIED) {
         if (!s->status.profile_pending || o->applied_id != s->pending.profile.id ||
             (s->pending.mode == NEON_ISP_APPLY_EXACT && o->applied_frame != s->pending.target_frame))
@@ -20,6 +24,8 @@ neon_camera_result_t camera_observe(neon_camera_session_t *s, const neon_isp_ses
             s->profiles.slots[slot].exact = s->pending.mode == NEON_ISP_APPLY_EXACT;
             s->pending.profile.data = NULL;
             s->status.profile_pending = false;
+            s->status.profile_progress = NEON_CAMERA_PROFILE_APPLIED;
+            s->status.profile_applied_frame = o->applied_frame;
             if (s->status.state == NEON_CAMERA_STARTING) s->status.state = NEON_CAMERA_RUNNING;
         }
         /* Applied frame belongs to this transaction, never to a guessed sensor latency. */
@@ -52,8 +58,7 @@ neon_camera_result_t camera_observe(neon_camera_session_t *s, const neon_isp_ses
         *f = (neon_camera_frame_t){.generation = s->status.generation, .lease = ++s->next_lease,
             .slot = slot, .input_slot = input_slot, .request_serial = o->outputs[n].request_serial, .replay = !stream, .identity = *id};
         s->profiles.slots[payload.slot].association_anchor = id->ingress_frame;
-        f->profile_payload = payload;
-        (void)neon_camera_profile_retain(&s->profiles, payload);
+        f->profile_serial = payload.serial;
         f->requested_target_valid = s->profiles.slots[payload.slot].exact;
         f->requested_target = s->profiles.slots[payload.slot].target;
         f->observed_applied_valid = true;
@@ -78,6 +83,7 @@ neon_camera_result_t camera_observe(neon_camera_session_t *s, const neon_isp_ses
     if (o->flags & NEON_ISP_OBS_DRAINED) {
         if (!s->stop_requested) return NEON_CAMERA_HW_ERROR;
         s->status.drained = true;
+        if (s->status.profile_pending) s->status.profile_progress = NEON_CAMERA_PROFILE_DRAINED;
         camera_pending_release(s);
         if (s->active_payload_live) {
             (void)neon_camera_profile_release(&s->profiles, s->active_payload); s->active_payload_live = false;

@@ -69,7 +69,7 @@ static uint32_t service_read(void *u,uint32_t r) { (void)u; return mmio_read(&hw
 static void service_write(void *u,uint32_t r,uint32_t v) { (void)u; mmio_write(&hw,r,v); }
 static void service_prepare(void *u,uint32_t a,uint32_t n,bool o) { (void)u; mmio_prepare(&hw,a,n,o); }
 static void service_complete(void *u,uint32_t a,uint32_t n) { (void)u; mmio_complete(&hw,a,n); }
-static const fx1_isp_scalar_profile_t scalar=FX1_ISP_SCALAR_PROFILE_INITIALIZER;
+static fx1_isp_profile_t scalar=FX1_ISP_PROFILE_INITIALIZER;
 static neon_camera_freertos_config_t configuration(void)
 {
     neon_camera_freertos_config_t c={.irq_priority=2,.worker_priority=3,.stack_words=512,.poll_ticks=1,.timeout_ticks=20,.storm_budget=3,
@@ -83,18 +83,24 @@ static neon_camera_freertos_config_t configuration(void)
 }
 static neon_camera_pipeline_t *test_pipeline;
 static bool test_direct_stream;
+static neon_camera_feedback_t *test_feedback;
+static const fx1_isp_profile_t *test_baseline;
 static void setup(neon_camera_freertos_t *s)
 {
     ticks=0; notifications=0; mmio_init(&hw);
+    scalar=(fx1_isp_profile_t)FX1_ISP_PROFILE_INITIALIZER;
     neon_camera_freertos_config_t c=configuration();
     if(test_direct_stream) {
         c.session.stream.source=NEON_ISP_SOURCE_STREAM; c.session.stream.raw_stride=0;
         for(unsigned i=0;i<4;++i) c.session.stream.inputs[i]=(neon_isp_session_span_t){0};
     }
     if(test_pipeline) {
+        scalar.statistics=(fx1_isp_statistics_config_t){.engines=3,.ae_columns=1,.ae_rows=1,
+            .awb_columns=1,.awb_rows=1,.ae_clip_max=4095,.ae_oe=4095,.awb_oe=4095};
         c.pipeline=test_pipeline; c.compute_stack_words=1024; c.compute_priority=2;
         c.session.stream.stats_capture_mask=3;
     }
+    if(test_feedback) {c.feedback=test_feedback;scalar=*test_baseline;}
     CHECK_EQ(neon_camera_freertos_create(s,&c),NEON_CAMERA_OK);
     s->backend.port.io=(fx1_isp_io_t){s,service_read,service_write,mmio_barrier};
     s->backend.port.prepare=service_prepare; s->backend.port.complete=service_complete;
@@ -105,7 +111,7 @@ static void setup(neon_camera_freertos_t *s)
     CHECK_EQ(neon_camera_freertos_collect(s,ticket,&reply),NEON_CAMERA_OK);
     CHECK_EQ(reply.result,NEON_CAMERA_PENDING);
     mmio_recovery_done(&hw,0);
-    for (unsigned n=0;n<9;++n) (void)worker_turn(s);
+    for (unsigned n=0;n<24;++n) (void)worker_turn(s);
     hw.reset_requests=0;
     CHECK_EQ(s->session.status.state,NEON_CAMERA_STARTING);
 }
@@ -281,11 +287,102 @@ static void stream_deadlines_without_raw_requests(void)
     CHECK_EQ(hw.valid_writes,0);
     shutdown_service(&s);
 }
+static unsigned sensor_submits;
+static bool sensor_observation;
+static neon_camera_result_t feedback_capture(void *user,const neon_camera_frame_t *frame,neon_camera_capture_evidence_t *e)
+{
+    (void)user;
+    e->source_sequence=100+frame->identity.ingress_frame;e->effective.exposure_lines=123;e->effective.analog_gain_q8=256;
+    e->controls_valid=e->capture_valid=e->source_sequence_valid=true;
+    return NEON_CAMERA_OK; /* Explicit host fixture evidence, not a sensor model. */
+}
+static neon_camera_result_t feedback_submit(void *user,uint64_t serial,const neon_camera_controls_t *value,uint32_t *accepted)
+{
+    (void)user;CHECK(serial!=0);CHECK_EQ(value->exposure_lines,123);++sensor_submits;
+    *accepted=value->valid;return NEON_CAMERA_OK;
+}
+static neon_camera_result_t feedback_observe(void *user,uint64_t *serial,neon_camera_control_frame_t *frame,neon_camera_controls_t *value)
+{
+    (void)user;if(!sensor_observation) return NEON_CAMERA_NO_DATA;
+    sensor_observation=false;*serial=1;
+    *frame=(neon_camera_control_frame_t){.generation=1,.recovery_epoch=1,.source_sequence=102,.ingress_frame=2,.ingress_valid=true};
+    *value=(neon_camera_controls_t){.valid=3,.exposure_lines=123,.analogue_gain_q8=256};
+    return NEON_CAMERA_OK;
+}
+static void automatic_iq_feedback_and_retry(void)
+{
+    static neon_camera_pipeline_t p;
+    static neon_camera_feedback_t f;
+    static fx1_isp_profile_t baseline;
+    static _Alignas(16) unsigned char aw[64],iw[64];static const unsigned char bins[1]={1};
+    neon_camera_pipeline_config_t pc={.algorithm={FPT_3A_ABI_VERSION,64,48,12,0,FPT_3A_REPLAY},
+        .workspace=aw,.workspace_bytes=sizeof(aw),.iq_workspace=iw,.iq_workspace_bytes=sizeof(iw),
+        .sensor_bin=bins,.sensor_bytes=1,.tuning_bin=bins,.tuning_bytes=1,.engines=3,.timeout_ticks=100};
+    CHECK_EQ(neon_camera_pipeline_init(&p,&pc),NEON_CAMERA_OK);
+    fx1_isp_statistics_config_t stats={.engines=3,.ae_clip_max=4095,.ae_oe=4095};
+    neon_camera_feedback_port_t port={NULL,feedback_capture,feedback_submit,feedback_observe};
+    CHECK_EQ(neon_camera_feedback_prepare(&f,&p,&stats,&port,&baseline,7),NEON_CAMERA_OK);
+    test_pipeline=&p;test_feedback=&f;test_baseline=&baseline;
+    neon_camera_freertos_t s={0};setup(&s);test_pipeline=NULL;test_feedback=NULL;test_baseline=NULL;
+    neon_camera_reply_t reply=command(&s,(neon_camera_command_t){.kind=NEON_CAMERA_CMD_SUBMIT,.generation=1,.input={.slot=0,.tag=42}});
+    CHECK_EQ(reply.result,NEON_CAMERA_OK);mmio_admit(&hw);(void)worker_turn(&s);mmio_retire(&hw,0,1,7);(void)worker_turn(&s);
+    neon_camera_stats_key_t key={.generation=1,.recovery_epoch=1,.frame=1,.profile=7,.context={7,7,0}};
+    neon_camera_stats_lease_t lease;neon_camera_stats_snapshot_t *snapshot=NULL;
+    CHECK_EQ(neon_camera_stats_begin(&p.pool,&key,&lease,&snapshot),NEON_CAMERA_OK);
+    if(!snapshot) {shutdown_service(&s);return;}
+    snapshot->aec.identity=(neon_isp_stats_identity_t){.valid=true,.frame=1,.profile=7,.context=7,.width=64,.height=48};
+    snapshot->awb.identity=snapshot->aec.identity;
+    snapshot->aec.columns=snapshot->aec.rows=snapshot->awb.columns=snapshot->awb.rows=1;
+    snapshot->aec.zone_width=64;snapshot->aec.zone_height=48;snapshot->aec.domain=1;
+    CHECK_EQ(neon_camera_stats_publish(&p.pool,lease,3),NEON_CAMERA_OK);(void)worker_turn(&s);
+    neon_camera_compute_job_t job;CHECK_EQ(xQueueReceive(s.compute_jobs,&job,0),pdTRUE);
+    CHECK_EQ(p.iq_borrow_serial,job.serial);neon_camera_compute_result_t result;
+    neon_camera_pipeline_compute(&p,&job,&result);CHECK_EQ(result.result,NEON_CAMERA_OK);CHECK(result.iq!=NULL);
+    p.iq_output.ccm.matrix_q3_9[0]=600; /* Distinct host fixture result exercises APPLY. */
+    sensor_submits=0;hw.reg[R(TUNE_STATUS)/4]|=M(TUNE_STATUS_BANK1_REFERENCED);
+    CHECK_EQ(xQueueSend(s.compute_results,&result,0),pdTRUE);(void)worker_turn(&s);
+    CHECK(f.have_staged);CHECK(f.have_pending);CHECK_EQ(p.iq_borrow_serial,0);CHECK_EQ(sensor_submits,1);
+    CHECK_EQ(f.controls.records[0].accepted,3);CHECK(!f.controls.records[0].effective_observed);
+    hw.reg[R(TUNE_STATUS)/4]&=~M(TUNE_STATUS_BANK1_REFERENCED);sensor_observation=true;(void)worker_turn(&s);
+    CHECK_EQ(f.queued,1);CHECK(!f.have_pending);CHECK(!f.have_staged);CHECK_EQ(sensor_submits,1);
+    CHECK(f.controls.records[0].effective_observed);CHECK_EQ(f.controls.records[0].effective_frame.source_sequence,102);
+    for(unsigned i=0;i<8;++i) (void)worker_turn(&s);
+    CHECK_EQ(hw.reg[R(WB_GAIN_R)/4],425);CHECK_EQ(hw.reg[R(CCM_CRR)/4],600);
+    CHECK(f.isp_history[1].source.measured_valid);CHECK_EQ(f.isp_history[1].source.measured_frame,1);
+    CHECK_EQ(f.isp_history[1].source.gain_q8,256);CHECK_EQ(f.isp_history[1].source.source_sequence,101);
+    CHECK(s.session.status.profile_pending); /* No next accepted SOF, not applied. */
+    reply=command(&s,(neon_camera_command_t){.kind=NEON_CAMERA_CMD_STATUS,.generation=1});
+    CHECK_EQ(reply.status.profile_progress,NEON_CAMERA_PROFILE_ARMED);
+    CHECK_EQ(reply.status.profile_id,8);CHECK(reply.status.profile_pending);
+    reply=command(&s,(neon_camera_command_t){.kind=NEON_CAMERA_CMD_ACQUIRE,.generation=1});CHECK_EQ(reply.result,NEON_CAMERA_OK);
+    neon_camera_frame_t frame=reply.frame;
+    reply=command(&s,(neon_camera_command_t){.kind=NEON_CAMERA_CMD_RETURN,.generation=1,.frame=frame});CHECK_EQ(reply.result,NEON_CAMERA_OK);
+    reply=command(&s,(neon_camera_command_t){.kind=NEON_CAMERA_CMD_SUBMIT,.generation=1,.input={.slot=1,.tag=43}});
+    CHECK_EQ(reply.result,NEON_CAMERA_OK);mmio_admit(&hw);(void)worker_turn(&s);mmio_retire(&hw,1,2,8);(void)worker_turn(&s);
+    reply=command(&s,(neon_camera_command_t){.kind=NEON_CAMERA_CMD_STATUS,.generation=1});
+    CHECK_EQ(reply.status.profile_progress,NEON_CAMERA_PROFILE_APPLIED);
+    CHECK_EQ(reply.status.profile_id,8);CHECK_EQ(reply.status.profile_applied_frame,2);
+    key.frame=2;key.profile=8;key.context[0]=key.context[1]=8;
+    CHECK_EQ(neon_camera_stats_begin(&p.pool,&key,&lease,&snapshot),NEON_CAMERA_OK);
+    snapshot->aec.identity=(neon_isp_stats_identity_t){.valid=true,.frame=2,.profile=8,.context=8,.width=64,.height=48};
+    snapshot->awb.identity=snapshot->aec.identity;snapshot->aec.columns=snapshot->aec.rows=snapshot->awb.columns=snapshot->awb.rows=1;
+    snapshot->aec.zone_width=64;snapshot->aec.zone_height=48;snapshot->aec.domain=1;
+    CHECK_EQ(neon_camera_stats_publish(&p.pool,lease,3),NEON_CAMERA_OK);(void)worker_turn(&s);
+    CHECK_EQ(xQueueReceive(s.compute_jobs,&job,0),pdTRUE);neon_camera_pipeline_compute(&p,&job,&result);
+    p.iq_output.ccm.matrix_q3_9[0]=600; /* Identical to the now-active profile. */
+    CHECK_EQ(xQueueSend(s.compute_results,&result,0),pdTRUE);(void)worker_turn(&s);
+    CHECK_EQ(f.unchanged,1);CHECK_EQ(f.queued,1);CHECK_EQ(p.iq_borrow_serial,0);CHECK(!s.session.status.profile_pending);
+    reply=command(&s,(neon_camera_command_t){.kind=NEON_CAMERA_CMD_ACQUIRE,.generation=1});CHECK_EQ(reply.result,NEON_CAMERA_OK);
+    frame=reply.frame;CHECK(frame.iq_source.measured_valid);CHECK_EQ(frame.iq_source.measured_frame,1);
+    reply=command(&s,(neon_camera_command_t){.kind=NEON_CAMERA_CMD_RETURN,.generation=1,.frame=frame});CHECK_EQ(reply.result,NEON_CAMERA_OK);
+    shutdown_service(&s);vQueueDelete(s.compute_jobs);vQueueDelete(s.compute_results);
+}
 int main(void)
 {
     /* Exercise fixture attach/detach helpers too, then use real service hooks. */
     isp_mmio_t probe; mmio_init(&probe); fx1_isp_backend_port_t p=mmio_port(&probe);
     CHECK(p.attach(&probe)); p.detach(&probe);
+    RUN(automatic_iq_feedback_and_retry);
     RUN(stream_deadlines_without_raw_requests);
     RUN(service_compute_stop_lifetime);
     RUN(queue_saturation_stop_and_stale); RUN(lost_wakeup_coalescing_and_consumer_stop);

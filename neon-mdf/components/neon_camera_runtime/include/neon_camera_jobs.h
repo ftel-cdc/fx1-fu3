@@ -1,6 +1,7 @@
 #ifndef NEON_CAMERA_JOBS_H
 #define NEON_CAMERA_JOBS_H
 #include "neon_camera_3a.h"
+#include "neon_camera_iq.h"
 /* Owner owns pool/evidence/job accounting. Compute receives immutable envelopes,
  * owns the adapter/workspace exclusively, and returns values, never MMIO/I2C.
  * All storage, binaries and workspace survive active jobs, including STOP. */
@@ -27,10 +28,13 @@ typedef struct {
     fpt_3a_status_t library_status;
     fpt_3a_result_t proposal;
     neon_camera_capture_evidence_t capture;
+    const fpt_iq_profile_t *iq; /* Borrowed through explicit release_iq. */
+    fpt_iq_status_t iq_status;
 } neon_camera_compute_result_t;
 typedef struct {
     fpt_3a_config_t algorithm;
     void *workspace; size_t workspace_bytes;
+    void *iq_workspace; size_t iq_workspace_bytes;
     const void *sensor_bin, *tuning_bin;
     size_t sensor_bytes, tuning_bytes;
     uint32_t engines, timeout_ticks; /* uint32 modulo; 1..INT32_MAX. */
@@ -39,6 +43,11 @@ typedef struct {
     neon_camera_pipeline_config_t config;
     /* Compute worker only, after creation. No owner reads of adapter state. */
     neon_fpt_3a_adapter_t adapter;
+    neon_fpt_iq_adapter_t iq_adapter;
+    fpt_3a_info_t startup;
+    fpt_iq_profile_t iq_output; /* Exclusive compute scratch, pinned at dispatch. */
+    uint64_t iq_borrow_serial;
+    bool prepared;
     neon_camera_stats_pool_t pool;
     neon_isp_stats_sample_t scratch;
     neon_camera_capture_evidence_t captures[NEON_CAMERA_CAPTURE_RECORDS];
@@ -55,6 +64,9 @@ typedef struct {
     bool running, have_enqueued_frame;
 } neon_camera_pipeline_t;
 neon_camera_result_t neon_camera_pipeline_init(neon_camera_pipeline_t *, const neon_camera_pipeline_config_t *);
+/* Before worker creation; strict package mode, startup library defaults. */
+neon_camera_result_t neon_camera_pipeline_prepare(neon_camera_pipeline_t *,fpt_iq_profile_t *);
+neon_camera_result_t neon_camera_pipeline_release_iq(neon_camera_pipeline_t *,uint64_t serial);
 /* Owner only. Does not reset worker workspace while an old job is alive. */
 neon_camera_result_t neon_camera_pipeline_start(neon_camera_pipeline_t *, uint64_t generation, uint32_t epoch);
 void neon_camera_pipeline_stop(neon_camera_pipeline_t *);

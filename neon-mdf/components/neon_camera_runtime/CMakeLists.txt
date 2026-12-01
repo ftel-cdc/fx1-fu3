@@ -2,7 +2,7 @@ if(CONFIG_NEON_MDF_CAMERA_RUNTIME)
   add_library(neon_mdf_camera_runtime STATIC
     src/camera_runtime.c src/camera_config.c src/camera_events.c
     src/camera_scheduler.c src/camera_buffers.c src/camera_history.c
-    src/camera_jobs.c src/camera_recovery.c src/camera_controls.c src/camera_stats.c src/camera_profiles.c algorithms/fpt_3a_adapter.c)
+    src/camera_jobs.c src/camera_recovery.c src/camera_controls.c src/camera_stats.c src/camera_profiles.c src/camera_feedback.c algorithms/fpt_3a_adapter.c algorithms/fpt_iq_adapter.c)
   add_library(neon_mdf::camera_runtime ALIAS neon_mdf_camera_runtime)
   target_include_directories(neon_mdf_camera_runtime
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
