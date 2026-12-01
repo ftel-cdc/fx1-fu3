@@ -1,38 +1,22 @@
 #pragma once
 
-// ============================================================
-// VPFX1V2NPUTarget.h — identity + hardware specs of VP_FX1_V2.0
-// (SAURIA NPU MP1 V1.1 V4.5 "Neo Core Lite 32"). Header-only, core/ only.
-//
-// The SINGLE source of these numbers, shared by
-//   runtime : device/VP_FX1_V2.0/NPUV4Runtime.h        (: VPFX1V2NPUTarget, NPUDriver)
-//   toolkit : device/VP_FX1_V2.0/toolkit/VPFX1V2Backend.cpp
-//   analyse : device/VP_FX1_V2.0/analyse/EstimateVsMeasuredCLI.cpp
-// Same shape as device/qemu_mps3_an547/QEMUMPS3NPUTarget.h. The compiler's hardware
-// description (device/VP_FX1_V2.0/toolkit/hw_config/FX1_acc.json) is checked
-// against these values by vp_fx1_v2::HWConfig::load().
-// ============================================================
-
 #include "core/DeviceTarget.h"
 #include "core/NPUComponent.h"
 #include "core/NPU_ISA.h"
 #include <cstddef>
 #include <cstdint>
 
-namespace vp_fx1_v2 {
+namespace vp_fx1_v3 {
 
-// V4.5 SRAM banking — three physically separate buffers with independent
-// address windows. A single "total SRAM" figure is the wrong budget for any
-// per-tensor fit check: activations can only ever live in A, weights in B,
-// partial sums in C. See toolkit/hw_config/FX1_acc.json:memory_layout.
+// V4.7 SRAM banking — three physically separate buffers with independent
 constexpr size_t kSramABytes       = 161792u;   // 158 KiB — IFmap  (5056 x 32 B)
 constexpr size_t kSramBBytes       = 165888u;   // 162 KiB — weight (5184 x 32 B)
 constexpr size_t kSramCBytes       = 196608u;   // 192 KiB — psum   (1536 x 128 B)
 constexpr size_t kSramScratchBytes =  49152u;   //  48 KiB — RE/LUT, host-invisible
 constexpr size_t kSramTotalBytes   = kSramABytes + kSramBBytes + kSramCBytes + kSramScratchBytes;
-static_assert(kSramTotalBytes == 573440u, "V4.5 total SRAM must be 560 KiB");
+static_assert(kSramTotalBytes == 573440u, "V4.7 total SRAM must be 560 KiB");
 
-inline NPUHWSpecs makeVPFX1V2Specs() {
+inline NPUHWSpecs makeVPFX1V3Specs() {
     NPUHWSpecs specs{};
 
     // --- Architecture: 32x32 output-stationary systolic array ---
@@ -70,9 +54,9 @@ inline NPUHWSpecs makeVPFX1V2Specs() {
     return specs;
 }
 
-} // namespace vp_fx1_v2
+}
 
-class VPFX1V2Target : public DeviceTarget {
+class VPFX1V3Target : public DeviceTarget {
 public:
     const char* getName() const override { return "VP_FX1_V2.0"; }
     const char* getDescription() const override {
@@ -80,17 +64,17 @@ public:
     }
 };
 
-class VPFX1V2NPUTarget : public VPFX1V2Target, public NPUComponent {
+class VPFX1V3NPUTarget : public VPFX1V3Target, public NPUComponent {
 public:
-    NPUHWSpecs getNPUSpecs() const override { return vp_fx1_v2::makeVPFX1V2Specs(); }
+    NPUHWSpecs getNPUSpecs() const override { return vp_fx1_v3::makeVPFX1V3Specs(); }
 
     size_t getSRAMBudget(SramClass c) const override {
         switch (c) {
-        case SramClass::ACTIVATION: return vp_fx1_v2::kSramABytes;   // 158 KiB
-        case SramClass::WEIGHT:     return vp_fx1_v2::kSramBBytes;   // 162 KiB
-        case SramClass::PSUM:       return vp_fx1_v2::kSramCBytes;   // 192 KiB
+        case SramClass::ACTIVATION: return vp_fx1_v3::kSramABytes;   // 158 KiB
+        case SramClass::WEIGHT:     return vp_fx1_v3::kSramBBytes;   // 162 KiB
+        case SramClass::PSUM:       return vp_fx1_v3::kSramCBytes;   // 192 KiB
         }
-        return vp_fx1_v2::kSramTotalBytes;
+        return vp_fx1_v3::kSramTotalBytes;
     }
 
     // Compile-time mirror of what the runtime can encode natively. Anything not

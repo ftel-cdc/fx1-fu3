@@ -1,6 +1,6 @@
 # Reusable sources of the VP_FX1 runtime and device layer.
-# Included by device/VP_FX1_V2.0/Makefile and device/VP_FX1_C910/Makefile.
-# Expects FX1_DEV_DIR (pointing to device/VP_FX1_V2.0) and NEON_STUDIO_DIR.
+# Included by device/VP_FX1_V3.0/Makefile and device/VP_FX1_C910/Makefile.
+# Expects FX1_DEV_DIR (pointing to device/VP_FX1_V3.0) and NEON_STUDIO_DIR.
 
 FX1_RUNTIME_CXX_SRCS := \
     $(NEON_STUDIO_DIR)/runtime/loader/ModelLoader.cpp \

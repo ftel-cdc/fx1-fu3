@@ -1,30 +1,30 @@
 #pragma once
 
 // ============================================================
-// NPUV4Runtime (HAL Boundary for Bare-metal VP_FX1_V2.0)
+// NPUV4Runtime (HAL Boundary for Bare-metal VP_FX1_V3.0)
 //
 // Wraps the SAURIA NPU v4 FreeRTOS driver (npu_v4.h).
 // trigger() invokes npu_v4_gemm() directly without performing SW math.
 // ============================================================
 
 #include "core/NPU_ISA.h"
-#include "core/CpuDirectProgram.h"
+// #include "core/CpuDirectProgram.h"
 #include "core/DeviceTarget.h"
 #include "core/NPUComponent.h"
-#include "device/VP_FX1_V2.0/VPFX1V2NPUTarget.h"
+#include "VPFX1V3NPUTarget.h"
 #include "runtime/driver/NPUDriver.h"
 #include "runtime/loader/NPUModel.h"
 #include "hal/NPUV4OBPConfig.h"
-#include "CpuDirectExecutor.h"
-#include "CpuDirectCoherence.h"
+// #include "CpuDirectExecutor.h"
+// #include "CpuDirectCoherence.h"
 #include "FX1V42Regs.h"
 #include <cstddef>
 #include <cstdint>
 
-// Constants now live in VPFX1V2NPUTarget.h; old spelling kept for NPUV4Runtime.cpp.
-namespace fx1_v45 = vp_fx1_v2;
+// Constants now live in VPFX1V3NPUTarget.h; old spelling kept for NPUV4Runtime.cpp.
+namespace fx1_v47 = vp_fx1_v3;
 
-class NPUV4Runtime : public VPFX1V2NPUTarget, public NPUDriver {
+class NPUV4Runtime : public VPFX1V3NPUTarget, public NPUDriver {
 public:
     NPUV4Runtime() = default;
     virtual ~NPUV4Runtime() = default;
@@ -58,7 +58,7 @@ public:
     uint32_t readReg(uint32_t offset) override;
 
     bool isBusy() override;
-    const char* getDeviceName() const override { return "VP_FX1_V2.0"; }
+    const char* getDeviceName() const override { return "VP_FX1_V3.0"; }
 
     uint64_t readPerfTotalCycles()      const override;
     uint64_t readPerfSAActiveCycles()   const override;
@@ -91,11 +91,11 @@ public:
     NPUDriverStatus triggerHasLayerNorm();     // HAS_LAYERNORM: LAYERNORM on HasNpuTop (GvuTop lane LN)
     NPUDriverStatus triggerHasAttn();          // HAS_ATTN: per head mode-6 slices, FUSED_ATTN, mode-7 placement
     NPUDriverStatus triggerHasDma();           // HAS_DMA: DMA_TENSOR COPY / mode-6 SLICE / mode-7 CONCAT part
-    NPUDriverStatus triggerCpuDirect();        // CD_PROGRAM (0x0B): CpuDirect CDP stream executor
+    // NPUDriverStatus triggerCpuDirect();        // CD_PROGRAM (0x0B): CpuDirect CDP stream executor
 
     void syncOutputToSystemRam(const void* ptr, size_t bytes);
-    bool cdBooted() const { return cd_booted_; }
-    const CpuDirectExecutor& cdExecutor() const { return cd_exec_; }
+    // bool cdBooted() const { return cd_booted_; }
+    // const CpuDirectExecutor& cdExecutor() const { return cd_exec_; }
 
     // The 22 raw counters of NPU_V4.7_INTEGRATION.md "Raw V4.7 Performance Counters", same order
     // as NPU_PERF_* in bsp_ext/npu_v4_native_driver.h. snapPerf() returns the driver's per-job
@@ -133,11 +133,11 @@ private:
     NeonHasLayerNormInstr pending_has_ln_ = {};
     NeonHasAttnInstr      pending_has_attn_ = {};
     NeonHasDmaInstr       pending_has_dma_ = {};
-    NeonCdProgramInstr    pending_cd_ = {};
-    CpuDirectExecutor     cd_exec_;
-    CpuDirectCoherence    cd_coh_;
-    bool                  cd_booted_ = false;
-    bool                  frag_has_cd_ = false;
+    // NeonCdProgramInstr    pending_cd_ = {};
+    // CpuDirectExecutor     cd_exec_;
+    // CpuDirectCoherence    cd_coh_;
+    // bool                  cd_booted_ = false;
+    // bool                  frag_has_cd_ = false;
     FragmentBinding       active_binding_ = {};
     uint32_t has_dma_cpu_fallbacks_ = 0;            // HAS_DMA done by memcpy (span too large / push refused)
     const int8_t*   has_in_ptr_  = nullptr;         // its bound input tensor  [C][H][W]

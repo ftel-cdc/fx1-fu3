@@ -78,7 +78,7 @@ make run \
   RUNTIME_INPUT_RGB=vp_neon/result/runtime_input_rgb888.bin
 ```
 
-`run_vp.py` khởi chạy binary VP_FX1_V3.0 `fx1_soc` với tham số `--fw`; firmware, frame RGB và model được nạp từ các ELF segment. UART log và VP log trong `build/FX1_V3_RUNTIME/vp/`. Khi hoàn thành, log báo `PASS` và bản ghi `FRAGMENT_END` thành công cho mỗi fragment của graph và bản ghi `OUTPUT_OK` cho những output buffer. Runner sử dụng VP dump để hiển thị output tại vùng `CDC_ISP_OUT0`.
+`run_vp.py` khởi chạy binary VP_FX1_V3.0 `fx1_soc` với tham số `--fw`; firmware, frame RGB và model được nạp từ các ELF segment. UART log và VP log trong `build/FX1_V3_RUNTIME/vp/`. Khi hoàn thành, log báo `PASS`, `FRAGMENT_END` thành công cho mỗi fragment của graph và `OUTPUT_OK`.
 
 ## Trạng thái
 

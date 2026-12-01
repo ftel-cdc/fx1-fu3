@@ -64,7 +64,7 @@ static void validateV45Specs() {
     assert(s.dram_bandwidth_gbps  > 0.f && "dram_bw == 0 -> every layer classified UNKNOWN");
     assert(s.sram_size_bytes      > 0u  && "sram == 0 -> weight_fits_sram always false");
     assert(s.matrix_block.sa.rows == 32 && s.matrix_block.sa.cols == 32);
-    assert(s.sram_size_bytes == fx1_v45::kSramTotalBytes);
+    assert(s.sram_size_bytes == fx1_v47::kSramTotalBytes);
 }
 
 NPUDriverStatus NPUV4Runtime::open() {
@@ -104,9 +104,9 @@ NPUDriverStatus NPUV4Runtime::open() {
   uart_puts("[NPUV4Runtime] OBP-A channel mode: ");
   uart_puts(kObpChannelModeName);
   uart_puts("\r\n");
-  cd_coh_.reset();
-  cd_coh_.setStats(cd_exec_.statsPtr());
-  cd_booted_ = false;
+  // cd_coh_.reset();
+  // cd_coh_.setStats(cd_exec_.statsPtr());
+  // cd_booted_ = false;
   uart_puts("[NPUV4Runtime] open succeeded\r\n");
   return NPUDriverStatus::OK;
 }
@@ -291,13 +291,14 @@ NPUDriverStatus NPUV4Runtime::writeInstructionEx(const void *instr_bytes,
   // Whole-layer conv on HasNpuTop: keep the instruction and the fragment's bound
   // tensors (OperandBinder::bindTensors set tensors[].data, as the FC path relies on).
   if (op == NeonOpcode::CD_PROGRAM) {
-    if (size < sizeof(NeonCdProgramInstr)) return NPUDriverStatus::ERROR_INVALID_ADDR;
-    pending_cd_ = *static_cast<const NeonCdProgramInstr *>(instr_bytes);
-    has_in_ptr_  = (current_model_ && input_idx < current_model_->tensors.size())
-        ? static_cast<const int8_t *>(current_model_->tensors[input_idx].data) : nullptr;
-    has_out_ptr_ = (current_model_ && output_idx < current_model_->tensors.size())
-        ? static_cast<int8_t *>(current_model_->tensors[output_idx].data) : nullptr;
-    return NPUDriverStatus::OK;
+    // if (size < sizeof(NeonCdProgramInstr)) return NPUDriverStatus::ERROR_INVALID_ADDR;
+    // pending_cd_ = *static_cast<const NeonCdProgramInstr *>(instr_bytes);
+    // has_in_ptr_  = (current_model_ && input_idx < current_model_->tensors.size())
+    //     ? static_cast<const int8_t *>(current_model_->tensors[input_idx].data) : nullptr;
+    // has_out_ptr_ = (current_model_ && output_idx < current_model_->tensors.size())
+    //     ? static_cast<int8_t *>(current_model_->tensors[output_idx].data) : nullptr;
+    // return NPUDriverStatus::OK;
+    return NPUDriverStatus::ERROR_UNSUPPORTED_OP;
   }
   if (op == NeonOpcode::HAS_CONV2D) {
     if (size < sizeof(NeonHasConv2DInstr)) return NPUDriverStatus::ERROR_INVALID_ADDR;
@@ -2108,75 +2109,78 @@ NPUDriverStatus NPUV4Runtime::triggerHasDma() {
 }
 
 void NPUV4Runtime::syncOutputToSystemRam(const void *ptr, size_t bytes) {
-  if (!cd_booted_ || !ptr || bytes == 0) return;
-  cd_coh_.ensureSysValid(fx1_npu_addr32(ptr), static_cast<uint32_t>(bytes));
+  // if (!cd_booted_ || !ptr || bytes == 0) return;
+  // cd_coh_.ensureSysValid(fx1_npu_addr32(ptr), static_cast<uint32_t>(bytes));
+  (void)ptr;
+  (void)bytes;
 }
 
-NPUDriverStatus NPUV4Runtime::triggerCpuDirect() {
-  const NeonCdProgramInstr &c = pending_cd_;
-  if (c.prog_bytes < 16) {
-    return NPUDriverStatus::ERROR_INVALID_ADDR;
-  }
-  const uint32_t *prog_ptr = nullptr;
-  if (!current_model_ || !current_model_->weight_buffer ||
-      c.prog_offset + c.prog_bytes > current_model_->weight_buffer_size) {
-    return NPUDriverStatus::ERROR_INVALID_ADDR;
-  }
-  const uint8_t *wb = static_cast<const uint8_t *>(current_model_->weight_buffer);
-  prog_ptr = reinterpret_cast<const uint32_t *>(wb + c.prog_offset);
-  if (c.prog_bytes < 16 || prog_ptr[1] != NEON_CDP_MAGIC) {
-    uart_puts("[NPUV4Runtime] ERROR: CD_PROGRAM bad CDP magic\r\n");
-    return NPUDriverStatus::ERROR_INVALID_ADDR;
-  }
-  if (!has_in_ptr_ || !has_out_ptr_) {
-    return NPUDriverStatus::ERROR_INVALID_ADDR;
-  }
+// NPUDriverStatus NPUV4Runtime::triggerCpuDirect() {
+//   const NeonCdProgramInstr &c = pending_cd_;
+//   if (c.prog_bytes < 16) {
+//     return NPUDriverStatus::ERROR_INVALID_ADDR;
+//   }
+//   const uint32_t *prog_ptr = nullptr;
+//   if (!current_model_ || !current_model_->weight_buffer ||
+//       c.prog_offset + c.prog_bytes > current_model_->weight_buffer_size) {
+//     return NPUDriverStatus::ERROR_INVALID_ADDR;
+//   }
+//   const uint8_t *wb = static_cast<const uint8_t *>(current_model_->weight_buffer);
+//   prog_ptr = reinterpret_cast<const uint32_t *>(wb + c.prog_offset);
+//   if (c.prog_bytes < 16 || prog_ptr[1] != NEON_CDP_MAGIC) {
+//     uart_puts("[NPUV4Runtime] ERROR: CD_PROGRAM bad CDP magic\r\n");
+//     return NPUDriverStatus::ERROR_INVALID_ADDR;
+//   }
+//   if (!has_in_ptr_ || !has_out_ptr_) {
+//     return NPUDriverStatus::ERROR_INVALID_ADDR;
+//   }
 
-  if (!cd_booted_) {
-    cd_exec_.boot();
-    cd_booted_ = true;
-  }
+//   if (!cd_booted_) {
+//     cd_exec_.boot();
+//     cd_booted_ = true;
+//   }
 
-  const uint32_t wb_addr  = fx1_npu_addr32(wb);
-  const uint32_t in0_addr = fx1_npu_addr32(has_in_ptr_);
-  const uint32_t in1_addr = operand_b_base_ ? fx1_npu_addr32(operand_b_base_) : 0u;
-  const uint32_t out_addr = fx1_npu_addr32(has_out_ptr_);
+//   const uint32_t wb_addr  = fx1_npu_addr32(wb);
+//   const uint32_t in0_addr = fx1_npu_addr32(has_in_ptr_);
+//   const uint32_t in1_addr = operand_b_base_ ? fx1_npu_addr32(operand_b_base_) : 0u;
+//   const uint32_t out_addr = fx1_npu_addr32(has_out_ptr_);
 
-  CpuDirectExecutor::Bases b{};
-  b.sp[CDP_SPACE_LOCAL]  = 0u;
-  b.sp[CDP_SPACE_CONST]  = wb_addr + static_cast<uint32_t>(c.const_offset);
-  b.sp[CDP_SPACE_STAGE]  = static_cast<uint32_t>(FX1_HAS_WIN_BASE);
-  b.sp[CDP_SPACE_IN0]    = in0_addr + c.in0_offset;
-  b.sp[CDP_SPACE_IN1]    = (c.flags & 1u) ? (in1_addr + c.in1_offset) : 0u;
-  b.sp[CDP_SPACE_OUT]    = out_addr + c.out_offset;
-  b.sp[CDP_SPACE_ROWSTK] = static_cast<uint32_t>(FX1_HAS_WIN_BASE) + 0x40000u;
+//   CpuDirectExecutor::Bases b{};
+//   b.sp[CDP_SPACE_LOCAL]  = 0u;
+//   b.sp[CDP_SPACE_CONST]  = wb_addr + static_cast<uint32_t>(c.const_offset);
+//   b.sp[CDP_SPACE_STAGE]  = static_cast<uint32_t>(FX1_HAS_WIN_BASE);
+//   b.sp[CDP_SPACE_IN0]    = in0_addr + c.in0_offset;
+//   b.sp[CDP_SPACE_IN1]    = (c.flags & 1u) ? (in1_addr + c.in1_offset) : 0u;
+//   b.sp[CDP_SPACE_OUT]    = out_addr + c.out_offset;
+//   b.sp[CDP_SPACE_ROWSTK] = static_cast<uint32_t>(FX1_HAS_WIN_BASE) + 0x40000u;
 
-  if (c.const_bytes > 0) {
-    cd_coh_.ensureConstValid(b.sp[CDP_SPACE_CONST], c.const_bytes);
-  }
-  if (c.in0_bytes > 0) {
-    cd_coh_.ensureModelValid(b.sp[CDP_SPACE_IN0], c.in0_bytes);
-  }
-  if ((c.flags & 1u) && b.sp[CDP_SPACE_IN1] != 0u && c.in1_bytes > 0) {
-    cd_coh_.ensureModelValid(b.sp[CDP_SPACE_IN1], c.in1_bytes);
-  }
-  if (c.flags & 2u) {
-    cd_coh_.ensureDramSized(b.sp[CDP_SPACE_STAGE], 0x40000u);
-  }
-  if (c.out_bytes > 0) {
-    cd_coh_.ensureDramSized(b.sp[CDP_SPACE_OUT], c.out_bytes);
-  }
+//   if (c.const_bytes > 0) {
+//     cd_coh_.ensureConstValid(b.sp[CDP_SPACE_CONST], c.const_bytes);
+//   }
+//   if (c.in0_bytes > 0) {
+//     cd_coh_.ensureModelValid(b.sp[CDP_SPACE_IN0], c.in0_bytes);
+//   }
+//   if ((c.flags & 1u) && b.sp[CDP_SPACE_IN1] != 0u && c.in1_bytes > 0) {
+//     cd_coh_.ensureModelValid(b.sp[CDP_SPACE_IN1], c.in1_bytes);
+//   }
+//   if (c.flags & 2u) {
+//     cd_coh_.ensureDramSized(b.sp[CDP_SPACE_STAGE], 0x40000u);
+//   }
+//   if (c.out_bytes > 0) {
+//     cd_coh_.ensureDramSized(b.sp[CDP_SPACE_OUT], c.out_bytes);
+//   }
 
-  const int rc = cd_exec_.run(c, prog_ptr, b, &cd_coh_);
-  if (rc == 0 && c.out_bytes > 0) {
-    cd_coh_.markModelDirty(b.sp[CDP_SPACE_OUT], c.out_bytes);
-  }
-  return rc ? NPUDriverStatus::ERROR_DEVICE_BUSY : NPUDriverStatus::OK;
-}
+//   const int rc = cd_exec_.run(c, prog_ptr, b, &cd_coh_);
+//   if (rc == 0 && c.out_bytes > 0) {
+//     cd_coh_.markModelDirty(b.sp[CDP_SPACE_OUT], c.out_bytes);
+//   }
+//   return rc ? NPUDriverStatus::ERROR_DEVICE_BUSY : NPUDriverStatus::OK;
+// }
 
 NPUDriverStatus NPUV4Runtime::trigger() {
   if (last_op_ == NeonOpcode::CD_PROGRAM)
-    return triggerCpuDirect();
+    // return triggerCpuDirect();
+    return NPUDriverStatus::ERROR_UNSUPPORTED_OP;
   if (last_op_ == NeonOpcode::HAS_CONV2D)
     return triggerHasConv();
   if (last_op_ == NeonOpcode::HAS_ELEMWISE)

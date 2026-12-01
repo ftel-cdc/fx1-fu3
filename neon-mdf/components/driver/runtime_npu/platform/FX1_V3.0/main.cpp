@@ -1,5 +1,5 @@
 // ============================================================
-// VP_FX1_V2.0 Bare-metal Neon Studio Application Entry Point
+// VP_FX1_V3.0 Bare-metal Neon Studio Application Entry Point
 //
 // Platform glue only: memory regions, test vectors, UART report, verdict.
 // Model execution (fragment order, tensor arena, operand binding, dispatch)
@@ -301,7 +301,7 @@ static void neon_eval_task(void* params) {
   img.frag_golden = nullptr;
   img.frag_golden_size = 0;
 #endif
-  img.banner = "VP_FX1_V2.0";
+  img.banner = "VP_FX1_V3.0";
 
   static NPUV4Runtime runtime;
   if (runtime.open() != NPUDriverStatus::OK) {

@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Out-of-tree build for Neon Studio VP_FX1_V2.0 bare-metal firmware.
+# Out-of-tree build for Neon Studio VP_FX1_V3.0 bare-metal firmware.
 # Builds without modifying any files inside fx1_vp/neon_studio/fx1_vp/
 
 PACKAGE_DIR     := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 NEON_STUDIO_DIR := $(abspath $(PACKAGE_DIR)/../..)
-VP_SDK_DIR      := $(NEON_STUDIO_DIR)/third_party/fx1/sw/bootloader/sources/VP_FX1_V2.0
+VP_SDK_DIR      := $(NEON_STUDIO_DIR)/third_party/fx1/sw/bootloader/sources/VP_FX1_V3.0
 LOGGED_DIR      := $(abspath $(NEON_STUDIO_DIR)/../LOGGED)
 OUTPUT_DIR      := $(PACKAGE_DIR)/build
 

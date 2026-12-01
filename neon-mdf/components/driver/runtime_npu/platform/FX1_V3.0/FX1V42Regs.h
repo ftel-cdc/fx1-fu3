@@ -9,9 +9,9 @@
 // Aperture: 1 MiB (0x10200000..0x102FFFFF)
 // ============================================================
 
-#ifndef CDC_NPU0_BASE
-#define CDC_NPU0_BASE 0x10200000UL
-#endif
+// #ifndef CDC_NPU0_BASE
+// #define CDC_NPU0_BASE 0x10200000UL
+// #endif
 
 // ============================================================
 // SAURIA V4.5 "Neo Core Lite 32" geometry.
