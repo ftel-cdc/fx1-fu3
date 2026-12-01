@@ -76,3 +76,12 @@ target_link_options(runtime_npu_app PRIVATE
   "-T${CMAKE_CURRENT_SOURCE_DIR}/runtime_model_blob.ld")
 set_property(TARGET runtime_npu_app APPEND PROPERTY LINK_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/runtime_model_blob.ld")
+
+add_custom_target(run
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/run_vp.py"
+    --firmware "$<TARGET_FILE:runtime_npu_app>"
+    --model "${NEON_MODEL_NSM}"
+    --input-rgb "${RUNTIME_INPUT_RGB}"
+  DEPENDS runtime_npu_app
+  USES_TERMINAL
+  COMMENT "Running runtime_npu_app on VP_FX1_V3.0")

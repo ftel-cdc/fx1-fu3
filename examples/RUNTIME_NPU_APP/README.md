@@ -61,9 +61,10 @@ Model được nhúng trực tiếp trong ELF dưới dạng load segment tại 
 Chỉ build firmware, không chạy inference:
 ```bash
 cd fx1-fu3/examples/RUNTIME_NPU_APP
-make all \
-  MODEL_NSM=fx1-fu3/examples/RUNTIME_NPU_APP/models/yolov8n_full_integer_quant.nsm \
-  RUNTIME_INPUT_RGB=vp_neon/result/runtime_input_rgb888.bin
+cmake --preset FX1_V3 \
+  -DNEON_MODEL_NSM=fx1-fu3/examples/RUNTIME_NPU_APP/models/yolov8n_full_integer_quant.nsm \
+  -DRUNTIME_INPUT_RGB=vp_neon/result/runtime_input_rgb888.bin
+cmake --build --preset FX1_V3 --target runtime_npu_app
 ```
 
 File ELF được tạo tại `build/FX1_V3_RUNTIME/runtime_npu_app.elf`. Linker đặt `.runtime_input_rgb` tại `0x81000000` và `.model_blob` tại `0x8C000000` `embed_runtime_input.py` yêu cầu dữ liệu đầu vào đúng kích thước 640x640x3 byte; linker cũng kiểm tra giới hạn của input và BLOB model 48 MiB.
@@ -73,12 +74,14 @@ File ELF được tạo tại `build/FX1_V3_RUNTIME/runtime_npu_app.elf`. Linker
 Build firmware và chạy inference trên Virtuall Platform:
 ```bash
 cd fx1-fu3/examples/RUNTIME_NPU_APP
-make run \
-  MODEL_NSM=fx1-fu3/examples/RUNTIME_NPU_APP/models/yolov8n_full_integer_quant.nsm \
-  RUNTIME_INPUT_RGB=vp_neon/result/runtime_input_rgb888.bin
+cmake --build --preset FX1_V3 --target run
 ```
 
 `run_vp.py` khởi chạy binary VP_FX1_V3.0 `fx1_soc` với tham số `--fw`; firmware, frame RGB và model được nạp từ các ELF segment. UART log và VP log trong `build/FX1_V3_RUNTIME/vp/`. Khi hoàn thành, log báo `PASS`, `FRAGMENT_END` thành công cho mỗi fragment của graph và `OUTPUT_OK`.
+
+```bash
+cmake --build --preset FX1_V3 --target clean
+```
 
 ## Trạng thái
 
