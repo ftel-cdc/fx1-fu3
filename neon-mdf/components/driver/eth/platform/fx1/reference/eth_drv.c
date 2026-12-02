@@ -92,7 +92,7 @@ int eth_cfg_check(const eth_hal_t *hal, const eth_cfg_t *cfg)
     if (n == 0 || n > ETH_DRV_MAX_RING) return ETH_E_CFG;
     if ((cfg->tx_ring | cfg->rx_ring) & 15u) return ETH_E_CFG;          /* 16-byte descriptors */
     if ((uint64_t)cfg->rx_lead + 1514u > cfg->buf_stride) return ETH_E_CFG;   /* RX_BUF_SIZE 1514 */
-    if (cfg->buf_stride < 1514u) return ETH_E_CFG;                      /* any transmit frame */
+    if ((uint64_t)cfg->tx_lead + 1514u > cfg->buf_stride) return ETH_E_CFG; /* any transmit frame */
     if (cfg->phy_addr < -1 || cfg->phy_addr > 31) return ETH_E_CFG;
     if (cfg->int_en & (ETH_INT_RAW_TX_BUF_UNAVAIL_MASK | 0x40u | 0xFFFFFF00u)) return ETH_E_CFG;
     const uint64_t win_lo = cfg->dma_base;
@@ -199,14 +199,29 @@ int eth_init(eth_dev_t *d, const eth_hal_t *hal, const eth_cfg_t *cfg)
 
 int eth_send(eth_dev_t *d, const void *frame, uint32_t len)
 {
-    if (len == 0 || len > 1514 || len > d->cfg.buf_stride) return ETH_E_LEN;
+    const eth_seg_t seg = {frame, len};
+    return eth_sendv(d, &seg, 1);
+}
+
+int eth_sendv(eth_dev_t *d, const eth_seg_t *seg, uint32_t count)
+{
+    uint32_t len = 0;
+    for (uint32_t k = 0; k < count; k++) {
+        if (seg[k].len > 1514u) return ETH_E_LEN;
+        len += seg[k].len;
+    }
+    if (len == 0 || len > 1514 || len + d->cfg.tx_lead > d->cfg.buf_stride) return ETH_E_LEN;
     if (d->tx_head - d->tx_tail >= d->cfg.ring_len) {
         eth_tx_reclaim(d);
         if (d->tx_head - d->tx_tail >= d->cfg.ring_len) return ETH_E_FULL;
     }
     const uint32_t i = d->tx_head;
-    const uint32_t buf = d->cfg.tx_buf + d->cfg.buf_stride * (i % d->cfg.ring_len);
-    d->hal.mem_wr(d->hal.ctx, buf, frame, len);
+    const uint32_t buf = d->cfg.tx_buf + d->cfg.buf_stride * (i % d->cfg.ring_len) + d->cfg.tx_lead;
+    uint32_t at = buf;
+    for (uint32_t k = 0; k < count; k++) {
+        if (seg[k].len) d->hal.mem_wr(d->hal.ctx, at, seg[k].data, seg[k].len);
+        at += seg[k].len;
+    }
     w32(d, txd(d, i) + 8, buf);                                 /* DES2 */
     w32(d, txd(d, i) + 4, DES1_FS | DES1_LS | len);             /* DES1 */
     w32(d, txd(d, i), DES0_OWN);                                /* OWN last */
@@ -232,22 +247,38 @@ int eth_tx_reclaim(eth_dev_t *d)
 
 int eth_recv(eth_dev_t *d, void *buf, uint32_t max, uint32_t *des0)
 {
+    uint32_t at, len, w;
+    if (!eth_recv_peek(d, &at, &len, &w)) return 0;
+    if (des0) *des0 = w;
+    const int axi_err = (w & 0x00020000u) != 0;
+    if (len > max) len = max;
+    if (len) d->hal.mem_rd(d->hal.ctx, at, buf, len);
+    eth_recv_release(d);
+    return axi_err ? -1 : (int)len;
+}
+
+int eth_recv_peek(eth_dev_t *d, uint32_t *buf, uint32_t *len, uint32_t *des0)
+{
     const uint32_t i = d->rx_head;
     const uint32_t w = r32(d, rxd(d, i));
     if (w & DES0_OWN) return 0;
-    uint32_t len = w & 0xFFFFu;
-    if (des0) *des0 = w;
+    uint32_t n = w & 0xFFFFu;
     if (w & 0x00070000u) d->rx_errors++;
     /* RX_DATA_WR_ERR (DES0[17]): LENGTH is undefined (MAS Table 6-29 row 7); no data */
-    const int axi_err = (w & 0x00020000u) != 0;
-    if (axi_err) len = 0;
-    if (len > max) len = max;
-    if (len) d->hal.mem_rd(d->hal.ctx, rxb(d, i), buf, len);
-    w32(d, rxd(d, i), DES0_OWN);                                /* return it, DES2 unchanged */
+    if (w & 0x00020000u) n = 0;
+    if (n > d->cfg.buf_stride - d->cfg.rx_lead) n = d->cfg.buf_stride - d->cfg.rx_lead;
+    *buf = rxb(d, i);
+    *len = n;
+    *des0 = w;
+    return 1;
+}
+
+void eth_recv_release(eth_dev_t *d)
+{
+    w32(d, rxd(d, d->rx_head), DES0_OWN);                       /* return it, DES2 unchanged */
     d->rx_head++;
     d->rx_done++;
     WR(ETH_DMA_RX_POLL, ETH_DMA_RX_POLL_POLL_MASK);             /* mandatory (MAS 9.3.2) */
-    return axi_err ? -1 : (int)len;
 }
 
 /* Kept for the original examples: clears DONE only. A FreeRTOS ISR uses

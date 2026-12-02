@@ -196,6 +196,31 @@ neon_status_t neon_eth_transmit(neon_eth_handle_t *handle, const uint8_t *frame,
     return eth_status(fx1_eth_send(&handle->mac, frame, size_bytes));
 }
 
+/** @copydoc neon_eth_transmit_segments */
+neon_status_t neon_eth_transmit_segments(neon_eth_handle_t *handle, const neon_eth_segment_t *segments,
+                                         uint32_t count) {
+    if (!eth_valid(handle) || segments == NULL || count == 0U || count > NEON_ETH_TX_SEGMENTS_MAX) {
+        return NEON_INVALID_PARAM;
+    }
+    eth_seg_t pieces[NEON_ETH_TX_SEGMENTS_MAX];
+    uint32_t size_bytes = 0U;
+    for (uint32_t i = 0U; i < count; ++i) {
+        if (segments[i].data == NULL && segments[i].size_bytes != 0U) {
+            return NEON_INVALID_PARAM;
+        }
+        if (segments[i].size_bytes > NEON_ETH_FRAME_MAX_BYTES) {
+            return NEON_INVALID_PARAM;
+        }
+        pieces[i].data = segments[i].data;
+        pieces[i].len = segments[i].size_bytes;
+        size_bytes += segments[i].size_bytes;
+    }
+    if (size_bytes < NEON_ETH_FRAME_MIN_BYTES || size_bytes > NEON_ETH_FRAME_MAX_BYTES) {
+        return NEON_INVALID_PARAM;
+    }
+    return eth_status(fx1_eth_sendv(&handle->mac, pieces, count));
+}
+
 /** @copydoc neon_eth_process */
 neon_status_t neon_eth_process(neon_eth_handle_t *handle, uint32_t *next_poll_ms) {
     if (!eth_valid(handle) || next_poll_ms == NULL) {

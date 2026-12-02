@@ -45,6 +45,7 @@ log/
 __pycache__/
 *.py[cod]
 sdkconfig.old
+sdkconfig.*.old
 
 # Existing branch-specific outputs
 /examples/Blinky/build

@@ -14,15 +14,16 @@ target_link_libraries(net_lan PRIVATE neon_mdf::net)
 target_compile_options(net_lan PRIVATE -Wall -Wextra)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-if(NEON_MDF_TARGET STREQUAL "FX1_FPGA")
-  # Upload through the fx1_v2_fpga UART monitor and capture the run (README, "FPGA").
+if(NEON_MDF_TARGET MATCHES "^FX1_FPGA")
+  # Upload through the fx1_v2_fpga UART monitor (FX1_FPGA_SYSRAM: through the stage-2 loader) and
+  # capture the run (README, "FPGA").
   set(NET_LAN_FPGA_PORT "/dev/ttyUSB0" CACHE STRING "UART0 of the VP1902 board (monitor console)")
   add_custom_target(run-fpga
     COMMAND ${Python3_EXECUTABLE} ${NEON_MDF_PATH}/tools/fx1_fpga/fx1_fpga_uart.py
-      --port ${NET_LAN_FPGA_PORT} run $<TARGET_FILE:net_lan>.bin
-      --log ${CMAKE_CURRENT_BINARY_DIR}/fpga/console.log --until "FX1 APP EXIT"
-      --timeout-s 900
-    DEPENDS net_lan
+      --port ${NET_LAN_FPGA_PORT} --log ${CMAKE_CURRENT_BINARY_DIR}/fpga/console.log
+      run $<TARGET_FILE:net_lan> --loader $<TARGET_FILE:fx1_fpga_loader>
+      --until "FX1 APP EXIT" --timeout-s 900
+    DEPENDS net_lan fx1_fpga_loader
     USES_TERMINAL VERBATIM
   )
 else()

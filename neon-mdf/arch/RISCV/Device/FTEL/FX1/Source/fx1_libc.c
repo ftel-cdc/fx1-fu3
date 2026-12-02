@@ -4,27 +4,81 @@
 #include <stddef.h>
 #include <stdint.h>
 
-void* memset(void* dst, int c, size_t n)
+/* Word and halfword views of byte buffers (no strict-aliasing assumption). */
+typedef uint32_t __attribute__((may_alias)) fx1_word_t;
+typedef uint16_t __attribute__((may_alias)) fx1_half_t;
+
+/* Keep GCC from turning the loops below back into memcpy/memset calls. */
+#define FX1_LIBC_LOOP __attribute__((optimize("no-tree-loop-distribute-patterns")))
+
+/* Forward copy by 32-bit words when both pointers share their alignment
+ * modulo 4, by halfwords when they share it modulo 2, else by bytes. Every
+ * load/store without a cache is a bus access (FPGA: about 20 cycles), so word
+ * accesses cut a frame copy by about four. Safe for overlapping buffers with
+ * dst < src (memmove). */
+static FX1_LIBC_LOOP void copy_forward(unsigned char* d, const unsigned char* s, size_t n)
+{
+    const uintptr_t skew = (uintptr_t)d ^ (uintptr_t)s;
+    if (n >= 8u && (skew & 3u) == 0u) {
+        while (((uintptr_t)d & 3u) != 0u) {
+            *d++ = *s++;
+            --n;
+        }
+        fx1_word_t* dw = (fx1_word_t*)(void*)d;
+        const fx1_word_t* sw = (const fx1_word_t*)(const void*)s;
+        for (; n >= 16u; n -= 16u, dw += 4, sw += 4) {
+            const uint32_t w0 = sw[0], w1 = sw[1], w2 = sw[2], w3 = sw[3];
+            dw[0] = w0;
+            dw[1] = w1;
+            dw[2] = w2;
+            dw[3] = w3;
+        }
+        for (; n >= 4u; n -= 4u) *dw++ = *sw++;
+        d = (unsigned char*)dw;
+        s = (const unsigned char*)sw;
+    } else if (n >= 8u && (skew & 1u) == 0u) {
+        if (((uintptr_t)d & 1u) != 0u) {
+            *d++ = *s++;
+            --n;
+        }
+        fx1_half_t* dh = (fx1_half_t*)(void*)d;
+        const fx1_half_t* sh = (const fx1_half_t*)(const void*)s;
+        for (; n >= 2u; n -= 2u) *dh++ = *sh++;
+        d = (unsigned char*)dh;
+        s = (const unsigned char*)sh;
+    }
+    while (n--) *d++ = *s++;
+}
+
+FX1_LIBC_LOOP void* memset(void* dst, int c, size_t n)
 {
     unsigned char* d = dst;
+    if (n >= 8u) {
+        while (((uintptr_t)d & 3u) != 0u) {
+            *d++ = (unsigned char)c;
+            --n;
+        }
+        const uint32_t w = 0x01010101u * (unsigned char)c;
+        fx1_word_t* dw = (fx1_word_t*)(void*)d;
+        for (; n >= 4u; n -= 4u) *dw++ = w;
+        d = (unsigned char*)dw;
+    }
     while (n--) *d++ = (unsigned char)c;
     return dst;
 }
 
 void* memcpy(void* restrict dst, const void* restrict src, size_t n)
 {
-    unsigned char* d = dst;
-    const unsigned char* s = src;
-    while (n--) *d++ = *s++;
+    copy_forward(dst, src, n);
     return dst;
 }
 
-void* memmove(void* dst, const void* src, size_t n)
+FX1_LIBC_LOOP void* memmove(void* dst, const void* src, size_t n)
 {
     unsigned char* d = dst;
     const unsigned char* s = src;
     if (d < s) {
-        while (n--) *d++ = *s++;
+        copy_forward(d, s, n);
     } else {
         d += n;
         s += n;

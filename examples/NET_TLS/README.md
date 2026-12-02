@@ -24,7 +24,7 @@ lwIP (`CONFIG_NEON_MDF_NET_NO_SYS`), polled, no FreeRTOS:
 | Kconfig | Servers | Where |
 |---|---|---|
 | default (self test) | built into the example on its own address: a minimal HTTPS server (:443) and a minimal MQTT 3.1.1 broker (:8883, CONNECT/SUBSCRIBE/PUBLISH/PINGREQ/DISCONNECT, one client) with the TEST ONLY PKI of `Src/test_pki.c` (root RSA-2048 → server ECDSA P-256 `fx1-tls.test`) | VP `--eth-peer loopback`: every byte through MAC, DMA, PHY and back |
-| `NET_TLS_REMOTE=y` | defaults: MQTT `broker.emqx.io:8883` (EMQX public broker), HTTPS `https://assets.emqx.com/data/broker.emqx.io-ca.crt`, CA `certs/broker.emqx.io-ca.crt` (DigiCert Global Root CA, as published by EMQX), topic `fx1/net_tls/<client id>`; all in Kconfig | a board with Internet access and enough executable memory |
+| `NET_TLS_REMOTE=y` | defaults: MQTT `broker.emqx.io:8883` (EMQX public broker), HTTPS `https://assets.emqx.com/data/broker.emqx.io-ca.crt`, CA `certs/broker.emqx.io-ca.crt` (DigiCert Global Root CA, as published by EMQX), topic `fx1/net_tls/<client id>`; all in Kconfig | a board with Internet access and enough executable memory (`sdkconfig.FX1_FPGA_SYSRAM`) |
 
 ```sh
 cmake --preset FX1 -DNEON_FX1_VP_EXECUTABLE=/path/to/fx1_soc
@@ -60,12 +60,27 @@ the FPGA or silicon (VP: instructions fetched from DDR, no cache, about 1 MIPS o
 
 ## FPGA
 
-Not runnable on the current fx1_v2_fpga Ethernet image: the application must fit 48 KiB of ISRAM
-(`neon-mdf/guide/FX1_FPGA.md`), the TLS client build (remote mode, `-Os`, RV32IMC) is about
-180 KiB (`.text` 147 KiB, `.rodata` 31 KiB; mbedTLS ~97 KiB, lwIP ~42 KiB). It needs an FPGA image
-with about 256 KiB of executable memory: the CVA6 ISRAM backed over its whole decode with the
-monitor's application window enlarged, or the shared SYSRAM (`0xC0000000`) made executable in the
-CVA6 PMA. `cmake --preset FX1_FPGA` warns and the link stops at the size ASSERT.
+Target `FX1_FPGA_SYSRAM` (`neon-mdf/guide/FX1_FPGA.md`): the image (192 844 bytes, remote mode,
+`-Os`, RV32IMC; mbedTLS ~97 KiB, lwIP ~42 KiB) is linked at the shared SYSRAM `0xC0000000` and loaded
+by the stage-2 loader `fx1_fpga_loader` through the UART monitor. Its configuration is
+`sdkconfig.FX1_FPGA_SYSRAM` (remote mode with the defaults above; static `172.27.54.12/26`, gateway
+`172.27.54.10`, DNS `8.8.8.8`, as `NET_MQTT`); `sdkconfig` stays the VP self test.
+
+```sh
+cmake --preset FX1_FPGA_SYSRAM
+cmake --build --preset FX1_FPGA_SYSRAM --target run-fpga     # loader + image (about 18 s at 115200) + run
+```
+
+Status 2026-12-02, PDI `eth_0122_0212` (fx1_v2_fpga `a721f4b`, SYSRAM 4 MiB, DDR4 256 MiB): the image
+loads and its CRC32 matches, then the loader's execute check traps with `mcause 1` and it returns to
+the monitor (`FX1 APP EXIT 00053333`): the CVA6 of that image executes from its ISRAM only. TLS runs
+on the board once the FPGA image lets the CPU execute from SYSRAM (CVA6 execute regions), with no
+change here. Crypto measured on that CPU (code in ISRAM): RSA-2048 public 625 ms, ECDH P-256
+400 + 1137 ms; an ECDHE-RSA handshake with EMQX needs about 4 s of computation from ISRAM, about
+twice from SYSRAM, under EMQX's default 15 s handshake timeout.
+
+The 48 KiB target `FX1_FPGA` cannot hold it: `cmake --preset FX1_FPGA` warns and the link stops at
+the size ASSERT. MQTT without TLS on that target: `examples/NET_MQTT`.
 
 ## Limits (bring-up)
 

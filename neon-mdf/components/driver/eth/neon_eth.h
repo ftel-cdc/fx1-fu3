@@ -2,8 +2,9 @@
  * @file neon_eth.h
  * @brief Ethernet MAC frame I/O and PHY link management, independent of an OS or TCP/IP stack.
  * @details One serialized owner on hart 0 calls every API except irq_handler.
- * RX callbacks run inside process(), borrow the frame until return and must not
- * reenter the driver. TX copies the frame before returning. No heap allocation.
+ * RX callbacks run inside process(), borrow the frame (in the DMA buffer) until
+ * return and must not reenter the driver. TX copies the frame, or its pieces,
+ * straight into a DMA buffer before returning. No heap allocation.
  * FX1 currently provides one instance, fixed 16-entry rings and 2048-byte slots.
  * The MAC is RMII 10/100 full duplex only; the PHY layer advertises nothing else.
  */
@@ -28,6 +29,9 @@ extern "C" {
 #define NEON_ETH_FRAME_MIN_BYTES 14U
 /** Largest frame accepted by transmit and delivered by RX (DA..payload, no FCS). */
 #define NEON_ETH_FRAME_MAX_BYTES 1514U
+
+/** Most pieces neon_eth_transmit_segments() takes for one frame. */
+#define NEON_ETH_TX_SEGMENTS_MAX 8U
 
 /** RX descriptor status (callback descriptor_status, DES0): error bits [18:16]. */
 #define NEON_ETH_RX_STATUS_ERROR_MASK 0x00070000UL
@@ -94,6 +98,13 @@ typedef struct {
     uint32_t mac_rx_dropped;    /**< RMON_RX_DROP_EVENTS: no RX FIFO space or descriptor. */
 } neon_eth_stats_t;
 
+/** One piece of a transmit frame (neon_eth_transmit_segments). */
+typedef struct neon_eth_segment_s {
+    const uint8_t *data;
+    uint32_t size_bytes;
+} neon_eth_segment_t;
+
+/** RX callback. frame points into the driver's DMA receive buffer: read it before returning. */
 typedef void (*neon_eth_rx_callback_t)(void *context, const uint8_t *frame, uint32_t size_bytes,
                                        uint32_t descriptor_status);
 
@@ -155,6 +166,16 @@ neon_status_t neon_eth_start(neon_eth_handle_t *handle);
  * @return NEON_OK, NEON_BUSY if full/halted, or NEON_INVALID_PARAM.
  */
 neon_status_t neon_eth_transmit(neon_eth_handle_t *handle, const uint8_t *frame, uint32_t size_bytes);
+/**
+ * @brief Queue one frame given in pieces, copied straight into a DMA buffer (no staging copy).
+ * @param[in,out] handle Running handle.
+ * @param[in] segments Pieces in frame order (e.g. a stack's buffer chain); copied before return.
+ * @param[in] count 1..NEON_ETH_TX_SEGMENTS_MAX; the sizes add up to NEON_ETH_FRAME_MIN_BYTES..
+ *            NEON_ETH_FRAME_MAX_BYTES.
+ * @return NEON_OK, NEON_BUSY if full/halted, or NEON_INVALID_PARAM.
+ */
+neon_status_t neon_eth_transmit_segments(neon_eth_handle_t *handle, const neon_eth_segment_t *segments,
+                                         uint32_t count);
 /**
  * @brief Service completion/errors, reclaim TX and deliver RX callbacks.
  * @param[in,out] handle Acquired handle.

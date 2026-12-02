@@ -83,6 +83,8 @@ typedef struct fx1_eth_probe_info {
     int link, speed100;                     /* from BMSR / BMCR */
 } fx1_eth_probe_info;
 
+/* Neon: `frame` points into the DMA receive buffer (no copy); it is valid
+ * until the callback returns, then the descriptor goes back to the DMA. */
 typedef void (*fx1_eth_rx_cb)(void* ctx, const uint8_t* frame, uint32_t len, uint32_t des0);
 
 typedef struct fx1_eth {
@@ -105,7 +107,6 @@ typedef struct fx1_eth {
     int wb_late;                            /* the current in-flight episode passed its deadline */
     fx1_eth_rx_cb rx_cb;
     void* rx_ctx;
-    uint8_t rx_buf[1536];
 } fx1_eth;
 
 /* HAL of the portable driver on fx1_soc. `yield` (optional) is called about
@@ -142,6 +143,9 @@ int fx1_eth_recover(fx1_eth* e);
  * (ETH_E_STATE otherwise, also before HALTED is visible: review ER01), and
  * TX not HALTED (read on each call: a halt no ERR announced). */
 int fx1_eth_send(fx1_eth* e, const void* frame, uint32_t len);
+/* Neon: the same for a frame in pieces (eth_sendv), copied straight into the
+ * descriptor's DMA buffer. */
+int fx1_eth_sendv(fx1_eth* e, const eth_seg_t* seg, uint32_t count);
 /* The owner's half: errors, received frames (to rx_cb), reclaimed transmit
  * descriptors, write-backs in flight. Returns after how many milliseconds it
  * must run again even if no interrupt comes (0 only when not RUNNING):

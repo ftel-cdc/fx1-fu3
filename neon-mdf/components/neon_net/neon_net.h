@@ -85,6 +85,7 @@ typedef struct neon_net_stats_s {
     uint32_t tx_errors;     /**< TX frames refused by the driver otherwise. */
     uint32_t link_changes;  /**< Link up/down transitions seen by the poll. */
     uint32_t rate_errors;   /**< Failed MAC rate switches after autonegotiation. */
+    uint32_t rx_checksum_errors; /**< RX frames dropped: IPv4 header or TCP checksum wrong (offload). */
 } neon_net_stats_t;
 
 /**

@@ -9,7 +9,7 @@ traffic (bare metal: raw/altcp only).
 neon_net/
   neon_net.h                  public API (init/set_config/start/wait_ready/info/stats/stop/deinit)
   src/neon_net.c              manager: tcpip thread, ETH ownership, IRQ, link poll, IPv4 events
-  src/neon_net_netif.c        lwIP netif on neon_eth (copy TX/RX)
+  src/neon_net_netif.c        lwIP netif on neon_eth (one copy each way, checksum offload)
   port/include/lwipopts.h     lwIP options from Kconfig; an app may add lwipopts_app.h
   port/include/arch/cc.h      compiler/platform glue (no C library needed)
   port/neon_net_port.c        LWIP_RAND, per-task errno, atoi, diagnostics, assert
@@ -80,9 +80,19 @@ no `neon_net_*` calls.
 ## lwIP configuration notes
 
 - `ETH_PAD_SIZE 2`: IPv4 headers 4-byte aligned in pbufs.
-- Checksums: generated and checked in software. The MAC's TX offload
-  (`ETH_CSUM_TX_CFG` reset 3) re-inserts the same IPv4/TCP/UDP values, and does
-  not cover fragments or ICMP (MAS 6.9), so software stays authoritative.
+- Data path: TX hands the pbuf chain to `neon_eth_transmit_segments`, which
+  copies it straight into the DMA buffer; RX copies the frame from the DMA
+  buffer into a `PBUF_POOL` pbuf inside the driver callback. One copy each way,
+  by 32-bit words (frame and pbuf payload both 2 bytes past a word boundary).
+- Checksums (`CONFIG_NEON_MDF_NET_CHECKSUM_OFFLOAD`, default y; per-netif control,
+  `LWIP_CHECKSUM_CTRL_PER_NETIF`): the MAC inserts the IPv4 header and TCP
+  checksums on transmit (it masks the fields while it computes, MAS 6.9) and
+  checks them on receive (DES0 verdict, MAS 6.8); the netif drops a frame the
+  MAC flags (`rx_checksum_errors`) and checks in software what the MAC did not
+  verify (truncated or malformed frames). UDP and ICMP stay in software: the
+  MAC skips IPv4 fragments (large UDP) and ICMP. A TCP segment carried in IPv4
+  fragments (rare) reaches TCP unchecked. With the option off, software does
+  every checksum and the MAC re-inserts the same values.
 - `LWIP_COMPAT_SOCKETS 0`: use `lwip_socket()`, `lwip_connect()`, ... BSD-name
   macros clash with newlib headers and with struct members named `connect`.
 - The FX1 image links no C library: `LWIP_NO_CTYPE_H`, own `atoi`,

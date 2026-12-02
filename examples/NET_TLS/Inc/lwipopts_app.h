@@ -18,9 +18,9 @@
 #define MEMP_NUM_SYS_TIMEOUT (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 8)
 #define LWIP_TCP_KEEPALIVE 0
 
-#if defined(FX1_PLATFORM_FPGA)
-/* 48 KiB image window (examples/NET_MQTT): no lwIP assertions, no out-of-order queue, no IPv4
- * fragmentation (MQTT segments stay below the MTU). */
+#if defined(FX1_PLATFORM_FPGA) && !defined(FX1_FPGA_IMAGE_SYSRAM)
+/* 48 KiB image window (examples/NET_MQTT on target FX1_FPGA): no lwIP assertions, no out-of-order
+ * queue, no IPv4 fragmentation (MQTT segments stay below the MTU). */
 #define LWIP_NOASSERT 1
 #define TCP_QUEUE_OOSEQ 0
 #define IP_FRAG 0

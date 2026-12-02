@@ -37,7 +37,7 @@ Needs the PDI of `fx1_v2_fpga/scripts/eth` programmed (UART monitor prompt `eth>
 cmake --preset FX1_FPGA
 cmake --build --preset FX1_FPGA                         # build/FX1_FPGA/net_lan.elf.bin (<= 48 KiB)
 cmake --build --preset FX1_FPGA --target run-fpga       # upload (XMODEM) + run + console log
-# or: neon-mdf/tools/fx1_fpga/fx1_fpga_uart.py --port /dev/ttyUSB0 run build/FX1_FPGA/net_lan.elf.bin
+# or: neon-mdf/tools/fx1_fpga/fx1_fpga_uart.py --port /dev/ttyUSB0 run build/FX1_FPGA/net_lan.elf
 ```
 
 When the console prints `READY` and the address, run from a PC that reaches the board:
@@ -84,8 +84,15 @@ Run 2, static `172.27.54.20/26` on the lab switch, no gateway: the board pinged 
 Run 3, the committed static `172.27.54.12/26`: gateway `172.27.54.10` 4/4 and peer `.56` 4/4 (3.0–3.7 ms),
 7/7 checks. The host test from the peer (`net_lan_host.py 172.27.54.12` on `.56`) is still to be run.
 
+Run 4, 2026-12-02, PDI `eth_0122_0212` (fx1_v2_fpga `a721f4b`: SYSRAM 4 MiB, DDR4 256 MiB), same
+setup: gateway 4/4 and peer 4/4 (3.0–3.6 ms), 7/7 checks. The dev PC (`172.27.54.11/26`, gateway
+`.1`) is on another VLAN that reuses the same address range: ARP for `.12` and `.56` gets no answer
+(the `.10` it sees there is another host), so the host test still has to run on `.56`.
+
 Board counters: 0 RX CRC errors, 0 descriptor errors, 0 lwIP buffer drops. The rate is bound by
-the CPU (CVA6 without caches at 100 MHz, every instruction fetched over AXI, byte-wise copies),
+the CPU (CVA6 without caches at 100 MHz, every instruction fetched over AXI; runs 1-3 still had
+byte-wise copies and software checksums; the CPU cost per byte has since dropped about fourfold,
+see `examples/NET_PERF`),
 not by the MAC.
 
 ## Files

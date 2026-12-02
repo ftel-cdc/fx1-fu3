@@ -37,17 +37,20 @@ if(CONFIG_NET_TLS_REMOTE)
 endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-if(NEON_MDF_TARGET STREQUAL "FX1_FPGA")
-  # Measured 2026-11-30: remote TLS client image about 180 KiB (-Os, RV32IMC), mbedTLS alone ~97 KiB.
-  message(WARNING "NET_TLS does not fit the 48 KiB executable window of the current fx1_v2_fpga image "
-                  "(neon-mdf/guide/FX1_FPGA.md); the link stops at the image-size ASSERT. It needs an "
-                  "FPGA image with about 256 KiB of executable memory (larger ISRAM or SYSRAM executable).")
+if(NEON_MDF_TARGET MATCHES "^FX1_FPGA")
+  if(NEON_MDF_TARGET STREQUAL "FX1_FPGA")
+    # Measured 2026-11-30: remote TLS client image about 180 KiB (-Os, RV32IMC), mbedTLS alone ~97 KiB.
+    message(WARNING "NET_TLS does not fit the 48 KiB ISRAM window of the fx1_v2_fpga monitor; the link "
+                    "stops at the image-size ASSERT. Build it with --preset FX1_FPGA_SYSRAM (image in SYSRAM, "
+                    "needs an FPGA image whose CPU executes from SYSRAM; neon-mdf/guide/FX1_FPGA.md).")
+  endif()
   set(NET_TLS_FPGA_PORT "/dev/ttyUSB0" CACHE STRING "UART0 of the VP1902 board (monitor console)")
   add_custom_target(run-fpga
     COMMAND ${Python3_EXECUTABLE} ${NEON_MDF_PATH}/tools/fx1_fpga/fx1_fpga_uart.py
-      --port ${NET_TLS_FPGA_PORT} run $<TARGET_FILE:net_tls>.bin
-      --log ${CMAKE_CURRENT_BINARY_DIR}/fpga/console.log --until "FX1 APP EXIT" --timeout-s 900
-    DEPENDS net_tls
+      --port ${NET_TLS_FPGA_PORT} --log ${CMAKE_CURRENT_BINARY_DIR}/fpga/console.log
+      run $<TARGET_FILE:net_tls> --loader $<TARGET_FILE:fx1_fpga_loader>
+      --until "FX1 APP EXIT" --timeout-s 900
+    DEPENDS net_tls fx1_fpga_loader
     USES_TERMINAL VERBATIM
   )
 else()

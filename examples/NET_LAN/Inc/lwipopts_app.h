@@ -12,7 +12,7 @@
 #define MEMP_NUM_RAW_PCB 2
 #define LWIP_TCP_KEEPALIVE 0
 
-#if defined(FX1_PLATFORM_FPGA)
+#if defined(FX1_PLATFORM_FPGA) && !defined(FX1_FPGA_IMAGE_SYSRAM)
 /* The FPGA image must fit the monitor's 48 KiB ISRAM window (fx1/fx1_platform_fpga.h): no lwIP
  * assertions (their __FILE__ strings alone are ~10 KiB) and no out-of-order queue (rare on a LAN). */
 #define LWIP_NOASSERT 1

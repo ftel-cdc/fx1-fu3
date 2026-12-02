@@ -31,6 +31,8 @@ typedef struct eth_cfg {
     uint32_t ring_len;              /* descriptors per ring, <= ETH_DRV_MAX_RING */
     uint32_t buf_stride;            /* bytes between buffers, >= 1536 */
     uint32_t rx_lead;               /* RX buffer offset in its slot (2 aligns the IP header) */
+    uint32_t tx_lead;               /* Neon: TX frame offset in its slot (2: same alignment as an lwIP
+                                       frame, so the copy goes by words; MAS 6.10.3 any offset) */
     uint32_t coal;                  /* ETH_DMA_*_COAL */
     uint32_t int_en;                /* ETH_INT_EN */
     uint32_t filt_ctrl;             /* ETH_FILT_CTRL */
@@ -100,13 +102,29 @@ static inline int eth_err_halting(uint32_t errinfo) { return (errinfo & 0xFu) !=
 int eth_init(eth_dev_t *d, const eth_hal_t *hal, const eth_cfg_t *cfg);
 int eth_mdio_read(eth_dev_t *d, unsigned phy, unsigned reg, uint16_t *v);
 int eth_mdio_write(eth_dev_t *d, unsigned phy, unsigned reg, uint16_t v);
+/* Neon: one piece of a transmit frame (eth_sendv) */
+typedef struct eth_seg {
+    const void *data;
+    uint32_t len;
+} eth_seg_t;
+
 /* queue one frame (DA..payload, no FCS); rings the doorbell */
 int eth_send(eth_dev_t *d, const void *frame, uint32_t len);
+/* Neon: the same for a frame in `count` pieces, copied one after the other
+ * into the descriptor's buffer (a stack's buffer chain, no staging copy) */
+int eth_sendv(eth_dev_t *d, const eth_seg_t *seg, uint32_t count);
 /* reclaim written-back transmit descriptors; returns how many */
 int eth_tx_reclaim(eth_dev_t *d);
 /* one received frame into buf; returns its length, 0 if none, <0 on error;
  * *des0 gets the write-back word (checksum verdict in [25:20]) */
 int eth_recv(eth_dev_t *d, void *buf, uint32_t max, uint32_t *des0);
+/* Neon, zero copy: the next written-back receive descriptor without taking
+ * the data. 1 with its buffer (IP offset), its length (0 on RX_DATA_WR_ERR:
+ * no data) and DES0; 0 while the DMA owns it. The buffer stays valid, and the
+ * descriptor with software, until eth_recv_release(). */
+int eth_recv_peek(eth_dev_t *d, uint32_t *buf, uint32_t *len, uint32_t *des0);
+/* give the descriptor of eth_recv_peek() back to the DMA, poll RX */
+void eth_recv_release(eth_dev_t *d);
 /* read and acknowledge the DMA completion sources; returns ETH_INT_STATUS */
 uint32_t eth_irq_ack(eth_dev_t *d);
 

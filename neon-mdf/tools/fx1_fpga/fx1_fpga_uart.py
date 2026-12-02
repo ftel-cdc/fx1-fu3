@@ -1,29 +1,41 @@
 #!/usr/bin/env python3
-"""Load and run a NEON-MDF FX1_FPGA image through the fx1_v2_fpga UART monitor.
+"""Load and run a NEON-MDF FX1 FPGA image through the fx1_v2_fpga UART monitor.
 
 The board image (fx1_v2_fpga scripts/eth, PDI with the `eth>` console) loads an application over
 XMODEM-CRC (128-byte blocks) at 0x00014000 (48 KiB at most) with `load` and calls it with `run app`.
 A NEON-MDF FX1_FPGA application returns to the monitor when it ends, which prints
 "FX1 APP EXIT <verdict>" (0x00005555 pass, (code << 16) | 0x3333 fail).
 
-  fx1_fpga_uart.py --port /dev/ttyUSB0 info                 # monitor prompt and `info`
-  fx1_fpga_uart.py --port /dev/ttyUSB0 run app.elf.bin       # load, run, print the console
-  fx1_fpga_uart.py --port /dev/ttyUSB0 run app.elf.bin --until "FX1 APP EXIT" --log out.log
+An image linked elsewhere (target FX1_FPGA_SYSRAM: SYSRAM 0xC0000000) goes through the stage-2
+loader (arch/.../FX1/Source/fpga/fx1_fpga_loader.c, built as fx1_fpga_loader.elf): the monitor
+loads and runs the loader, the loader receives the image (1 KiB chunks, CRC32), checks that the
+memory executes and calls the image, which returns to the monitor itself.
+
+  fx1_fpga_uart.py --port /dev/ttyUSB0 info                      # monitor prompt and `info`
+  fx1_fpga_uart.py --port /dev/ttyUSB0 run app.elf.bin            # flat binary for 0x00014000
+  fx1_fpga_uart.py --port /dev/ttyUSB0 run app.elf --log out.log  # ELF: the window decides the path
+  fx1_fpga_uart.py --port /dev/ttyUSB0 run app.elf --loader fx1_fpga_loader.elf   # SYSRAM image
 
 Exit status of `run`: 0 when the application returned the pass verdict, 1 on a fail verdict or a
 timeout, 2 when the monitor did not answer, 3 when the upload failed. Needs pyserial only.
 """
 import argparse
+import pathlib
 import re
+import struct
 import sys
 import time
+import zlib
 
 import serial
 
 SOH, EOT, ACK, NAK, CAN, CRC_MODE = 0x01, 0x04, 0x06, 0x15, 0x18, ord('C')
 BLOCK_BYTES = 128
+APP_BASE = 0x00014000
 APP_MAX_BYTES = 0xC000
 PASS_VERDICT = 0x5555
+LOADER_MAGIC = b'FX1L'
+LOADER_CHUNK_BYTES = 1024
 
 
 def crc16_xmodem(data):
@@ -36,6 +48,34 @@ def crc16_xmodem(data):
     return crc
 
 
+def load_image(path):
+    """(address, bytes, entry) of an ELF (its PT_LOAD contents) or of a flat binary for APP_BASE."""
+    data = pathlib.Path(path).read_bytes()
+    if data[:4] != b'\x7fELF':
+        return APP_BASE, data, APP_BASE
+    if data[4] != 1 or data[5] != 1:
+        raise ValueError(f'{path}: not a 32-bit little-endian ELF')
+    entry, phoff = struct.unpack_from('<II', data, 0x18)
+    phentsize, phnum = struct.unpack_from('<HH', data, 0x2A)
+    segments = []
+    for index in range(phnum):
+        p_type, p_offset, _, p_paddr, p_filesz = struct.unpack_from('<IIIII', data, phoff + index * phentsize)
+        if p_type == 1 and p_filesz:  # PT_LOAD with contents (NOLOAD sections have none)
+            segments.append((p_paddr, data[p_offset:p_offset + p_filesz]))
+    if not segments:
+        raise ValueError(f'{path}: no loadable segment')
+    base = min(address for address, _ in segments)
+    end = max(address + len(content) for address, content in segments)
+    image = bytearray(end - base)
+    for address, content in segments:
+        image[address - base:address - base + len(content)] = content
+    return base, bytes(image), entry
+
+
+def in_monitor_window(address, image, entry):
+    return address == APP_BASE and entry == APP_BASE and 0 < len(image) <= APP_MAX_BYTES
+
+
 class Console:
     def __init__(self, port, baud, echo, log):
         self.port = serial.Serial(port, baud, timeout=0.05, rtscts=False, dsrdtr=False, xonxoff=False)
@@ -44,7 +84,8 @@ class Console:
         self.text = b''
 
     def read(self, seconds, until=None):
-        """Collect output for `seconds` (extended while data flows) or until a marker appears."""
+        """Collect output for `seconds` or until a marker (a str or a tuple of str) appears."""
+        markers = (until,) if isinstance(until, str) else (until or ())
         start_len = len(self.text)
         end = time.monotonic() + seconds
         while time.monotonic() < end:
@@ -58,7 +99,7 @@ class Console:
             if self.log:
                 self.log.write(chunk)
                 self.log.flush()
-            if until is not None and until.encode() in self.text[start_len:]:
+            if any(marker.encode() in self.text[start_len:] for marker in markers):
                 break
         return self.text[start_len:]
 
@@ -114,11 +155,8 @@ class Console:
         return None
 
 
-def run(console, args):
-    image = open(args.image, 'rb').read()
-    if not image or len(image) > APP_MAX_BYTES:
-        print(f'[fx1_fpga] image is {len(image)} bytes; the monitor takes 1..{APP_MAX_BYTES}', file=sys.stderr)
-        return 3
+def monitor_load_and_start(console, image, what):
+    """`load` (XMODEM) and `run app` on the monitor; 0 or an exit status."""
     if not console.prompt():
         print('[fx1_fpga] no `eth>` prompt: is the ETH PDI programmed and an application still running?',
               file=sys.stderr)
@@ -133,17 +171,77 @@ def run(console, args):
     echo, console.echo = console.echo, False  # keep the protocol bytes off the terminal
     ok = console.xmodem_send(image)
     console.echo = echo
-    print(f'\n[fx1_fpga] XMODEM {len(image)} bytes {"ok" if ok else "FAILED"} in {time.monotonic() - started:.1f} s')
+    print(f'\n[fx1_fpga] XMODEM {what} {len(image)} bytes {"ok" if ok else "FAILED"} '
+          f'in {time.monotonic() - started:.1f} s')
     if not ok or b'LOAD OK' not in console.read(5.0, 'LOAD OK'):
         return 3
     console.read(0.3, 'eth> ')
     console.port.write(b'run app\r')
-    output = console.read(args.timeout_s, args.until)
-    match = re.search(rb'FX1 APP EXIT ([0-9a-fA-F]{8})', output)
+    return 0
+
+
+def loader_send(console, address, image, entry):
+    """Stage-2 loader protocol (fx1_fpga_loader.c); 0 when the loader starts the image."""
+    if b'FX1 LOADER READY' not in console.read(5.0, 'FX1 LOADER READY'):
+        print('[fx1_fpga] the stage-2 loader did not start', file=sys.stderr)
+        return 3
+    console.read(0.2)
+    crc = zlib.crc32(image) & 0xFFFFFFFF
+    console.port.write(LOADER_MAGIC + struct.pack('<IIII', address, len(image), entry, crc))
+    answer = console.read(3.0, ('OK\r\n', 'ERR'))
+    if b'OK\r\n' not in answer:
+        print(f'[fx1_fpga] loader refused 0x{address:08x}+{len(image)} (entry 0x{entry:08x})', file=sys.stderr)
+        return 3
+    started = time.monotonic()
+    echo, console.echo = console.echo, False
+    for offset in range(0, len(image), LOADER_CHUNK_BYTES):
+        console.port.write(image[offset:offset + LOADER_CHUNK_BYTES])
+        if console._wait_byte(5.0, (ord('.'),)) is None:
+            console.echo = echo
+            print(f'\n[fx1_fpga] no acknowledgement after byte {offset}', file=sys.stderr)
+            return 3
+        if offset and offset % (64 * 1024) == 0:
+            print(f'[fx1_fpga] {offset // 1024} KiB', flush=True)
+    console.echo = echo
+    elapsed = time.monotonic() - started
+    print(f'[fx1_fpga] loader: {len(image)} bytes at 0x{address:08x} in {elapsed:.1f} s '
+          f'({len(image) / max(elapsed, 0.001) / 1024:.1f} KiB/s), CRC32 0x{crc:08x}')
+    answer = console.read(5.0, ('GO ', 'ERR'))
+    if b'GO ' not in answer:
+        console.read(1.0, 'eth> ')
+        return 1
+    return 0
+
+
+def run(console, args):
+    try:
+        address, image, entry = load_image(args.image)
+    except (OSError, ValueError) as error:
+        print(f'[fx1_fpga] {error}', file=sys.stderr)
+        return 3
+    if in_monitor_window(address, image, entry):
+        status = monitor_load_and_start(console, image, 'image')
+    else:
+        if not args.loader:
+            print(f'[fx1_fpga] the image is at 0x{address:08x} ({len(image)} bytes), outside the monitor '
+                  f'window 0x{APP_BASE:08x}+{APP_MAX_BYTES}: give --loader fx1_fpga_loader.elf', file=sys.stderr)
+            return 3
+        loader_address, loader, loader_entry = load_image(args.loader)
+        if not in_monitor_window(loader_address, loader, loader_entry):
+            print(f'[fx1_fpga] {args.loader} is not an image for the monitor window', file=sys.stderr)
+            return 3
+        status = monitor_load_and_start(console, loader, 'loader')
+        if status == 0:
+            status = loader_send(console, address, image, entry)
+    if status:
+        return status
+    console.read(args.timeout_s, args.until)
+    match = re.search(rb'FX1 APP EXIT ([0-9a-fA-F]{8})', console.text)
     if match is None:
         print(f'\n[fx1_fpga] no "FX1 APP EXIT" within {args.timeout_s} s', file=sys.stderr)
         return 1
-    console.read(0.5, 'eth> ')
+    if b'eth> ' not in console.text[match.end():]:
+        console.read(0.5, 'eth> ')
     verdict = int(match.group(1), 16)
     passed = verdict == PASS_VERDICT
     print(f'\n[fx1_fpga] application verdict 0x{verdict:08x}: {"PASS" if passed else "FAIL"}')
@@ -158,14 +256,16 @@ def main():
     parser.add_argument('--quiet', action='store_true', help='do not echo the console')
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('info', help='show the monitor prompt and `info`')
-    run_parser = sub.add_parser('run', help='load an image (objcopy -O binary) and run it')
+    run_parser = sub.add_parser('run', help='load an image (ELF, or objcopy -O binary for 0x00014000) and run it')
     run_parser.add_argument('image')
+    run_parser.add_argument('--loader', help='stage-2 loader (fx1_fpga_loader.elf) for an image outside the '
+                                             'monitor window')
     run_parser.add_argument('--until', default='FX1 APP EXIT', help='stop capturing at this text')
     run_parser.add_argument('--timeout-s', type=float, default=600.0)
+    run_parser.add_argument('--log', default=argparse.SUPPRESS, help='same as the global --log')
     args = parser.parse_args()
     log = None
     if args.log:
-        import pathlib
         pathlib.Path(args.log).parent.mkdir(parents=True, exist_ok=True)
         log = open(args.log, 'ab')
     console = Console(args.port, args.baud, not args.quiet, log)

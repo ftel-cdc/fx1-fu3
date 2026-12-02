@@ -1,0 +1,25 @@
+menu "NET_PERF example"
+
+config NET_PERF_BYTES
+    int "Timed TCP transfer (bytes, no data check)"
+    default 1048576
+    range 16384 16777216
+    help
+        Bytes sent through one TCP connection to the own address for the
+        throughput figure. The receiver does not read the data, so the
+        figure is the cost of the stack, the driver and the MAC alone.
+
+config NET_PERF_VERIFY_BYTES
+    int "Checked TCP transfer before the timed one (bytes)"
+    default 65536
+    range 1024 1048576
+    help
+        A first transfer whose every byte the receiver compares with the
+        pattern sent: proves the data path end to end (copies, checksums).
+
+config NET_PERF_TIMEOUT_MS
+    int "Time allowed for each transfer (ms)"
+    default 60000
+    range 1000 600000
+
+endmenu

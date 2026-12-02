@@ -69,6 +69,19 @@ config NEON_MDF_NET_LOOPBACK
         line, which exercises driver, DMA and PHY on the VP with
         --eth-peer loopback (ARP, ICMP, UDP and TCP to the own address).
 
+config NEON_MDF_NET_CHECKSUM_OFFLOAD
+    bool "IPv4 header and TCP checksums by the Ethernet MAC"
+    default y
+    help
+        y: lwIP neither computes nor checks the IPv4 header and TCP
+        checksums. The MAC inserts them on transmit (it masks the fields,
+        MAS 6.9) and checks them on receive (DES0 verdict, MAS 6.8); a
+        frame the MAC flags is dropped, and the few the MAC does not check
+        (truncated, malformed) are checked in software. UDP and ICMP stay
+        in software: the MAC does not cover IPv4 fragments (large UDP)
+        nor ICMP. A TCP segment carried in IPv4 fragments (rare) reaches
+        TCP without a checksum check. n: software for every checksum.
+
 config NEON_MDF_NET_LINK_POLL_MS
     int "PHY link poll period (ms)"
     default 500

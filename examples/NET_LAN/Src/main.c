@@ -375,6 +375,7 @@ static void lan_print_stats(void) {
     lan_log_value("stats rx_no_buffer", stats.rx_no_buffer, "");
     lan_log_value("stats rx_queue_full", stats.rx_queue_full, "");
     lan_log_value("stats tx_ring_full", stats.tx_ring_full, "");
+    lan_log_value("stats rx_checksum_errors", stats.rx_checksum_errors, "");
     lan_log_value("stats link_changes", stats.link_changes, "");
     lan_log_value("stats udp_echoed", counters.udp_echoed, "");
     lan_log_value("stats tcp_accepted", counters.tcp_accepted, "");

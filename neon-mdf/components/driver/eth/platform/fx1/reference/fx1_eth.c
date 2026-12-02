@@ -7,6 +7,8 @@
 #include "eth_regs.h"
 #include "fx1_fw.h"
 
+#include <string.h>
+
 /* ---- DMA memory (.eth_dma, fx1.ld) ------------------------------------------ */
 typedef struct {
     uint8_t tx_ring[16u * FX1_ETH_RING];
@@ -60,12 +62,12 @@ static void hal_mem_wr(void* ctx, uint32_t off, const void* src, uint32_t n)
         hal_range_errors++;
         return;
     }
-    volatile uint8_t* d = (volatile uint8_t*)fx1_eth_cpu(off);
-    const uint8_t* s = (const uint8_t*)src;
+    uint8_t* d = (uint8_t*)fx1_eth_cpu(off);
+    /* Neon: word-wise copy (fx1_libc.c memcpy); the fence below orders it before OWN = 1 */
     if (n == 4 && !(off & 3u) && !((uintptr_t)src & 3u))
         *(volatile uint32_t*)d = *(const uint32_t*)src;
     else
-        for (uint32_t i = 0; i < n; i++) d[i] = s[i];
+        memcpy(d, src, n);
     fx1_dma_prepare(d, n, FX1_DMA_TO_DEVICE);
 }
 
@@ -79,12 +81,13 @@ static void hal_mem_rd(void* ctx, uint32_t off, void* dst, uint32_t n)
         for (uint32_t i = 0; i < n; i++) d[i] = 0xFF;    /* reads as hardware-owned */
         return;
     }
-    const volatile uint8_t* s = (const volatile uint8_t*)fx1_eth_cpu(off);
+    const uint8_t* s = (const uint8_t*)fx1_eth_cpu(off);
     fx1_dma_complete(s, n, FX1_DMA_FROM_DEVICE);
+    /* Neon: word-wise copy after the fence of fx1_dma_complete */
     if (n == 4 && !(off & 3u) && !((uintptr_t)dst & 3u))
         *(uint32_t*)dst = *(const volatile uint32_t*)s;
     else
-        for (uint32_t i = 0; i < n; i++) d[i] = s[i];
+        memcpy(d, s, n);
 }
 
 static int hal_wait_irq(void* ctx, uint32_t us)
@@ -168,6 +171,7 @@ void fx1_eth_setup(fx1_eth* e)
     c->ring_len = FX1_ETH_RING;
     c->buf_stride = FX1_ETH_STRIDE;
     c->rx_lead = 2;
+    c->tx_lead = 2;                 /* Neon: frame at +2, like lwIP's (ETH_PAD_SIZE 2): word copies */
     c->coal = 0;
     c->int_en = ETH_INT_USED;
     c->filt_ctrl = ETH_FILT_CTRL_BCAST_ACCEPT_MASK;
@@ -328,6 +332,12 @@ static void service_error(fx1_eth* e, int tx);
 
 int fx1_eth_send(fx1_eth* e, const void* frame, uint32_t len)
 {
+    const eth_seg_t seg = {frame, len};
+    return fx1_eth_sendv(e, &seg, 1);
+}
+
+int fx1_eth_sendv(fx1_eth* e, const eth_seg_t* seg, uint32_t count)
+{
     if (e->state != FX1_ETH_RUNNING) return ETH_E_STATE;
     if (e->err_halted & 2u) return ETH_E_STATE;
     /* a TX halt no ERR announced (a halting error behind a class-4 one,
@@ -336,7 +346,7 @@ int fx1_eth_send(fx1_eth* e, const void* frame, uint32_t len)
         service_error(e, 1);
         if ((e->err_halted & 2u) || e->state != FX1_ETH_RUNNING) return ETH_E_STATE;
     }
-    const int rc = eth_send(&e->dev, frame, len);
+    const int rc = eth_sendv(&e->dev, seg, count);
     if (rc == ETH_OK) e->c.tx_frames++;
     else if (rc == ETH_E_FULL) e->c.tx_full++;
     return rc;
@@ -425,14 +435,25 @@ int fx1_eth_service(fx1_eth* e)
     /* receive everything the DMA has returned; the counters advance by what
      * this pass saw (review ER04: they share the epoch of fx1_eth_stats_clear) */
     const uint32_t rx_err0 = e->dev.rx_errors, tx_err0 = e->dev.tx_errors;
-    uint32_t des0, progress = 0;
-    int n;
-    while ((n = eth_recv(&e->dev, e->rx_buf, sizeof e->rx_buf, &des0)) != 0) {
+    uint32_t des0, at, len, progress = 0;
+    /* Neon, zero copy: the callback reads the frame in the DMA buffer, which
+     * goes back to the DMA when it returns (one copy fewer per frame) */
+    while (eth_recv_peek(&e->dev, &at, &len, &des0)) {
         progress++;
-        if (n < 0) continue;                         /* RX_DATA_WR_ERR: no data */
-        e->c.rx_frames++;
-        if (des0 & 0x00010000u) e->c.rx_trunc++;     /* a prefix of the frame only */
-        if (e->rx_cb) e->rx_cb(e->rx_ctx, e->rx_buf, (uint32_t)n, des0);
+        if (!(des0 & 0x00020000u)) {                 /* RX_DATA_WR_ERR: no data */
+            e->c.rx_frames++;
+            if (des0 & 0x00010000u) e->c.rx_trunc++; /* a prefix of the frame only */
+            if (e->rx_cb && len) {
+                if (in_ddr(at, len)) {
+                    const uint8_t* frame = (const uint8_t*)fx1_eth_cpu(at);
+                    fx1_dma_complete(frame, len, FX1_DMA_FROM_DEVICE);
+                    e->rx_cb(e->rx_ctx, frame, len, des0);
+                } else {
+                    hal_range_errors++;
+                }
+            }
+        }
+        eth_recv_release(&e->dev);
     }
     progress += (uint32_t)eth_tx_reclaim(&e->dev);
     e->c.rx_desc_errors += e->dev.rx_errors - rx_err0;

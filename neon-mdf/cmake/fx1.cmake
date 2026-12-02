@@ -14,9 +14,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${NEON_MDF_PATH}/mcu-description/tools/mcu_desc/loader.py"
   "${NEON_MDF_PATH}/mcu-description/tools/backends/riscv/gen_fx1_bsp.py"
   "${NEON_MDF_PATH}/mcu-description/tools/backends/riscv/gen_fx1_registers.py")
-# Target FX1_FPGA: same BSP for the fx1_v2_fpga Ethernet bring-up image
-# (fx1/fx1_platform_fpga.h): RV32IMC without FPU/atomics, image in the CVA6
-# ISRAM loaded by the UART monitor, no interrupts, mcycle time base.
+# Targets FX1_FPGA and FX1_FPGA_SYSRAM: same BSP for the fx1_v2_fpga Ethernet
+# bring-up image (fx1/fx1_platform_fpga.h): RV32IMC without FPU/atomics, no
+# interrupts, mcycle time base. FX1_FPGA: image in the CVA6 ISRAM window loaded
+# by the UART monitor (48 KiB). FX1_FPGA_SYSRAM: image in the shared SYSRAM
+# (1 MiB) loaded by the stage-2 loader below; needs an FPGA image whose CPU
+# executes from the SYSRAM.
 if(NEON_MDF_TARGET STREQUAL "FX1_FPGA")
   set(_fx1_platform_defs FX1_PLATFORM_FPGA)
   set(_fx1_linker_source "${_fx1_root}/Source/gcc/fx1_fpga.ld.S")
@@ -25,6 +28,12 @@ if(NEON_MDF_TARGET STREQUAL "FX1_FPGA")
   # Code size first: the image must fit the monitor's 48 KiB ISRAM window. Shared prologue/epilogue
   # routines of libgcc instead of inline register saves.
   set(_fx1_extra_flags -msave-restore)
+elseif(NEON_MDF_TARGET STREQUAL "FX1_FPGA_SYSRAM")
+  set(_fx1_platform_defs FX1_PLATFORM_FPGA FX1_FPGA_IMAGE_SYSRAM)
+  set(_fx1_linker_source "${_fx1_root}/Source/gcc/fx1_fpga_sysram.ld.S")
+  set(_fx1_march rv32imc_zicsr_zifencei)
+  set(_fx1_mabi ilp32)
+  set(_fx1_extra_flags)
 else()
   set(_fx1_extra_flags)
   set(_fx1_platform_defs)
@@ -55,6 +64,32 @@ target_link_options(neon_mdf_device_FX1 PUBLIC
   -march=${_fx1_march} -mabi=${_fx1_mabi} -mcmodel=medany
   -nostartfiles "LINKER:-u,_start")
 target_link_libraries(neon_mdf_device_FX1 PUBLIC gcc)
+if(NEON_MDF_TARGET MATCHES "^FX1_FPGA")
+  # Stage-2 loader (Source/fpga/fx1_fpga_loader.c): runs in the monitor's ISRAM window and loads an
+  # image into SYSRAM/DDR4 over UART0; tools/fx1_fpga/fx1_fpga_uart.py `run <elf> --loader <this>`.
+  set(_fx1_loader_ld "${CMAKE_CURRENT_BINARY_DIR}/fx1_fpga_loader.ld")
+  execute_process(COMMAND "${CMAKE_C_COMPILER}" -E -P -x c -DFX1_LINKER_SCRIPT -DFX1_PLATFORM_FPGA
+    "-I${_fx1_root}/Include" "${_fx1_root}/Source/fpga/fx1_fpga_loader.ld.S" -o "${_fx1_loader_ld}"
+    RESULT_VARIABLE _fx1_result)
+  if(NOT _fx1_result EQUAL 0)
+    message(FATAL_ERROR "Cannot preprocess the FX1 FPGA loader linker script")
+  endif()
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${_fx1_root}/Source/fpga/fx1_fpga_loader.ld.S")
+  add_executable(fx1_fpga_loader
+    "${_fx1_root}/Source/fpga/fx1_fpga_loader.S" "${_fx1_root}/Source/fpga/fx1_fpga_loader.c")
+  set_target_properties(fx1_fpga_loader PROPERTIES SUFFIX ".elf" LINK_DEPENDS "${_fx1_loader_ld}")
+  target_include_directories(fx1_fpga_loader PRIVATE "${_fx1_root}/Include")
+  target_compile_definitions(fx1_fpga_loader PRIVATE FX1 FX1_PLATFORM_FPGA)
+  target_compile_options(fx1_fpga_loader PRIVATE
+    -march=rv32imc_zicsr_zifencei -mabi=ilp32 -mcmodel=medany -Os -fno-builtin -Wall -Wextra)
+  target_link_options(fx1_fpga_loader PRIVATE
+    -march=rv32imc_zicsr_zifencei -mabi=ilp32 -nostartfiles -nostdlib "-T${_fx1_loader_ld}"
+    "LINKER:-Map=$<TARGET_FILE:fx1_fpga_loader>.map")
+  add_custom_command(TARGET fx1_fpga_loader POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:fx1_fpga_loader> $<TARGET_FILE:fx1_fpga_loader>.bin
+    COMMENT "fx1_fpga_loader: objcopy -> .bin")
+endif()
 set(NEON_MDF_DEVICE_TARGET neon_mdf_device_FX1 PARENT_SCOPE)
 set(NEON_MDF_LINKER_SCRIPT "${_fx1_linker}" PARENT_SCOPE)
 set(NEON_MDF_TARGET_ARCH riscv-${_fx1_march} PARENT_SCOPE)

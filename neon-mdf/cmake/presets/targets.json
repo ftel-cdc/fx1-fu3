@@ -76,6 +76,18 @@
         "NEON_MDF_TARGET": "FX1_FPGA",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       }
+    },
+    {
+      "name": "FX1_FPGA_SYSRAM",
+      "displayName": "FX1 FPGA, image in SYSRAM (stage-2 loader; needs a PDI that executes from SYSRAM)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/FX1_FPGA_SYSRAM",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${fileDir}/../toolchain/fx1.cmake",
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "NEON_MDF_TARGET": "FX1_FPGA_SYSRAM",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -102,6 +114,10 @@
     {
       "name": "FX1_FPGA",
       "configurePreset": "FX1_FPGA"
+    },
+    {
+      "name": "FX1_FPGA_SYSRAM",
+      "configurePreset": "FX1_FPGA_SYSRAM"
     }
   ]
 }

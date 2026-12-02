@@ -64,11 +64,23 @@ interval even when no IRQ arrives. Stop before deinit; after successful deinit
 all saved pointers to that handle are invalid. A later init acquires the same
 static storage. Reconfigure by stop/deinit/init, not by changing live rings.
 
-TX copies 14..1514 bytes (DA through payload, no FCS); the MAC zero-pads
-frames shorter than 60 bytes. RX callback data is
-borrowed until the callback returns; copy it to retain it. DES0 is supplied
-for error/checksum inspection; error/truncated frames are not guaranteed valid
+TX copies 14..1514 bytes (DA through payload, no FCS) straight into the
+descriptor's DMA buffer; the MAC zero-pads frames shorter than 60 bytes.
+`neon_eth_transmit_segments` takes the frame in up to
+`NEON_ETH_TX_SEGMENTS_MAX` pieces (a stack's buffer chain) and copies them one
+after the other, so the stack needs no staging copy. The frame sits 2 bytes into
+its buffer (`tx_lead`), like an lwIP frame (`ETH_PAD_SIZE` 2), so the copy goes
+by 32-bit words; the DMA takes any byte offset (MAS 6.10.3). RX is zero copy:
+the callback gets a pointer into the DMA receive buffer (after the DMA
+barrier), borrowed until it returns, then the descriptor goes back to the DMA;
+copy the frame to retain it. DES0 is supplied for error/checksum inspection
+(`NEON_ETH_RX_STATUS_*`); error/truncated frames are not guaranteed valid
 network packets. Callbacks must not reenter the driver.
+
+Measured on the FPGA board (2026-12-02, `examples/NET_PERF`, TCP to the own
+address over the PHY loopback, one CPU carrying both directions): byte copies
+with a staging buffer each way 2.3 Mbit/s; word copies (BSP `memcpy`) 3.9;
+no staging copy 6.4; plus MAC checksum offload in `neon_net` 9.4 Mbit/s.
 
 One main loop or externally serialized task context owns every API except
 `irq_handler`. The driver is not a multicore lock. For interrupts, the app owns
@@ -101,7 +113,9 @@ dead line from traffic for another station during board bring-up.
   buffer byte offset with either width (RX `rx_lead` 2 stays).
 - The MAC's DMA issues system addresses: `fx1/fx1_platform_fpga.h` sets
   `FX1_ETH_DMA_BASE` 0 (IP offset = CPU address); `.eth_dma` lies in the
-  shared SYSRAM `0xC0000000`. The VP keeps DDR-relative offsets
+  shared SYSRAM `0xC0000000` (4 MiB since PDI `eth_0122_0212`; the window
+  `FX1_ETH_DMA_SIZE` reaches the end of DDR4 `0xDFFFFFFF`, which the DMA
+  reaches as well). The VP keeps DDR-relative offsets
   (`FX1_ETH_DMA_BASE` defaults to `FX1_DDR_BASE` in `reference/fx1_eth.c`).
 - No PLIC: the lifecycle calls do not touch interrupt enables; the owner
   polls `process`.
@@ -109,7 +123,12 @@ dead line from traffic for another station during board bring-up.
   board: autonegotiation 100BASE-TX full duplex with a switch, 0 RX CRC errors.
 
 Changes to the imported reference files (otherwise unchanged): the BUILDCFG
-data-width check in `eth_drv.c` and `FX1_ETH_DMA_BASE/SIZE` in `fx1_eth.c`.
+data-width check in `eth_drv.c` and `FX1_ETH_DMA_BASE/SIZE` in `fx1_eth.c`;
+for the data path (marked "Neon"), `eth_cfg_t.tx_lead`, `eth_sendv`
+(`eth_send` calls it with one piece), `eth_recv_peek`/`eth_recv_release`
+(`eth_recv` is built on them), `fx1_eth_sendv`, the zero-copy receive loop of
+`fx1_eth_service` (the 1.5 KiB `rx_buf` staging buffer is gone) and `memcpy`
+in the HAL copies.
 
 See [ETH_Loopback](../../../../examples/ETH_Loopback/README.md) for validation.
 There is no TCP/IP stack, TAP/host networking or claim of silicon/throughput

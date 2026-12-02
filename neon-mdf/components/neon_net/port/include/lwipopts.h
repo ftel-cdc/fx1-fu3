@@ -268,9 +268,12 @@
 /*==================================================================================================
 *                                      CHECKSUMS, STATISTICS, DEBUG
 ==================================================================================================*/
-/* Software generates and checks every checksum. The MAC re-inserts the same IPv4/TCP/UDP values
- * (ETH_CSUM_TX_CFG reset 3, the field is masked while it computes), so this stays correct for
- * fragments and ICMP, which the offload does not cover (MAS 6.9). */
+/* Checksums per interface (neon_net_netif.c). CONFIG_NEON_MDF_NET_CHECKSUM_OFFLOAD: the MAC inserts
+ * the IPv4 header and TCP checksums (ETH_CSUM_TX_CFG 3; it masks the fields while it computes, MAS
+ * 6.9) and checks them (DES0 verdict, MAS 6.8), so lwIP skips both; UDP and ICMP stay in software
+ * because the MAC skips IPv4 fragments and ICMP. Otherwise software does every checksum and the MAC
+ * re-inserts the same values. */
+#define LWIP_CHECKSUM_CTRL_PER_NETIF 1
 #ifndef LWIP_STATS
 #ifdef CONFIG_NEON_MDF_NET_DEBUG
 #define LWIP_STATS 1
