@@ -24,4 +24,6 @@ if(NEON_MDF_TARGET_${NEON_MDF_TARGET}_FAMILY STREQUAL "FX1")
   add_subdirectory(phy)
   add_subdirectory(csi)
   add_subdirectory(isp)
+  # Video codec drivers (h264enc); an own library, built when CONFIG_NEON_MDF_H264ENC=y.
+  add_subdirectory(video)
 endif()

@@ -1,0 +1,48 @@
+config NEON_MDF_DRIVER_VIDEO
+    bool "Compile the Neon video driver neon_video (FX1 platform only)"
+    default n
+    select NEON_MDF_H264ENC
+    help
+        video/neon_video.h: Neon handle API for the video codecs, in
+        neon_mdf_driver like the other drivers. Encoder: init, set_config,
+        start, encode_frame, stop, frame order and stats, a thin wrapper
+        over h264enc and its Neon FX1 HAL, with the WA1 repair applied to
+        the output callback. Decoder: declared only; every decoder call
+        returns NEON_NOT_SUPPORTED (no decoder hardware yet). Selects
+        NEON_MDF_H264ENC; neon_mdf_driver then links neon_mdf::h264enc.
+
+config NEON_MDF_H264ENC
+    bool "Build the H.264 encoder driver h264enc (FX1 platform only)"
+    default n
+    help
+        Driver for the SISLAB H.264 2.4.0 hardware encoder (main profile,
+        CAVLC, I420 in, Annex-B out), copied from the FX1 H.264 SDK
+        (components/driver/video/encode). OS-independent, polled; the
+        application links neon_mdf::h264enc and supplies the register
+        window and DMA regions (h264enc_hal_neon_fx1.h). Always pass the
+        output through the WA1 repair (h264enc_workaround.h).
+
+config NEON_MDF_H264ENC_DEBUG
+    bool "Include h264enc_debug (error text, register dump, NAL scanner)"
+    default y
+    depends on NEON_MDF_H264ENC
+    help
+        n builds h264enc_debug.h as inline stubs (-DH264ENC_DEBUG=0).
+
+config NEON_MDF_H264ENC_REG_BASE
+    hex "Encoder register window (CPU address)"
+    default 0x08300000
+    depends on NEON_MDF_H264ENC
+    help
+        0x08300000: VPU Config slot of the FX1 FPGA H.264 images
+        (FX1/hw/fpga). The VP map only reserves FX1_H264_H265_CSR_BASE
+        (0x11020000) and has no encoder model.
+
+config NEON_MDF_H264ENC_DMA_BASE
+    hex "CPU address of encoder DMA address 0"
+    default 0x0
+    depends on NEON_MDF_H264ENC
+    help
+        0 when the encoder DMA issues system addresses (FX1 FPGA images).
+        Set FX1_DDR_BASE (0x80000000) for a platform whose DMA masters use
+        DDR offsets, as the VP Ethernet DMA does.
