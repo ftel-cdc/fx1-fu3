@@ -7,7 +7,7 @@ static void compute_worker(void *arg)
         if(xQueueReceive(s->compute_jobs,&job,portMAX_DELAY)!=pdTRUE) continue;
         neon_camera_compute_result_t result;
         if((uint32_t)xTaskGetTickCount()-job.deadline<UINT32_C(0x80000000))
-            result=(neon_camera_compute_result_t){.serial=job.serial,.key=job.capture.key,.result=NEON_CAMERA_TIMEOUT,.library_status=FPT_3A_E_STATE};
+            result=(neon_camera_compute_result_t){.serial=job.serial,.key=job.capture.key,.result=NEON_CAMERA_TIMEOUT,.library_status=NEON_ISP_3A_E_STATE};
         else neon_camera_pipeline_compute(s->config.pipeline,&job,&result);
         /* Result capacity was reserved by the owner before the temporal call. */
         configASSERT(xQueueSend(s->compute_results,&result,portMAX_DELAY)==pdTRUE);
@@ -33,8 +33,8 @@ void neon_camera_compute_turn(neon_camera_freertos_t *s,uint32_t now)
 {
     neon_camera_pipeline_t *p=s->config.pipeline;
     if(!p) return;
-    bool capture_fault=s->session.config.stream.source==NEON_ISP_SOURCE_STREAM &&
-        (s->session.status.hardware.stream_error_seen & ~UINT32_C(0x20)); /* DROP alone is flow control. */
+    bool capture_fault=s->source_status.error!=NEON_CAMERA_OK || (s->session.config.stream.source==NEON_ISP_SOURCE_STREAM &&
+        (s->session.status.hardware.stream_error_seen & ~UINT32_C(0x20))); /* DROP alone is flow control. */
     bool epoch_changed=p->running && (s->session.status.hardware.valid&NEON_ISP_DIAG_RECOVERY) &&
         (p->epoch!=s->session.status.hardware.recovery_sequence || p->generation!=s->session.status.generation);
     if(s->session.stop_requested || s->session.status.state==NEON_CAMERA_FAULTED || capture_fault || epoch_changed)
@@ -87,7 +87,7 @@ void neon_camera_compute_turn(neon_camera_freertos_t *s,uint32_t now)
     }
     else if(s->config.feedback) neon_camera_feedback_cancel(s->config.feedback,&s->session,p);
     neon_camera_pipeline_expire(p,now);
-    s->session.compute_pending=!neon_camera_pipeline_idle(p);
+    s->session.compute_pending=s->source_status.source_owned || !neon_camera_pipeline_idle(p);
     s->session.status.pipeline_configured=true;
     s->session.status.compute_pending=s->session.compute_pending;
     s->session.status.capture_quarantined=capture_fault;

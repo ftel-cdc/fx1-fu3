@@ -7,6 +7,25 @@
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "task.h"
+#include "csi/neon_csi.h"
+#define NEON_CAMERA_FREERTOS_ABI 2u
+/* Board transport only; geometry/depth/CFA come exclusively from session.stream.
+ * validate is pure, prepare selects mode and guarantees standby/LP-11 and applies
+ * initial controls. Callbacks are bounded synchronous task-context calls (OK
+ * proves completion); stop must be idempotent, including after partial prepare.
+ * No callback may call CSI/ISP or retain initial. Evidence stays in feedback port. */
+typedef struct {
+    void *user;
+    neon_camera_result_t (*validate)(void *, const neon_isp_session_config_t *);
+    neon_camera_result_t (*prepare)(void *, const neon_isp_session_config_t *, const neon_isp_3a_controls_t *initial);
+    neon_camera_result_t (*start)(void *);
+    neon_camera_result_t (*stop)(void *);
+    neon_phy_mipi_dphy_opts_t link;
+    bool test_pattern;
+    uint8_t pattern, lead_vc;
+    uint16_t hblank_cycles, vblank_lines;
+    TickType_t prepare_ticks, link_ticks, first_frame_ticks, stop_ticks;
+} neon_camera_source_config_t;
 #define NEON_CAMERA_SERVICE_REQUESTS 8u
 typedef enum { NEON_CAMERA_CMD_START, NEON_CAMERA_CMD_SUBMIT, NEON_CAMERA_CMD_SUBMIT_BATCH, NEON_CAMERA_CMD_APPLY,
     NEON_CAMERA_CMD_COLLECT_REQUEST, NEON_CAMERA_CMD_ACQUIRE, NEON_CAMERA_CMD_RETURN, NEON_CAMERA_CMD_RETURN_BATCH, NEON_CAMERA_CMD_STATUS, NEON_CAMERA_CMD_CAPTURE_EVIDENCE, NEON_CAMERA_CMD_COLLECT_PROPOSAL } neon_camera_command_kind_t;
@@ -30,6 +49,7 @@ typedef struct {
 } neon_camera_reply_t;
 typedef struct { uint64_t serial; uint8_t index; } neon_camera_ticket_t;
 typedef struct {
+    const neon_camera_source_config_t *source; /* STREAM required; copied at create. DDR ignores it. */
     neon_camera_pipeline_t *pipeline; /* Optional resources; required when stats capture is requested. */
     neon_camera_feedback_t *feedback; /* Automatic owner application; requires prepared IQ pipeline. */
     uint32_t compute_priority, compute_stack_words;
@@ -46,6 +66,14 @@ typedef struct {
     neon_camera_session_t session;
     fx1_isp_backend_t backend;
     neon_camera_freertos_config_t config;
+    neon_camera_source_config_t source;
+    neon_camera_pipeline_status_t source_status;
+    neon_phy_t phy;
+    neon_csi_handle_t csi;
+    neon_csi_config_t csi_config;
+    TickType_t source_deadline, source_stop_deadline, source_progress_deadline;
+    uint32_t source_progress_frame;
+    bool source_stopping, source_stop_expired, csi_bound, csi_uncertain;
     QueueHandle_t commands, compute_jobs, compute_results;
     TaskHandle_t compute_worker;
     TaskHandle_t worker;

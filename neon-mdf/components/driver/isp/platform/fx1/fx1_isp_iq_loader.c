@@ -20,7 +20,7 @@ uint32_t fx1_isp_iq_caps(const fx1_isp_profile_t *p)
 bool fx1_isp_iq_valid(const fx1_isp_profile_t *p)
 {
     if(!p || p->abi!=FX1_ISP_PROFILE_ABI) return false;
-    const fpt_iq_profile_t *q=&p->iq;
+    const fx1_isp_iq_payload_t *q=&p->iq;
     /* CNF ABI v1 describes old threshold controls, not MAS guided-filter EPS.
      * No conversion exists. Reject enabled CNF rather than silently bypass it. */
     if(q->cnf.enabled || q->input.packing || q->input.rotation || q->input.flip || q->input.crop_left || q->input.crop_right ||
@@ -42,7 +42,7 @@ bool fx1_isp_iq_valid(const fx1_isp_profile_t *p)
         for(unsigned i=0;i<4u*q->lsc.nx*q->lsc.ny;++i)
             if(!q->lsc.gain_q18[i] || q->lsc.gain_q18[i]>0x1fffffu) return false;
     }
-    if(q->bpc.factory_count>FPT_IQ_BPC_MAX_POINTS) return false;
+    if(q->bpc.factory_count>FX1_ISP_IQ_BPC_MAX_POINTS) return false;
     for(unsigned i=0;i<6;++i) if(q->bpc.threshold[i]>4095) return false;
     if(q->gamma.enabled) for(unsigned i=0;i<256;++i)
         if(q->gamma.curve[i]>4095 || (i && q->gamma.curve[i]<q->gamma.curve[i-1])) return false;
@@ -69,12 +69,18 @@ bool fx1_isp_iq_geometry(const fx1_isp_profile_t *p,const neon_isp_session_confi
 {
     uint32_t w,h;
     if(neon_isp_active_geometry(c,&w,&h)!=NEON_CAMERA_OK || p->statistics.engines!=c->stats_capture_mask) return false;
-    const fpt_iq_profile_t *q=&p->iq;
+    const fx1_isp_iq_payload_t *q=&p->iq;
     if((q->input.width && (q->input.width!=w || q->input.height!=h)) ||
        (q->demosaic.width && (q->demosaic.width!=w || q->demosaic.height!=h)) ||
        (q->output.width && (q->output.width!=w || q->output.height!=h)) ||
        (q->lsc.enabled && (q->lsc.nx>w || q->lsc.ny>h)) ||
        ((p->statistics.engines&2u) && (p->statistics.awb_columns>w/2 || p->statistics.awb_rows>h/2))) return false;
+    /* Nonzero package strides are constraints, not requests to reconfigure
+     * DMA. STREAM has a packed raster of unpacked16 samples, no RAW DMA stride. */
+    uint32_t input_stride=c->source==NEON_ISP_SOURCE_STREAM?2u*c->width:c->raw_stride;
+    if((q->input.stride_bytes && q->input.stride_bytes!=input_stride) ||
+       (q->output.y_stride_bytes && q->output.y_stride_bytes!=c->y_stride) ||
+       (q->output.uv_stride_bytes && q->output.uv_stride_bytes!=c->uv_stride)) return false;
     if(q->ee.enabled && q->ee.radial_enabled && (q->ee.center_x2[0]>2*(w-1) || q->ee.center_x2[1]>2*(h-1))) return false;
     uint32_t previous=0;
     for(unsigned i=0;i<q->bpc.factory_count;++i) {
@@ -87,7 +93,7 @@ bool fx1_isp_iq_geometry(const fx1_isp_profile_t *p,const neon_isp_session_confi
 neon_camera_result_t fx1_isp_iq_load(fx1_isp_backend_t *b)
 {
     const fx1_isp_profile_t *p=b->transaction.profile.data;
-    const fpt_iq_profile_t *q=&p->iq;
+    const fx1_isp_iq_payload_t *q=&p->iq;
     if(!fx1_isp_iq_geometry(p,&b->config)) return NEON_CAMERA_UNSUPPORTED;
     /* Three residents; bank ownership includes sealed inactive banks. The
      * target bank was unsealed before this call. Never infer free from idle. */

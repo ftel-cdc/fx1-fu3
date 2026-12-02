@@ -9,34 +9,52 @@ include("${NEON_MDF_PATH}/cmake/freertos.cmake")
 neon_mdf_add_freertos(${NEON_MDF_TARGET} "${CMAKE_CURRENT_SOURCE_DIR}/Inc")
 neon_mdf_add_camera_freertos()
 
-set(FX1_A_REPLAY_ASSETS_DIR "" CACHE PATH "Offline A replay fixture directory; test only")
-if(FX1_A_REPLAY_ASSETS_DIR)
-  foreach(_asset sensor.bin tuning.bin a_awb_populations.h)
-    if(NOT EXISTS "${FX1_A_REPLAY_ASSETS_DIR}/${_asset}")
-      message(FATAL_ERROR "Missing offline replay asset ${_asset}")
-    endif()
-  endforeach()
-  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/a_replay_bins.S"
-    ".section .rodata\n.balign 16\n.global camera_sensor_bin, camera_sensor_bin_end\ncamera_sensor_bin:\n.incbin \"${FX1_A_REPLAY_ASSETS_DIR}/sensor.bin\"\ncamera_sensor_bin_end:\n.balign 16\n.global camera_tuning_bin, camera_tuning_bin_end\ncamera_tuning_bin:\n.incbin \"${FX1_A_REPLAY_ASSETS_DIR}/tuning.bin\"\ncamera_tuning_bin_end:\n")
-  set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/a_replay_bins.S" PROPERTIES
-    OBJECT_DEPENDS "${FX1_A_REPLAY_ASSETS_DIR}/sensor.bin;${FX1_A_REPLAY_ASSETS_DIR}/tuning.bin")
-  neon_mdf_add_executable(fx1_a_algorithm_replay
-    "${NEON_MDF_PATH}/tests/camera_hal/fx1_a_algorithm_replay.c"
-    "${CMAKE_CURRENT_BINARY_DIR}/a_replay_bins.S")
-  target_include_directories(fx1_a_algorithm_replay PRIVATE "${FX1_A_REPLAY_ASSETS_DIR}")
-  target_link_libraries(fx1_a_algorithm_replay PRIVATE neon_mdf::camera_freertos)
+# Local handoff only: stats-only mode keeps production binaries live without
+# dispatch; full native replay uses explicitly supplied validated test assets.
+set(FX1_IMAGE_ALGORITHM_ASSETS_DIR "" CACHE PATH "Validated offline A replay fixture handoff (diagnostic only)")
+if(FX1_IMAGE_ALGORITHM_ASSETS_DIR)
+  set(_bins "${FX1_IMAGE_ALGORITHM_ASSETS_DIR}")
+  set(_sensor_bin "${_bins}/sensor.bin")
+  set(_tuning_bin "${_bins}/tuning.bin")
+  set(_main Src/algorithm_replay.c)
+else()
+  set(_bins "${NEON_MDF_PATH}/components/neon_camera_runtime/tuning/imx274")
+  set(_sensor_bin "${_bins}/fpt.sensormodule.sony_imx274.bin")
+  set(_tuning_bin "${_bins}/fpt.tuned.sony_imx274.bin")
+  set(_main Src/main.c)
 endif()
-neon_mdf_add_executable(fx1_isp_image Src/main.c)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/statistics_bins.S"
+  ".section .rodata\n.balign 16\n.global camera_sensor_bin, camera_sensor_bin_end\ncamera_sensor_bin:\n.incbin \"${_sensor_bin}\"\ncamera_sensor_bin_end:\n.balign 16\n.global camera_tuning_bin, camera_tuning_bin_end\ncamera_tuning_bin:\n.incbin \"${_tuning_bin}\"\ncamera_tuning_bin_end:\n")
+set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/statistics_bins.S" PROPERTIES OBJECT_DEPENDS
+  "${_sensor_bin};${_tuning_bin}")
+neon_mdf_add_executable(fx1_isp_image ${_main} "${CMAKE_CURRENT_BINARY_DIR}/statistics_bins.S")
 target_link_libraries(fx1_isp_image PRIVATE neon_mdf::camera_freertos)
+option(FX1_IMAGE_VP_RESIDENTS_1_2 "Explicit VP-only full-algorithm diagnostic resident policy; not production qualification" OFF)
+if(FX1_IMAGE_VP_RESIDENTS_1_2)
+  target_compile_definitions(fx1_isp_image PRIVATE FX1_IMAGE_VP_RESIDENTS_1_2=1)
+endif()
+if(FX1_IMAGE_ALGORITHM_ASSETS_DIR)
+  target_include_directories(fx1_isp_image PRIVATE "${FX1_IMAGE_ALGORITHM_ASSETS_DIR}")
+endif()
 set(FX1_IMAGE_FRAME_COUNT "8" CACHE STRING "RAW replay frames; four DMA slots rotate")
 if(NOT FX1_IMAGE_FRAME_COUNT MATCHES "^[1-9][0-9]*$")
   message(FATAL_ERROR "FX1_IMAGE_FRAME_COUNT must be a positive integer")
 endif()
 target_compile_definitions(fx1_isp_image PRIVATE FRAME_COUNT=${FX1_IMAGE_FRAME_COUNT})
 
+set(FX1_IMAGE_STATISTICS_INFLIGHT "4" CACHE STRING "Statistics diagnostic ingress limit: 1 waits for each complete snapshot; 4 preserves batch replay")
+if(NOT FX1_IMAGE_STATISTICS_INFLIGHT MATCHES "^[1-4]$")
+  message(FATAL_ERROR "FX1_IMAGE_STATISTICS_INFLIGHT must be 1..4")
+endif()
+target_compile_definitions(fx1_isp_image PRIVATE STATISTICS_INFLIGHT=${FX1_IMAGE_STATISTICS_INFLIGHT}u)
+
 set(FX1_IMAGE_WIDTH "2688" CACHE STRING "Even replay input width")
 set(FX1_IMAGE_HEIGHT "1520" CACHE STRING "Even replay input height")
 target_compile_definitions(fx1_isp_image PRIVATE WIDTH=${FX1_IMAGE_WIDTH}u HEIGHT=${FX1_IMAGE_HEIGHT}u)
+option(FX1_IMAGE_ARCHIVE_FIRST_FRAME "Preserve completed frame 1 in diagnostic DDR before slot reuse" OFF)
+if(FX1_IMAGE_ARCHIVE_FIRST_FRAME)
+  target_compile_definitions(fx1_isp_image PRIVATE FX1_IMAGE_ARCHIVE_FIRST_FRAME=1)
+endif()
 option(FX1_IMAGE_INPUT_CROP "Use MAS CFA crop instead of input padding for DDR replay" OFF)
 if(FX1_IMAGE_INPUT_CROP)
   target_compile_definitions(fx1_isp_image PRIVATE INPUT_CROP=1)
@@ -47,29 +65,4 @@ if(FX1_CAMERA_IRQ_PORT_PROBE)
   neon_mdf_add_executable(fx1_camera_irq_port_probe
     "${NEON_MDF_PATH}/tests/camera_hal/fx1_irq_port_probe.c")
   target_link_libraries(fx1_camera_irq_port_probe PRIVATE neon_mdf::isp_session_fx1 neon_mdf::freertos)
-endif()
-
-if(FX1_CAMERA_IRQ_PORT_PROBE)
-  # Incbin preserves the handed-off bytes. No runtime JSON or SDK binary decoder.
-  set(_bins "${NEON_MDF_PATH}/components/neon_camera_runtime/tuning/imx675")
-  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/camera_package_bins.S"
-    ".section .rodata\n.balign 16\n.global camera_sensor_bin, camera_sensor_bin_end\ncamera_sensor_bin:\n.incbin \"${_bins}/fpt.sensormodule.sony_imx675.bin\"\ncamera_sensor_bin_end:\n.balign 16\n.global camera_tuning_bin, camera_tuning_bin_end\ncamera_tuning_bin:\n.incbin \"${_bins}/fpt.tuned.sony_imx675.bin\"\ncamera_tuning_bin_end:\n")
-  set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/camera_package_bins.S" PROPERTIES
-    OBJECT_DEPENDS "${_bins}/fpt.sensormodule.sony_imx675.bin;${_bins}/fpt.tuned.sony_imx675.bin")
-  neon_mdf_add_executable(fx1_3a_package_probe
-    "${NEON_MDF_PATH}/tests/camera_hal/fx1_3a_package_probe.c"
-    "${CMAKE_CURRENT_BINARY_DIR}/camera_package_bins.S")
-  target_link_libraries(fx1_3a_package_probe PRIVATE neon_mdf::camera_runtime neon_mdf::isp_session_fx1)
-  neon_mdf_add_executable(fx1_iq_loader_probe
-    "${NEON_MDF_PATH}/tests/camera_hal/fx1_iq_loader_probe.c"
-    "${CMAKE_CURRENT_BINARY_DIR}/camera_package_bins.S")
-  target_link_libraries(fx1_iq_loader_probe PRIVATE neon_mdf::camera_freertos)
-  set(FX1_IQ_PROBE_FIRST_RESIDENT "" CACHE STRING "Test-only initial resident override: empty, 0, 1, 2")
-  if(NOT FX1_IQ_PROBE_FIRST_RESIDENT STREQUAL "")
-    if(NOT FX1_IQ_PROBE_FIRST_RESIDENT MATCHES "^[012]$")
-      message(FATAL_ERROR "Probe resident must be 0, 1 or 2")
-    endif()
-    target_compile_definitions(fx1_iq_loader_probe PRIVATE
-      FX1_IQ_PROBE_FIRST_RESIDENT=${FX1_IQ_PROBE_FIRST_RESIDENT} FX1_IQ_PROBE_FRAMES=1u)
-  endif()
 endif()

@@ -1,3 +1,22 @@
+# IMX274/native migration — 02/12/2026
+
+Receiver hiện chỉ còn IMX274/native ISP: đã gỡ FPT fallback, selector, headers,
+distribution archive, tuning/sensor sketch cũ và FPT-only fixtures/probes.
+Bộ native RV32 được build/handoff cùng public headers từ source producer hiện tại;
+receiver không có producer build/include/import/copy dependency.
+
+Native artifact audit, native host execution, native RV32 execution trên VP với
+synthetic stats và STREAM/DDR cross compile/link đã PASS. Targeted orchestration
+fixtures 127 + 2014 + 585 checks, 0 failures. SDK link map chỉ lấy decoder object.
+Chưa chạy FPGA/sensor; board_missing vẫn UNSUPPORTED, PHY 1.44/1.5 Gb/s còn cần
+xác minh. [Runtime README](../neon-mdf/components/neon_camera_runtime/README.md)
+ghi hashes, mapping, ABI, số đo RV32 và các giới hạn bằng chứng.
+
+Các mục bên dưới và camera-runtime-evidence là **lịch sử trước migration**;
+commands, package hashes, API hoặc probes cũ trong đó không mô tả build hiện tại.
+
+---
+
 # Camera runtime implementation — 30/11/2026
 
 **Đã thay đổi code, nhưng chưa hoàn thành nghiệm thu toàn bộ M0–M7.**

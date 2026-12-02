@@ -13,6 +13,7 @@ static neon_camera_result_t test_submit(neon_camera_session_t *s, uint32_t tag)
 #include "neon_camera_runtime.h"
 #include "isp/neon_isp_claim.h"
 #include "isp/platform/fx1/fx1_isp_profile_txn.h"
+#include "isp/platform/fx1/fx1_isp_iq_loader.h"
 #include "host/isp_runtime_mmio.h"
 static fx1_isp_profile_t scalar = FX1_ISP_PROFILE_INITIALIZER;
 static neon_camera_session_config_t configuration(fx1_isp_backend_t *b)
@@ -570,8 +571,24 @@ static void exact_target_passed_during_preparation(void)
     shutdown_session(&s,&m);
     CHECK(!s.pending_payload_live);CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_DRAINED);
 }
+static void package_stride_constraints(void)
+{
+    static fx1_isp_profile_t profile=FX1_ISP_PROFILE_INITIALIZER;
+    neon_isp_session_config_t c={.width=64,.height=48,.raw_stride=128,.y_stride=64,.uv_stride=64};
+    profile.iq.input.stride_bytes=128;
+    profile.iq.output.y_stride_bytes=profile.iq.output.uv_stride_bytes=64;
+    CHECK(fx1_isp_iq_geometry(&profile,&c));
+    c.raw_stride=144;CHECK(!fx1_isp_iq_geometry(&profile,&c));c.raw_stride=128;
+    c.y_stride=80;CHECK(!fx1_isp_iq_geometry(&profile,&c));c.y_stride=64;
+    c.uv_stride=80;CHECK(!fx1_isp_iq_geometry(&profile,&c));c.uv_stride=64;
+    c.source=NEON_ISP_SOURCE_STREAM;c.raw_stride=0;
+    CHECK(fx1_isp_iq_geometry(&profile,&c));
+    profile.iq.input.stride_bytes=144;CHECK(!fx1_isp_iq_geometry(&profile,&c));
+    profile.iq.input.stride_bytes=0;CHECK(fx1_isp_iq_geometry(&profile,&c));
+}
 int main(void)
 {
+    RUN(package_stride_constraints);
     RUN(exact_target_passed_during_preparation);
     RUN(recycle_bank_and_apply_progress);
     RUN(recycle_protection_and_failed_unseal);

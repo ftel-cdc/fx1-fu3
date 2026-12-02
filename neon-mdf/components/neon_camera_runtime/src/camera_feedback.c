@@ -7,7 +7,7 @@ static neon_camera_controls_t proposed(const neon_camera_compute_result_t *r)
     return (neon_camera_controls_t){.valid=NEON_CAMERA_CONTROL_EXPOSURE|NEON_CAMERA_CONTROL_ANALOGUE_GAIN,
         .exposure_lines=r->proposal.proposed.exposure_lines,.analogue_gain_q8=r->proposal.proposed.analog_gain_q8};
 }
-static neon_camera_controls_t isp_controls(const fpt_iq_profile_t *q)
+static neon_camera_controls_t isp_controls(const fx1_isp_iq_payload_t *q)
 {
     return (neon_camera_controls_t){.valid=NEON_CAMERA_CONTROL_WB_RED|NEON_CAMERA_CONTROL_WB_BLUE|NEON_CAMERA_CONTROL_DIGITAL_GAIN,
         .wb_red_q8=q->wb.enabled?q->wb.gain_q8[0]:256u,.wb_blue_q8=q->wb.enabled?q->wb.gain_q8[2]:256u,

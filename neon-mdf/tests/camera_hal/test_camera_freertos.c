@@ -3,6 +3,7 @@
 #include "test_common.h"
 #include "isp/neon_isp_claim.h"
 #include "host/isp_runtime_mmio.h"
+#include "host/csi_mmio.h"
 #include "../../rtos/services/camera/neon_camera_freertos.c"
 #include <stdlib.h>
 typedef struct { unsigned char *data; size_t size; unsigned capacity, count, head, tail; } fake_queue_t;
@@ -83,6 +84,7 @@ static neon_camera_freertos_config_t configuration(void)
 }
 static neon_camera_pipeline_t *test_pipeline;
 static bool test_direct_stream;
+static const neon_camera_source_config_t *test_source;
 static neon_camera_feedback_t *test_feedback;
 static const fx1_isp_profile_t *test_baseline;
 static void setup(neon_camera_freertos_t *s)
@@ -91,6 +93,8 @@ static void setup(neon_camera_freertos_t *s)
     scalar=(fx1_isp_profile_t)FX1_ISP_PROFILE_INITIALIZER;
     neon_camera_freertos_config_t c=configuration();
     if(test_direct_stream) {
+        static const neon_camera_source_config_t source={.test_pattern=true,.prepare_ticks=20,.link_ticks=20,.first_frame_ticks=100,.stop_ticks=20};
+        csi_mmio_reset(); c.source=test_source ? test_source : &source;
         c.session.stream.source=NEON_ISP_SOURCE_STREAM; c.session.stream.raw_stride=0;
         for(unsigned i=0;i<4;++i) c.session.stream.inputs[i]=(neon_isp_session_span_t){0};
     }
@@ -232,7 +236,7 @@ static void service_compute_stop_lifetime(void)
     static const unsigned char bins[1]={1};
     neon_camera_pipeline_config_t pc={.workspace=workspace,.workspace_bytes=sizeof(workspace),
         .sensor_bin=bins,.tuning_bin=bins,.sensor_bytes=1,.tuning_bytes=1,.engines=3,.timeout_ticks=20,
-        .algorithm={FPT_3A_ABI_VERSION,64,48,12,0,FPT_3A_REPLAY}};
+        .algorithm={NEON_ISP_3A_ABI_VERSION,64,48,12,0,NEON_ISP_3A_REPLAY}};
     CHECK_EQ(neon_camera_pipeline_init(&pipeline,&pc),NEON_CAMERA_OK);
     test_pipeline=&pipeline;
     neon_camera_freertos_t s={0}; setup(&s); test_pipeline=NULL;
@@ -315,7 +319,7 @@ static void automatic_iq_feedback_and_retry(void)
     static neon_camera_feedback_t f;
     static fx1_isp_profile_t baseline;
     static _Alignas(16) unsigned char aw[64],iw[64];static const unsigned char bins[1]={1};
-    neon_camera_pipeline_config_t pc={.algorithm={FPT_3A_ABI_VERSION,64,48,12,0,FPT_3A_REPLAY},
+    neon_camera_pipeline_config_t pc={.algorithm={NEON_ISP_3A_ABI_VERSION,64,48,12,0,NEON_ISP_3A_REPLAY},
         .workspace=aw,.workspace_bytes=sizeof(aw),.iq_workspace=iw,.iq_workspace_bytes=sizeof(iw),
         .sensor_bin=bins,.sensor_bytes=1,.tuning_bin=bins,.tuning_bytes=1,.engines=3,.timeout_ticks=100};
     CHECK_EQ(neon_camera_pipeline_init(&p,&pc),NEON_CAMERA_OK);

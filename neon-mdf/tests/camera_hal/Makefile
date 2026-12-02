@@ -16,7 +16,7 @@ ISP_SRC := host/model/host_isp.c host/model/host_isp_caps.c host/model/host_isp_
 SESSION_SRC := $(RT)/src/camera_runtime.c $(RT)/src/camera_config.c $(RT)/src/camera_events.c \
   $(RT)/src/camera_scheduler.c $(RT)/src/camera_buffers.c $(RT)/src/camera_history.c $(RT)/src/camera_recovery.c $(RT)/src/camera_profiles.c
 CLAIM_SRC := $(DRV)/isp/platform/common/neon_isp_claim.c
-TESTS := $(BUILD)/test_camera_pipeline $(BUILD)/test_camera_csi_stream $(BUILD)/test_host_isp_model $(BUILD)/test_ftel_isp_contract $(BUILD)/test_camera_session $(BUILD)/test_fx1_camera_irq $(BUILD)/test_camera_freertos $(BUILD)/test_camera_stats $(BUILD)/test_camera_3a $(BUILD)/test_camera_profiles $(BUILD)/test_camera_controls
+TESTS := $(BUILD)/test_camera_pipeline_lifecycle $(BUILD)/test_camera_pipeline $(BUILD)/test_camera_csi_stream $(BUILD)/test_host_isp_model $(BUILD)/test_ftel_isp_contract $(BUILD)/test_camera_session $(BUILD)/test_fx1_camera_irq $(BUILD)/test_camera_freertos $(BUILD)/test_camera_stats $(BUILD)/test_camera_profiles $(BUILD)/test_camera_controls
 
 $(BUILD)/test_camera_session: test_camera_session.c test_common.h $(SESSION_SRC) $(CLAIM_SRC) $(wildcard $(RT)/include/*.h) $(RT)/src/camera_internal.h $(DRV)/isp/neon_isp_session.h $(DRV)/isp/neon_isp_claim.h | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ test_camera_session.c $(SESSION_SRC) $(CLAIM_SRC)
@@ -65,14 +65,11 @@ $(BUILD)/test_fx1_camera_irq: test_fx1_camera_irq.c host/isp_runtime_mmio.h $(FX
 	$(CC) $(CFLAGS) -o $@ test_fx1_camera_irq.c $(FX1_SESSION_SRC) $(SESSION_SRC) $(CLAIM_SRC)
 
 CAMERA_SERVICE := ../../rtos/services/camera
-$(BUILD)/test_camera_freertos: test_camera_freertos.c host/isp_runtime_mmio.h $(wildcard host/freertos/*.h) $(CAMERA_SERVICE)/neon_camera_freertos.c $(CAMERA_SERVICE)/neon_camera_compute_freertos.c $(RT)/src/camera_jobs.c host/fpt_library.c $(CAMERA_SERVICE)/include/neon_camera_freertos.h $(FX1_SESSION_HEADERS) $(FX1_SESSION_SRC) $(SESSION_SRC) $(CLAIM_SRC) | $(BUILD)
-	$(CC) -Ihost/freertos $(CFLAGS) -I$(CAMERA_SERVICE)/include -o $@ test_camera_freertos.c $(CAMERA_SERVICE)/neon_camera_compute_freertos.c $(FX1_SESSION_SRC) $(SESSION_SRC) $(CLAIM_SRC) $(RT)/src/camera_jobs.c $(RT)/src/camera_stats.c $(RT)/src/camera_feedback.c $(RT)/src/camera_controls.c $(RT)/algorithms/fpt_3a_adapter.c $(RT)/algorithms/fpt_iq_adapter.c host/fpt_library.c
+$(BUILD)/test_camera_freertos $(BUILD)/test_camera_pipeline_lifecycle: $(PHY_SRC) $(CSI_SRC) test_camera_freertos.c host/isp_runtime_mmio.h $(wildcard host/freertos/*.h) $(CAMERA_SERVICE)/neon_camera_freertos.c $(CAMERA_SERVICE)/neon_camera_compute_freertos.c $(RT)/src/camera_jobs.c host/isp_adapter_fixture.c $(CAMERA_SERVICE)/include/neon_camera_freertos.h $(FX1_SESSION_HEADERS) $(FX1_SESSION_SRC) $(SESSION_SRC) $(CLAIM_SRC) | $(BUILD)
+	$(CC) -DCONFIG_NEON_MDF_DRIVER_CSI=1 -Ihost/freertos $(CFLAGS) -I$(CAMERA_SERVICE)/include -o $@ $(notdir $@).c $(PHY_SRC) $(CSI_SRC) $(CAMERA_SERVICE)/neon_camera_compute_freertos.c $(FX1_SESSION_SRC) $(SESSION_SRC) $(CLAIM_SRC) $(RT)/src/camera_jobs.c $(RT)/src/camera_stats.c $(RT)/src/camera_feedback.c $(RT)/src/camera_controls.c host/isp_adapter_fixture.c
 
 $(BUILD)/test_camera_stats: test_camera_stats.c $(RT)/src/camera_stats.c $(DRV)/isp/platform/fx1/fx1_isp_stats.c $(DRV)/isp/platform/fx1/fx1_isp_stats.h $(DRV)/isp/neon_isp_stats.h | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ test_camera_stats.c $(DRV)/isp/platform/fx1/fx1_isp_stats.c $(RT)/src/camera_stats.c
-
-$(BUILD)/test_camera_3a: test_camera_3a.c $(RT)/algorithms/fpt_3a_adapter.c $(RT)/include/neon_camera_3a.h $(RT)/src/camera_stats.c $(RT)/include/neon_camera_stats.h | $(BUILD)
-	$(CC) $(CFLAGS) -I$(RT)/algorithms -I$(RT)/algorithms/isp_3a/include -o $@ test_camera_3a.c $(RT)/algorithms/fpt_3a_adapter.c $(RT)/src/camera_stats.c
 
 $(BUILD)/test_camera_profiles: test_camera_profiles.c $(RT)/src/camera_profiles.c $(RT)/include/neon_camera_profiles.h | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ test_camera_profiles.c $(RT)/src/camera_profiles.c
@@ -83,6 +80,24 @@ $(BUILD)/test_camera_controls: test_camera_controls.c $(RT)/src/camera_controls.
 $(BUILD)/test_camera_csi_stream: test_camera_csi_stream.c $(PHY_SRC) $(CSI_SRC) $(DRV)/csi/neon_csi.h | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ test_camera_csi_stream.c $(PHY_SRC) $(CSI_SRC)
 
-PIPELINE_SRC := $(RT)/src/camera_jobs.c $(RT)/src/camera_stats.c $(RT)/algorithms/fpt_3a_adapter.c $(RT)/algorithms/fpt_iq_adapter.c host/fpt_library.c
+PIPELINE_SRC := $(RT)/src/camera_jobs.c $(RT)/src/camera_stats.c host/isp_adapter_fixture.c
 $(BUILD)/test_camera_pipeline: test_camera_pipeline.c $(PIPELINE_SRC) $(wildcard $(RT)/include/*.h) | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ test_camera_pipeline.c $(PIPELINE_SRC)
+
+$(BUILD)/test_camera_pipeline_lifecycle: test_camera_pipeline_lifecycle.c
+
+# Optional real native host-archive probe. Supply a manually handed-off host
+# package; firmware always links the separate receiver-local RV32 package.
+# No producer include, build, import or copy dependency exists in this target.
+NATIVE_HOST_LIB_DIR ?=
+NATIVE_ADAPTER_SRC := $(RT)/algorithms/isp_3a_adapter.c $(RT)/algorithms/isp_iq_adapter.c
+.PHONY: native-test
+native-test: $(BUILD)/test_native_isp
+	$(BUILD)/test_native_isp
+
+$(BUILD)/test_native_isp: fx1_native_isp_probe.c native_isp_bins.S $(NATIVE_ADAPTER_SRC) $(RT)/src/camera_jobs.c $(RT)/src/camera_stats.c $(FX1_IQ_SRC) $(wildcard $(RT)/include/*.h) $(wildcard $(RT)/algorithms/isp_3a/include/isp/*.h) | $(BUILD)
+	@test -n "$(NATIVE_HOST_LIB_DIR)" || { echo "Set NATIVE_HOST_LIB_DIR to the local native host archive handoff"; exit 1; }
+	$(CC) $(CFLAGS) -Ihost/freertos -I../../rtos/services/camera/include -I../../../examples/FX1_CAMERA_STREAM/Inc \
+	  -DNEON_CAMERA_NATIVE_HOST_TEST=1 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+	  -o $@ fx1_native_isp_probe.c native_isp_bins.S $(NATIVE_ADAPTER_SRC) $(RT)/src/camera_jobs.c $(RT)/src/camera_stats.c $(FX1_IQ_SRC) \
+	  $(NATIVE_HOST_LIB_DIR)/libisp_sdk.a $(NATIVE_HOST_LIB_DIR)/libisp_3a.a $(NATIVE_HOST_LIB_DIR)/libisp_iq.a

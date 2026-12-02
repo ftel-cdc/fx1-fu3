@@ -15,29 +15,33 @@ neon_camera_result_t neon_camera_pipeline_init(neon_camera_pipeline_t *p, const 
         c->timeout_ticks > INT32_MAX || !c->workspace || !c->workspace_bytes ||
         !c->sensor_bin || !c->sensor_bytes || !c->tuning_bin || !c->tuning_bytes)
         return NEON_CAMERA_INVALID;
-    /* AF transport may be requested, but fpt_3a does not implement AF actuation. */
-    neon_fpt_3a_reset(&p->adapter); /* No live jobs; end the previous binary/workspace borrow. */
-    neon_fpt_iq_reset(&p->iq_adapter);
+    /* AF transport may be requested; these fixed-focus adapters never actuate a lens. */
+    neon_isp_3a_reset(&p->adapter); /* No live jobs; end the previous binary/workspace borrow. */
+    neon_isp_iq_reset(&p->iq_adapter);
     p->prepared=false;
     p->config = *c;
     return NEON_CAMERA_OK;
 }
-neon_camera_result_t neon_camera_pipeline_prepare(neon_camera_pipeline_t *p,fpt_iq_profile_t *out)
+neon_camera_result_t neon_camera_pipeline_prepare(neon_camera_pipeline_t *p,fx1_isp_iq_payload_t *out)
 {
     if(!p || !out || p->running || !neon_camera_pipeline_idle(p) || p->proposal_count) return NEON_CAMERA_BUSY;
     const neon_camera_pipeline_config_t *c=&p->config;
     if(!c->iq_workspace || !c->iq_workspace_bytes) return NEON_CAMERA_INVALID;
     uintptr_t aw=(uintptr_t)c->workspace,iw=(uintptr_t)c->iq_workspace;
     if(aw<=iw ? iw-aw<c->workspace_bytes : aw-iw<c->iq_workspace_bytes) return NEON_CAMERA_INVALID;
-    neon_fpt_3a_reset(&p->adapter);neon_fpt_iq_reset(&p->iq_adapter);p->prepared=false;
-    fpt_3a_status_t r=neon_fpt_3a_init(&p->adapter,c->workspace,c->workspace_bytes,&c->algorithm,
+    neon_isp_3a_reset(&p->adapter);neon_isp_iq_reset(&p->iq_adapter);p->prepared=false;
+    neon_isp_3a_status_t r=neon_isp_3a_init(&p->adapter,c->workspace,c->workspace_bytes,&c->algorithm,
         c->sensor_bin,c->sensor_bytes,c->tuning_bin,c->tuning_bytes,1,0);
-    if(r!=FPT_3A_OK) return NEON_CAMERA_UNSUPPORTED;
+    if(r!=NEON_ISP_3A_OK) return NEON_CAMERA_UNSUPPORTED;
     p->startup=p->adapter.info;
-    fpt_iq_config_t iq={FPT_IQ_ABI_VERSION,c->algorithm.width,c->algorithm.height,c->algorithm.raw_bits,c->algorithm.bayer_pattern};
-    if(neon_fpt_iq_init(&p->iq_adapter,c->iq_workspace,c->iq_workspace_bytes,&iq,
-        c->sensor_bin,c->sensor_bytes,c->tuning_bin,c->tuning_bytes)!=FPT_IQ_OK) return NEON_CAMERA_UNSUPPORTED;
-    if(neon_fpt_iq_startup(&p->iq_adapter,&p->startup,out)!=FPT_IQ_OK) return NEON_CAMERA_UNSUPPORTED;
+    neon_isp_iq_config_t iq={NEON_ISP_IQ_ABI_VERSION,c->algorithm.width,c->algorithm.height,c->algorithm.raw_bits,c->algorithm.bayer_pattern};
+    if(neon_isp_iq_init(&p->iq_adapter,c->iq_workspace,c->iq_workspace_bytes,&iq,
+        c->sensor_bin,c->sensor_bytes,c->tuning_bin,c->tuning_bytes)!=NEON_ISP_IQ_OK) return NEON_CAMERA_UNSUPPORTED;
+    if(neon_isp_iq_startup(&p->iq_adapter,&p->startup,out)!=NEON_ISP_IQ_OK) return NEON_CAMERA_UNSUPPORTED;
+    /* Attribute the actual baseline WB, including a fixed authored startup
+     * leaf when AWB startup is disabled. No startup CCT becomes measured. */
+    p->startup.initial.wb_red_q8=out->wb.enabled?out->wb.gain_q8[0]:256u;
+    p->startup.initial.wb_blue_q8=out->wb.enabled?out->wb.gain_q8[2]:256u;
     p->prepared=true;return NEON_CAMERA_OK;
 }
 neon_camera_result_t neon_camera_pipeline_release_iq(neon_camera_pipeline_t *p,uint64_t serial)
@@ -198,21 +202,21 @@ neon_camera_result_t neon_camera_pipeline_job(neon_camera_pipeline_t *p,uint32_t
 void neon_camera_pipeline_compute(neon_camera_pipeline_t *p,const neon_camera_compute_job_t *j,neon_camera_compute_result_t *out)
 {
     *out=(neon_camera_compute_result_t){.serial=j->serial,.key=j->capture.key,.capture=j->capture,
-        .result=NEON_CAMERA_INVALID,.library_status=FPT_3A_E_STATE};
-    neon_fpt_3a_adapter_t *a=&p->adapter;
+        .result=NEON_CAMERA_INVALID,.library_status=NEON_ISP_3A_E_STATE};
+    neon_isp_3a_adapter_t *a=&p->adapter;
     if(p->compute_run!=j->run || !a->initialized || a->generation!=j->capture.key.generation || a->recovery_epoch!=j->capture.key.recovery_epoch) {
-        neon_fpt_3a_reset(a);
-        out->library_status=neon_fpt_3a_init(a,p->config.workspace,p->config.workspace_bytes,&p->config.algorithm,
+        neon_isp_3a_reset(a);
+        out->library_status=neon_isp_3a_init(a,p->config.workspace,p->config.workspace_bytes,&p->config.algorithm,
             p->config.sensor_bin,p->config.sensor_bytes,p->config.tuning_bin,p->config.tuning_bytes,
             j->capture.key.generation,j->capture.key.recovery_epoch);
-        if(out->library_status!=FPT_3A_OK) { out->result=NEON_CAMERA_UNSUPPORTED; return; }
+        if(out->library_status!=NEON_ISP_3A_OK) { out->result=NEON_CAMERA_UNSUPPORTED; return; }
         p->compute_run=j->run;
     }
-    out->result=neon_fpt_3a_process(a,j->snapshot,&j->capture.effective,j->capture.controls_valid,
+    out->result=neon_isp_3a_process(a,j->snapshot,&j->capture.effective,j->capture.controls_valid,
         &out->proposal,&out->library_status);
     if(out->result==NEON_CAMERA_OK && p->config.iq_workspace) {
-        out->iq_status=neon_fpt_iq_resolve(&p->iq_adapter,&out->proposal,&j->capture.effective,&p->iq_output);
-        if(out->iq_status!=FPT_IQ_OK) out->result=NEON_CAMERA_UNSUPPORTED;
+        out->iq_status=neon_isp_iq_resolve(&p->iq_adapter,&out->proposal,&j->capture.effective,&p->iq_output);
+        if(out->iq_status!=NEON_ISP_IQ_OK) out->result=NEON_CAMERA_UNSUPPORTED;
         else out->iq=&p->iq_output;
     }
 }

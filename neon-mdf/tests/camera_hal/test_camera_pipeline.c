@@ -3,7 +3,9 @@
 #include "neon_camera_jobs.h"
 #include <stdalign.h>
 #include <string.h>
-extern unsigned host_fpt_calls;
+extern unsigned host_isp_calls;
+extern neon_isp_iq_status_t host_iq_result;
+static alignas(16) unsigned char iq_workspace[64];
 static neon_camera_pipeline_t p;
 static alignas(16) unsigned char workspace[64];
 static const unsigned char bins[1]={1};
@@ -18,10 +20,10 @@ static neon_camera_result_t read_stats(void *device,unsigned engine,struct neon_
 static const neon_isp_session_backend_t backend={.read_stats=read_stats};
 static void init(void)
 {
-    p=(neon_camera_pipeline_t){0}; host_fpt_calls=0;
+    p=(neon_camera_pipeline_t){0}; host_isp_calls=0;host_iq_result=NEON_ISP_IQ_OK;
     neon_camera_pipeline_config_t c={.workspace=workspace,.workspace_bytes=sizeof(workspace),
         .sensor_bin=bins,.tuning_bin=bins,.sensor_bytes=1,.tuning_bytes=1,.engines=3,.timeout_ticks=20,
-        .algorithm={FPT_3A_ABI_VERSION,64,48,12,0,FPT_3A_REPLAY}};
+        .algorithm={NEON_ISP_3A_ABI_VERSION,64,48,12,0,NEON_ISP_3A_REPLAY}};
     CHECK_EQ(neon_camera_pipeline_init(&p,&c),NEON_CAMERA_OK);
     CHECK_EQ(neon_camera_pipeline_start(&p,1,5),NEON_CAMERA_OK);
 }
@@ -58,33 +60,33 @@ static void assembly_jobs_and_results(void)
     CHECK_EQ(neon_camera_pipeline_job(&p,0,&j[1]),NEON_CAMERA_OK);
     CHECK_EQ(j[0].capture.key.frame,1); CHECK_EQ(j[1].capture.key.frame,2);
     CHECK_EQ(neon_camera_pipeline_job(&p,0,&j[0]),NEON_CAMERA_BUSY);
-    CHECK_EQ(host_fpt_calls,0);
+    CHECK_EQ(host_isp_calls,0);
     neon_camera_compute_result_t r,out;
     neon_camera_pipeline_compute(&p,&p.jobs[0].job,&r);
-    CHECK_EQ(r.result,NEON_CAMERA_OK); CHECK_EQ(host_fpt_calls,1);
+    CHECK_EQ(r.result,NEON_CAMERA_OK); CHECK_EQ(host_isp_calls,1);
     CHECK_EQ(neon_camera_pipeline_complete(&p,&r,1),NEON_CAMERA_OK);
     CHECK_EQ(neon_camera_pipeline_complete(&p,&r,1),NEON_CAMERA_STALE);
     CHECK_EQ(neon_camera_pipeline_collect(&p,&out),NEON_CAMERA_OK);
     CHECK_EQ(out.key.frame,1); CHECK_EQ(out.capture.effective.exposure_lines,123);
-    CHECK_EQ(out.proposal.flags,FPT_3A_RESULT_AWB_HELD|FPT_3A_RESULT_REPLAY);
+    CHECK_EQ(out.proposal.flags,NEON_ISP_3A_RESULT_AWB_HELD|NEON_ISP_3A_RESULT_REPLAY);
     neon_camera_pipeline_compute(&p,&p.jobs[1].job,&r);
     CHECK_EQ(neon_camera_pipeline_complete(&p,&r,1),NEON_CAMERA_OK);
     CHECK_EQ(neon_camera_pipeline_collect(&p,&out),NEON_CAMERA_OK); CHECK_EQ(out.key.frame,2);
     CHECK(neon_camera_pipeline_idle(&p));
     measurement(0,3,2); measurement(1,3,2); evidence(3,false,2);
     CHECK_EQ(neon_camera_pipeline_job(&p,2,&j[0]),NEON_CAMERA_NO_DATA);
-    CHECK_EQ(p.unmatched,1); CHECK_EQ(host_fpt_calls,2);
+    CHECK_EQ(p.unmatched,1); CHECK_EQ(host_isp_calls,2);
     measurement(0,4,3); measurement(1,4,3);
     neon_camera_capture_evidence_t wrong={.key={.generation=1,.recovery_epoch=5,.frame=4,.profile=7,.context={10,99,12}},
         .effective={123,256,256,256},.source_sequence=4,.source_sequence_valid=true,.capture_valid=true,.controls_valid=true};
     CHECK_EQ(neon_camera_pipeline_capture(&p,&wrong,3),NEON_CAMERA_OK);
     CHECK_EQ(neon_camera_pipeline_job(&p,3,&j[0]),NEON_CAMERA_NO_DATA);
-    CHECK_EQ(host_fpt_calls,2); CHECK_EQ(p.unmatched,2);
+    CHECK_EQ(host_isp_calls,2); CHECK_EQ(p.unmatched,2);
     measurement(0,5,4); measurement(1,5,4);
     wrong.key.frame=5; wrong.key.context[1]=11; wrong.controls_valid=false;
     CHECK_EQ(neon_camera_pipeline_capture(&p,&wrong,4),NEON_CAMERA_OK);
     CHECK_EQ(neon_camera_pipeline_job(&p,4,&j[0]),NEON_CAMERA_NO_DATA);
-    CHECK_EQ(host_fpt_calls,2); CHECK_EQ(p.unmatched,3);
+    CHECK_EQ(host_isp_calls,2); CHECK_EQ(p.unmatched,3);
     wrong.key.generation=2;
     CHECK_EQ(neon_camera_pipeline_capture(&p,&wrong,4),NEON_CAMERA_STALE);
     measurement(0,6,5); measurement(1,6,5); evidence(6,true,5);
@@ -130,4 +132,33 @@ static void stop_expiry_and_saturation(void)
     CHECK_EQ(p.incomplete,4);
     neon_camera_pipeline_stop(&p);
 }
-int main(void) { RUN(assembly_jobs_and_results); RUN(stop_expiry_and_saturation); return TEST_REPORT(); }
+static void iq_failure_consumes_temporal_once_and_keeps_borrow(void)
+{
+    init();neon_camera_pipeline_stop(&p);
+    p.config.iq_workspace=iq_workspace;p.config.iq_workspace_bytes=sizeof(iq_workspace);
+    static fx1_isp_iq_payload_t startup;
+    CHECK_EQ(neon_camera_pipeline_prepare(&p,&startup),NEON_CAMERA_OK);
+    CHECK_EQ(neon_camera_pipeline_start(&p,1,5),NEON_CAMERA_OK);
+    measurement(0,1,0);measurement(1,1,0);evidence(1,true,0);
+    neon_camera_compute_job_t j;
+    neon_camera_compute_result_t result;
+    CHECK_EQ(neon_camera_pipeline_job(&p,0,&j),NEON_CAMERA_OK);
+    CHECK_EQ(p.iq_borrow_serial,j.serial);
+    host_iq_result=NEON_ISP_IQ_E_UNSUPPORTED;
+    neon_camera_pipeline_compute(&p,&j,&result);
+    CHECK_EQ(result.result,NEON_CAMERA_UNSUPPORTED);CHECK(!result.iq);
+    CHECK_EQ(host_isp_calls,1);CHECK_EQ(p.adapter.last_frame,1);
+    /* IQ failure does not rewind the successful 3A temporal update. */
+    neon_camera_pipeline_compute(&p,&j,&result);
+    CHECK_EQ(result.result,NEON_CAMERA_STALE);CHECK_EQ(host_isp_calls,1);
+    neon_camera_pipeline_stop(&p);
+    CHECK_EQ(neon_camera_pipeline_release_iq(&p,j.serial),NEON_CAMERA_BUSY);
+    CHECK_EQ(neon_camera_pipeline_start(&p,2,6),NEON_CAMERA_BUSY);
+    CHECK_EQ(j.snapshot->key.frame,1);
+    CHECK_EQ(neon_camera_pipeline_complete(&p,&result,1),NEON_CAMERA_STALE);
+    CHECK_EQ(p.iq_borrow_serial,0);CHECK(neon_camera_pipeline_idle(&p));
+    host_iq_result=NEON_ISP_IQ_OK;
+    CHECK_EQ(neon_camera_pipeline_start(&p,2,6),NEON_CAMERA_OK);
+    neon_camera_pipeline_stop(&p);
+}
+int main(void) { RUN(iq_failure_consumes_temporal_once_and_keeps_borrow); RUN(assembly_jobs_and_results); RUN(stop_expiry_and_saturation); return TEST_REPORT(); }

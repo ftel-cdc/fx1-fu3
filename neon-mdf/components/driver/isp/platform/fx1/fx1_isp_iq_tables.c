@@ -10,7 +10,7 @@ static void advance(fx1_isp_backend_t *b) { ++b->table_stage;b->table_index=0; }
  * before interpreting validity/error, including after commands issued here. */
 neon_camera_result_t fx1_isp_iq_tables(fx1_isp_backend_t *b)
 {
-    const fpt_iq_profile_t *q=&((const fx1_isp_profile_t *)b->transaction.profile.data)->iq;
+    const fx1_isp_iq_payload_t *q=&((const fx1_isp_profile_t *)b->transaction.profile.data)->iq;
     if(!q->lsc.enabled && !q->gamma.enabled && !(q->bpc.enabled && q->bpc.factory_enabled) &&
        !(q->noise.enabled && q->noise.mode==2) && !(q->gtm.enabled && q->gtm.manual) && !q->ee.enabled) return NEON_CAMERA_OK;
     if(rd(b,R(TUNE_STATUS))&M(TUNE_STATUS_CHECK_BUSY)) return NEON_CAMERA_PENDING;

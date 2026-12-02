@@ -11,7 +11,7 @@
 typedef struct {
     neon_camera_stats_key_t key; /* Includes expected per-engine contexts. */
     uint64_t source_sequence;
-    fpt_3a_controls_t effective;
+    neon_isp_3a_controls_t effective;
     bool controls_valid, capture_valid, source_sequence_valid;
 } neon_camera_capture_evidence_t;
 typedef struct {
@@ -25,14 +25,14 @@ typedef struct {
     uint64_t serial;
     neon_camera_stats_key_t key;
     neon_camera_result_t result;
-    fpt_3a_status_t library_status;
-    fpt_3a_result_t proposal;
+    neon_isp_3a_status_t library_status;
+    neon_isp_3a_result_t proposal;
     neon_camera_capture_evidence_t capture;
-    const fpt_iq_profile_t *iq; /* Borrowed through explicit release_iq. */
-    fpt_iq_status_t iq_status;
+    const fx1_isp_iq_payload_t *iq; /* Borrowed through explicit release_iq. */
+    neon_isp_iq_status_t iq_status;
 } neon_camera_compute_result_t;
 typedef struct {
-    fpt_3a_config_t algorithm;
+    neon_isp_3a_config_t algorithm;
     void *workspace; size_t workspace_bytes;
     void *iq_workspace; size_t iq_workspace_bytes;
     const void *sensor_bin, *tuning_bin;
@@ -42,10 +42,10 @@ typedef struct {
 typedef struct {
     neon_camera_pipeline_config_t config;
     /* Compute worker only, after creation. No owner reads of adapter state. */
-    neon_fpt_3a_adapter_t adapter;
-    neon_fpt_iq_adapter_t iq_adapter;
-    fpt_3a_info_t startup;
-    fpt_iq_profile_t iq_output; /* Exclusive compute scratch, pinned at dispatch. */
+    neon_isp_3a_adapter_t adapter;
+    neon_isp_iq_adapter_t iq_adapter;
+    neon_isp_3a_info_t startup;
+    fx1_isp_iq_payload_t iq_output; /* Exclusive compute scratch, pinned at dispatch. */
     uint64_t iq_borrow_serial;
     bool prepared;
     neon_camera_stats_pool_t pool;
@@ -65,7 +65,7 @@ typedef struct {
 } neon_camera_pipeline_t;
 neon_camera_result_t neon_camera_pipeline_init(neon_camera_pipeline_t *, const neon_camera_pipeline_config_t *);
 /* Before worker creation; strict package mode, startup library defaults. */
-neon_camera_result_t neon_camera_pipeline_prepare(neon_camera_pipeline_t *,fpt_iq_profile_t *);
+neon_camera_result_t neon_camera_pipeline_prepare(neon_camera_pipeline_t *,fx1_isp_iq_payload_t *);
 neon_camera_result_t neon_camera_pipeline_release_iq(neon_camera_pipeline_t *,uint64_t serial);
 /* Owner only. Does not reset worker workspace while an old job is alive. */
 neon_camera_result_t neon_camera_pipeline_start(neon_camera_pipeline_t *, uint64_t generation, uint32_t epoch);

@@ -1,5 +1,6 @@
 #ifndef NEON_CAMERA_STATUS_H
 #define NEON_CAMERA_STATUS_H
+#define NEON_CAMERA_STATUS_ABI 2u
 #include "isp/neon_isp_session.h"
 /* Software lifecycle only. RUNNING does not imply COMMON_STATUS.BUSY. */
 typedef enum {
@@ -15,7 +16,24 @@ typedef enum {
     NEON_CAMERA_PROFILE_NONE, NEON_CAMERA_PROFILE_PREPARING,
     NEON_CAMERA_PROFILE_ARMED, NEON_CAMERA_PROFILE_APPLIED, NEON_CAMERA_PROFILE_DRAINED
 } neon_camera_profile_progress_t;
+/* Service lifecycle surrounds the ISP core state. No CSI/RTOS dependency. */
+typedef enum {
+    NEON_CAMERA_PIPELINE_STOPPED, NEON_CAMERA_PIPELINE_PREPARING,
+    NEON_CAMERA_PIPELINE_WAIT_INGRESS, NEON_CAMERA_PIPELINE_LINK,
+    NEON_CAMERA_PIPELINE_FIRST_FRAME, NEON_CAMERA_PIPELINE_RUNNING,
+    NEON_CAMERA_PIPELINE_STOPPING, NEON_CAMERA_PIPELINE_FAULTED
+} neon_camera_pipeline_phase_t;
 typedef struct {
+    neon_camera_pipeline_phase_t phase, fault_phase;
+    neon_camera_result_t error, cleanup_error; /* First cause and latest cleanup result. */
+    int32_t driver_error;
+    bool source_owned, sensor_off, csi_off, link_confirmed;
+    uint32_t csi_state, packet_count, frame_count, ecc_errors, crc_errors, drops, lane_aborts;
+    uint32_t axi_slave_errors, axi_decode_errors, phy_errors[6]; /* Sticky PHY masks/vendor. */
+    uint32_t events[6]; /* Sticky diagnostic union of CSI sub-event groups, per generation. */
+} neon_camera_pipeline_status_t;
+typedef struct {
+    neon_camera_pipeline_status_t pipeline;
     neon_camera_state_t state;
     neon_camera_result_t last_error;
     uint64_t generation;
