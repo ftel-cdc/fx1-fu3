@@ -1,0 +1,448 @@
+# FX1 FPGA test image on the HUINS MFP-VP1902-S board: only the IPs used for the H.264 / camera tests.
+# Source of truth: FX1/hw/fpga (fx1_v2_fpga). Image on the board on 2026-11-30:
+#   builds/20261130_173345_h264_uart_app_camraw_impl2_viv2025.1_40977ed-dirty
+#   (FX1_JTAG_AXI + FX1_H264_REAL + FX1_DDR4 + FX1_CAMERA, camera RAW bypass), firmware cpu_h264_uart_app_camraw.
+#   The FX1-IP rebuild (branch feature/h264_cam_on_dev, image h264_uart_app_cam_fx1ip) keeps the same map.
+# Register sources: H264 sdk/video/encode/h264enc_regs.h (SISLAB 2.4.0 programming guide);
+#   camera rtl/platform/camera/m_fpt_fx1_camera_subsystem.sv; UART/DDR/Xilinx blocks fw/tests/cpu_h264_uart_app.c.
+# Only the registers the test firmware uses are declared for the Xilinx IPs (CSI-2 RX, v_demosaic, AXI IIC).
+# Not in this image, so not declared: Ethernet (separate dev ETH image, see FX1_PLATFORM_FPGA), FTEL ISP, FTEL
+#   MIPI CSI-2, NPU, SYS_DMA, DDR3, VP SIM_CTRL. There are no interrupts: CVA6 IRQ inputs are tied 0 (no CLINT/PLIC),
+#   so time comes from mcycle (100 MHz) and FreeRTOS cannot run on this image.
+# reset: null = not confirmed by the source.
+# Description only: generate.py is not wired for family FX1_FPGA (the FX1 backend requires the VP BSP).
+device: FX1_FPGA
+vendor: FTEL
+family: FX1_FPGA
+arch: riscv-rv32imfc_zicsr_zifencei
+description: FX1 FPGA H.264 + camera test image (VP1902); CVA6, UART0, SISLAB H.264, PL DDR4, IMX274 camera path.
+cpu:
+  core: cva6-cv32a6-rtos-v1
+  revision: unknown
+  max_freq_hz: 100000000
+  isa: rv32imfc_zicsr_zifencei     # misa 0x40001126 (I M C F B) probed on the dev ETH image; no A; firmware builds rv32imc
+  abi: ilp32
+  mtvec_mode: direct
+  interrupt_controller: none        # IRQ inputs tied 0
+  hart_count: 1
+  num_irq: 0
+  mtime_hz: 0                       # no CLINT/mtime; use mcycle (100 MHz)
+  l1_cache: none                    # no L1 I/D cache: DMA buffers need no cache maintenance
+memory:
+  - name: ISRAM
+    kind: ram
+    address: 0x00010000
+    size: 0x00010000
+    # Only executable memory. Reset/boot address 0x00010000, PDI-initialised firmware image. 0x0001FF00-0x0001FFFF holds
+    # the BOOT copier (fw/startup/cva6_h264_app.S); a BOOTed image is at most 65280 bytes.
+  - name: DSRAM
+    kind: ram
+    address: 0x01000000
+    size: 0x00010000
+    # Data, bss and stack. 0x0100FFF0 is the test status word (see TEST_STATUS).
+  - name: SYSRAM
+    kind: ram
+    address: 0x10000000
+    size: 0x00200000
+    # 2 MiB BRAM, not executable; shared by CPU, H.264 DMA and JTAG (MDM). The first 64 KiB are the BOOT staging area.
+  - name: DDR
+    kind: ram
+    address: 0x80000000
+    size: 0x40000000
+    # PL DDR4 SODIMM C2. 1 GiB of the 2 GiB window is used. Accesses fault (SLVERR) until DDR_STATUS reports calibrated.
+    # Test layout: REFM 0x80000000 (16 MiB), NAL buffer 0x81000000 (16 MiB), input slots 0x82000000 (224 MiB),
+    # store 0x90000000 (256 MiB, 16 B/frame index then NAL chunks). See README_h264_encode_io.md.
+peripherals:
+  - name: UART0
+    base: 0x440D0000
+    description: 16550-style UART (FU3 UART on this image; FX1 m_ftel_uart on the FX1-IP rebuild), 32-bit registers at
+      4-byte stride, offsets 0x00-0x1F decoded. 115200 8N1 with divisor 54 at 100 MHz; board-verified up to divisor 4
+      (1562500). Polled.
+    registers:
+      - name: RBR
+        offset: 0x00
+        size: 32
+        access: rw
+        reset: null
+        description: RX buffer (read), TX holding (write, THR); DLL when LCR.DLAB = 1.
+        aliases:
+          - name: THR
+            access: wo
+            reset: null
+            description: Transmit holding register (LCR.DLAB = 0).
+          - name: DLL
+            access: rw
+            reset: null
+            description: Divisor latch low (LCR.DLAB = 1).
+      - name: IER
+        offset: 0x04
+        size: 32
+        access: rw
+        reset: null
+        description: Interrupt enable (unused, no IRQ routed); DLM when LCR.DLAB = 1.
+        aliases:
+          - name: DLM
+            access: rw
+            reset: null
+            description: Divisor latch high (LCR.DLAB = 1).
+      - name: FCR
+        offset: 0x08
+        size: 32
+        access: wo
+        reset: null
+        description: FIFO control; the firmware writes 7 (enable, clear RX and TX).
+        fields:
+          - {name: FIFOE, bit_offset: 0, bit_width: 1, description: "FIFO enable."}
+          - {name: RFIFOR, bit_offset: 1, bit_width: 1, description: "Clear RX FIFO."}
+          - {name: XFIFOR, bit_offset: 2, bit_width: 1, description: "Clear TX FIFO."}
+      - name: LCR
+        offset: 0x0C
+        size: 32
+        access: rw
+        reset: null
+        description: Line control; 3 = 8N1.
+        fields:
+          - {name: DLS, bit_offset: 0, bit_width: 2, description: "Data length (3 = 8 bits)."}
+          - {name: STOP, bit_offset: 2, bit_width: 1, description: "Stop bits."}
+          - {name: PEN, bit_offset: 3, bit_width: 1, description: "Parity enable."}
+          - {name: DLAB, bit_offset: 7, bit_width: 1, description: "Divisor latch access."}
+      - name: LSR
+        offset: 0x14
+        size: 32
+        access: ro
+        reset: null
+        description: Line status.
+        fields:
+          - {name: DR, bit_offset: 0, bit_width: 1, description: "RX data ready."}
+          - {name: THRE, bit_offset: 5, bit_width: 1, description: "TX holding register empty."}
+          - {name: TEMT, bit_offset: 6, bit_width: 1, description: "Transmitter empty."}
+  - name: H264
+    base: 0x08300000
+    description: SISLAB H.264 encoder 2.4.0 (h264_axi_bd_wrapper), 64 KiB AXI4-Lite window, 32-bit registers. Its DMA
+      master reaches SYSRAM and DDR (demuxed on addr[31]). Reading STAT or STM_LEN clears the (unrouted) IRQ. Driver
+      sdk/video/encode; NAL boundary repair (WA1) is required on the output.
+    registers:
+      - name: SCON
+        offset: 0x00
+        size: 32
+        access: rw
+        reset: null
+        description: System control.
+        fields:
+          - {name: ECE, bit_offset: 0, bit_width: 1, description: "Encoder enable (start / reactivate)."}
+          - {name: GIE, bit_offset: 1, bit_width: 1, description: "Completion/error interrupt enable."}
+          - {name: STOP, bit_offset: 2, bit_width: 1, description: "Last activation, append EOS NAL."}
+          - {name: SRST, bit_offset: 7, bit_width: 1, description: "Soft reset; write only while idle."}
+      - name: STAT
+        offset: 0x04
+        size: 32
+        access: ro
+        reset: null
+        description: Status; 0x00000001 after a successful soft reset. Read clears the IRQ.
+        fields:
+          - {name: FMCNT, bit_offset: 0, bit_width: 16, description: "Frames done + 1."}
+          - {name: BUSY, bit_offset: 16, bit_width: 1, description: "Encoder busy."}
+          - {name: ERROR, bit_offset: 17, bit_width: 1, description: "Error."}
+          - {name: NORMAL, bit_offset: 18, bit_width: 1, description: "Normal completion."}
+      - name: FMSIZE
+        offset: 0x08
+        size: 32
+        access: rw
+        reset: null
+        description: Coded frame size, multiples of 16.
+        fields:
+          - {name: HEIGHT, bit_offset: 0, bit_width: 11, description: "Coded height."}
+          - {name: WIDTH, bit_offset: 16, bit_width: 11, description: "Coded width."}
+      - name: DFCON
+        offset: 0x0C
+        size: 32
+        access: rw
+        reset: null
+        description: Deblocking filter control.
+        fields:
+          - {name: ENABLE, bit_offset: 0, bit_width: 1, description: "Deblocking enable."}
+          - {name: BETA, bit_offset: 1, bit_width: 5, description: "Beta offset."}
+          - {name: ALPHA, bit_offset: 6, bit_width: 5, description: "Alpha offset."}
+      - name: SPARA0
+        offset: 0x10
+        size: 32
+        access: rw
+        reset: null
+        description: Sequence parameters 0. M <= 15; M > 1 requires N = 2 (B frames for M > 2).
+        fields:
+          - {name: GOP_M, bit_offset: 0, bit_width: 4, description: "I-to-I distance (1 = I-only)."}
+          - {name: GOP_N, bit_offset: 4, bit_width: 4, description: "Reference spacing (1 with M = 1, else 2)."}
+          - {name: FIXED1, bit_offset: 8, bit_width: 1, description: "Must be 1."}
+          - {name: CMB_FRAME_MODE, bit_offset: 9, bit_width: 1, description: "1 = frame-by-frame CMB addressing."}
+          - {name: OPEN_GOP, bit_offset: 10, bit_width: 1, description: "Open GOP (unused, closed GOP only)."}
+          - {name: PKFM, bit_offset: 12, bit_width: 9, description: "Keep 0."}
+          - {name: INIT_QP, bit_offset: 21, bit_width: 6, description: "QP 0..51."}
+      - name: SPARA1
+        offset: 0x14
+        size: 32
+        access: rw
+        reset: null
+        description: Sequence parameters 1.
+        fields:
+          - {name: FMENC, bit_offset: 0, bit_width: 16, description: "Total sequence length in frames."}
+          - {name: LOG2_POC, bit_offset: 16, bit_width: 4, description: "SPS log2_max_poc_lsb - 4."}
+          - {name: LOG2_FN, bit_offset: 20, bit_width: 4, description: "SPS log2_max_frame_num - 4."}
+          - {name: LOG2_FG, bit_offset: 24, bit_width: 1, description: "Use the LOG2 fields."}
+          - {name: CMB_ON_MEM, bit_offset: 25, bit_width: 7, description: "Frames per activation (1)."}
+      - name: SPARA2
+        offset: 0x18
+        size: 32
+        access: rw
+        reset: null
+        description: Sequence parameters 2.
+        fields:
+          - {name: SLICE_QP_DELTA, bit_offset: 0, bit_width: 6, description: "Slice QP delta (normally 0)."}
+          - {name: CROP_BOTTOM, bit_offset: 6, bit_width: 11, description: "SPS frame_crop_bottom, 2-row units (1080p = 4)."}
+      - name: REFM
+        offset: 0x1C
+        size: 32
+        access: rw
+        reset: null
+        description: Reference memory base (3 frames), 16-byte aligned.
+      - name: NAL
+        offset: 0x20
+        size: 32
+        access: rw
+        reset: null
+        description: Output NAL buffer base for the next activation (64-byte aligned recommended; keep 1 KiB slack after).
+      - name: CMB
+        offset: 0x24
+        size: 32
+        access: rw
+        reset: null
+        description: Input frame base (packed planar I420), 16-byte aligned (4 KiB recommended).
+      - name: STM_LEN
+        offset: 0x28
+        size: 32
+        access: ro
+        reset: null
+        description: 32-bit words written by the last activation. Read clears the IRQ.
+      - name: PERF_STATUS
+        offset: 0x2C
+        size: 32
+        access: rw
+        reset: null
+        description: PERF snapshot status; write bit 0 = 1 clears counters, snapshot and ordinal.
+        fields:
+          - {name: VALID, bit_offset: 0, bit_width: 1, description: "Snapshot valid."}
+          - {name: OVF_CYCLES, bit_offset: 1, bit_width: 1, description: "Cycle counter overflow."}
+          - {name: OVF_MEM_WAIT, bit_offset: 2, bit_width: 1, description: "Memory-wait counter overflow."}
+          - {name: OVF_RD, bit_offset: 3, bit_width: 1, description: "Read-byte counter overflow."}
+          - {name: OVF_WR, bit_offset: 4, bit_width: 1, description: "Write-byte counter overflow."}
+          - {name: ORDINAL, bit_offset: 16, bit_width: 16, description: "Completed frame ordinal (1 = first)."}
+      - name: PERF_CYCLES
+        offset: 0x30
+        size: 32
+        access: ro
+        reset: null
+        description: Active encoder cycles of the last frame (about 2420 per macroblock at 100 MHz).
+      - name: PERF_MEM_WAIT
+        offset: 0x34
+        size: 32
+        access: ro
+        reset: null
+        description: External AXI wait cycles of the last frame.
+      - name: PERF_RD_BYTES
+        offset: 0x38
+        size: 32
+        access: ro
+        reset: null
+        description: AXI bytes read by the last frame.
+      - name: PERF_WR_BYTES
+        offset: 0x3C
+        size: 32
+        access: ro
+        reset: null
+        description: AXI bytes written by the last frame.
+  - name: DDR_STATUS
+    base: 0xFFFFF000
+    description: PL DDR4 status word (FPGA m_fpt_fx1_ddr4_subsystem). DDR is usable when it reads 0xDD4C0001.
+    registers:
+      - name: STATUS
+        offset: 0x00
+        size: 32
+        access: ro
+        reset: null
+        description: Calibration status.
+        fields:
+          - {name: CALIB, bit_offset: 0, bit_width: 1, description: "init_calib_complete."}
+          - {name: MAGIC, bit_offset: 16, bit_width: 16, description: "Reads 0xDD4C."}
+  - name: CAM
+    base: 0xFFE30000
+    description: FX1 camera block registers (m_fpt_fx1_camera_subsystem), video clock domain behind an AXI CDC. The
+      I420 frame writer stores camera frames into a ring of DDR slots (base + k * stride) that the encoder reads.
+      The writer keeps running after a camera run until WR_CTRL.EN is cleared.
+    registers:
+      - {name: ID, offset: 0x00, size: 32, access: ro, reset: 0xCA3E0001, description: "Block ID."}
+      - name: GPIO
+        offset: 0x04
+        size: 32
+        access: rw
+        reset: 0x6
+        description: Sensor GPIO.
+        fields:
+          - {name: SENSOR_RESET_N, bit_offset: 0, bit_width: 1, description: "IMX274 reset_n (FMC_RST)."}
+          - {name: SPI_CS_N, bit_offset: 1, bit_width: 1, description: "SPI chip select."}
+          - {name: FLASH, bit_offset: 2, bit_width: 1, description: "Flash strobe."}
+      - name: RESETS
+        offset: 0x08
+        size: 32
+        access: rw
+        reset: 0x3
+        description: Block resets (active low).
+        fields:
+          - {name: DEMOSAIC_RST_N, bit_offset: 0, bit_width: 1, description: "v_demosaic ap_rst_n."}
+          - {name: CSI_VIDEO_RST_N, bit_offset: 1, bit_width: 1, description: "CSI-2 RX video_aresetn."}
+      - name: SOURCE
+        offset: 0x0C
+        size: 32
+        access: rw
+        reset: 0x0
+        description: Writer source select.
+        fields:
+          - {name: TEST_PATTERN, bit_offset: 0, bit_width: 1, description: "1 = internal RGB test pattern."}
+          - {name: RAW, bit_offset: 1, bit_width: 1, description: "1 = RAW Bayer bypass (RAW8 as Y, U = V = 128)."}
+      - name: WR_CTRL
+        offset: 0x10
+        size: 32
+        access: rw
+        reset: 0x0
+        description: Writer control.
+        fields:
+          - {name: EN, bit_offset: 0, bit_width: 1, description: "Writer enable."}
+          - {name: SWAP_RB, bit_offset: 1, bit_width: 1, description: "Swap R and B."}
+      - {name: BASE, offset: 0x14, size: 32, access: rw, reset: 0x0, description: "Slot 0 address (DDR window), 4 KiB aligned."}
+      - {name: SLOT_STRIDE, offset: 0x18, size: 32, access: rw, reset: 0x0, description: "Bytes between slots, 4 KiB aligned."}
+      - {name: NUM_SLOTS, offset: 0x1C, size: 32, access: rw, reset: 0x1, description: "Number of slots [7:0]."}
+      - {name: WIDTH, offset: 0x20, size: 32, access: rw, reset: 0x500, description: "Window width [11:0], multiple of 128."}
+      - {name: HEIGHT, offset: 0x24, size: 32, access: rw, reset: 0x2D0, description: "Window height [11:0], even."}
+      - {name: X0, offset: 0x28, size: 32, access: rw, reset: 0x0, description: "Crop X0 [11:0], multiple of 8."}
+      - {name: Y0, offset: 0x2C, size: 32, access: rw, reset: 0x0, description: "Crop Y0 [11:0], even."}
+      - {name: LOCK_SLOT, offset: 0x30, size: 32, access: rw, reset: 0xFF, description: "Slot the writer must skip [7:0] (0xFF = none)."}
+      - {name: TP_WIDTH, offset: 0x34, size: 32, access: rw, reset: 0x500, description: "Test pattern width [11:0]."}
+      - {name: TP_HEIGHT, offset: 0x38, size: 32, access: rw, reset: 0x2D0, description: "Test pattern height [11:0]."}
+      - {name: TP_HBLANK, offset: 0x3C, size: 32, access: rw, reset: 0x7D0, description: "Cycles between test pattern lines [15:0]."}
+      - {name: TP_VBLANK, offset: 0x40, size: 32, access: rw, reset: 0x186A0, description: "Cycles between test pattern frames [23:0]."}
+      - name: GAIN_RG
+        offset: 0x44
+        size: 32
+        access: rw
+        reset: 0x01000100
+        description: White-balance gains, 8.8 fixed point (0x100 = 1.0); ignored in RAW mode.
+        fields:
+          - {name: R, bit_offset: 0, bit_width: 16, description: "R gain."}
+          - {name: G, bit_offset: 16, bit_width: 16, description: "G gain."}
+      - {name: GAIN_B, offset: 0x48, size: 32, access: rw, reset: 0x100, description: "B gain [15:0], 8.8 fixed point."}
+      - {name: FRAMES_DONE, offset: 0x80, size: 32, access: ro, reset: 0x0, description: "Frames written and published (all writes acknowledged)."}
+      - {name: LAST_SLOT, offset: 0x84, size: 32, access: ro, reset: 0xFF, description: "Slot of the latest complete frame [7:0] (0xFF none)."}
+      - {name: WR_LINE_BEATS, offset: 0x88, size: 32, access: ro, reset: null, description: "Beats (4 px) in the last writer input line."}
+      - {name: WR_FRAME_LINES, offset: 0x8C, size: 32, access: ro, reset: null, description: "Lines in the last writer input frame."}
+      - {name: RAW_LINE_BEATS, offset: 0x90, size: 32, access: ro, reset: 0x0, description: "Beats in the last CSI line."}
+      - {name: RAW_FRAME_LINES, offset: 0x94, size: 32, access: ro, reset: 0x0, description: "Lines in the last CSI frame."}
+      - {name: RAW_FRAMES, offset: 0x98, size: 32, access: ro, reset: 0x0, description: "CSI frames (start-of-frame count)."}
+      - {name: ERR_OVERFLOW, offset: 0x9C, size: 32, access: ro, reset: null, description: "Writer lines dropped."}
+      - {name: ERR_SHORT, offset: 0xA0, size: 32, access: ro, reset: null, description: "Frames shorter than Y0 + HEIGHT."}
+      - {name: WR_FRAMES, offset: 0xA4, size: 32, access: ro, reset: null, description: "Frames seen by the writer."}
+      - name: STATUS
+        offset: 0xA8
+        size: 32
+        access: ro
+        reset: null
+        description: CSI-2 RX and I2C status.
+        fields:
+          - {name: DPHY_PLL_LOCK, bit_offset: 0, bit_width: 1, description: "CSI-2 RX D-PHY PLL lock."}
+          - {name: CSI_SYS_RST, bit_offset: 1, bit_width: 1, description: "CSI-2 RX system reset."}
+          - {name: CSI_IRQ, bit_offset: 2, bit_width: 1, description: "CSI interrupt (level, not routed to the CPU)."}
+          - {name: IIC_IRQ, bit_offset: 3, bit_width: 1, description: "IIC interrupt (level, not routed to the CPU)."}
+  - name: CSI2RX
+    base: 0xFFE00000
+    description: Xilinx MIPI CSI-2 RX Subsystem 6.0 (fx1_csirx, 4 lanes RAW10, 1440 Mb/s), core registers used by the
+      test firmware only (PG232).
+    registers:
+      - name: CORE_CONFIG
+        offset: 0x00
+        size: 32
+        access: rw
+        reset: null
+        description: Core configuration.
+        fields:
+          - {name: CORE_ENABLE, bit_offset: 0, bit_width: 1, description: "Core enable."}
+          - {name: SOFT_RESET, bit_offset: 1, bit_width: 1, description: "Soft reset."}
+      - name: PROTOCOL_CONFIG
+        offset: 0x04
+        size: 32
+        access: rw
+        reset: null
+        description: Protocol configuration.
+        fields:
+          - {name: ACTIVE_LANES, bit_offset: 0, bit_width: 2, description: "Active lanes - 1 (3 = 4 lanes)."}
+      - name: CORE_STATUS
+        offset: 0x10
+        size: 32
+        access: ro
+        reset: null
+        description: Core status.
+        fields:
+          - {name: RESET_IN_PROGRESS, bit_offset: 0, bit_width: 1, description: "Soft reset / core disable in progress."}
+      - {name: GIER, offset: 0x20, size: 32, access: rw, reset: null, description: "Global interrupt enable (firmware writes 1; not routed)."}
+      - {name: ISR, offset: 0x24, size: 32, access: rw, reset: null, description: "Interrupt status (W1C)."}
+      - {name: IER, offset: 0x28, size: 32, access: rw, reset: null, description: "Interrupt enable (firmware writes 0)."}
+  - name: VDEMOSAIC
+    base: 0xFFE10000
+    description: Xilinx Video Demosaic 1.1 (fx1_demosaic, 4 ppc), registers used by the test firmware only. Held in
+      reset by CAM.RESETS.DEMOSAIC_RST_N.
+    registers:
+      - name: AP_CTRL
+        offset: 0x00
+        size: 32
+        access: rw
+        reset: null
+        description: HLS control; the firmware writes 0x81 (auto-restart + start).
+        fields:
+          - {name: AP_START, bit_offset: 0, bit_width: 1, description: "Start."}
+          - {name: AP_DONE, bit_offset: 1, bit_width: 1, description: "Done."}
+          - {name: AP_IDLE, bit_offset: 2, bit_width: 1, description: "Idle."}
+          - {name: AP_READY, bit_offset: 3, bit_width: 1, description: "Ready."}
+          - {name: AUTO_RESTART, bit_offset: 7, bit_width: 1, description: "Auto restart."}
+      - {name: WIDTH, offset: 0x10, size: 32, access: rw, reset: null, description: "Active width (raw sensor width)."}
+      - {name: HEIGHT, offset: 0x18, size: 32, access: rw, reset: null, description: "Active height."}
+      - {name: BAYER_PHASE, offset: 0x28, size: 32, access: rw, reset: null, description: "Bayer phase (0 RGGB, 1 GRBG, 2 GBRG, 3 BGGR)."}
+  - name: CAM_IIC
+    base: 0xFFE20000
+    description: Xilinx AXI IIC 2.1 (fx1_cam_iic, 400 kHz) to the IMX274 (7-bit address 0x1A, 16-bit register
+      addresses), registers used by the test firmware only (PG090). Polled.
+    registers:
+      - name: ISR
+        offset: 0x20
+        size: 32
+        access: rw
+        reset: null
+        description: Interrupt status (toggle on write).
+        fields:
+          - {name: TX_ERR, bit_offset: 1, bit_width: 1, description: "Transmit error / no ACK."}
+      - {name: SOFTR, offset: 0x40, size: 32, access: wo, reset: null, description: "Soft reset (write 0xA)."}
+      - {name: CR, offset: 0x100, size: 32, access: rw, reset: null, description: "Control; bit 0 enable, bit 1 TX FIFO reset."}
+      - name: SR
+        offset: 0x104
+        size: 32
+        access: ro
+        reset: null
+        description: Status.
+        fields:
+          - {name: BB, bit_offset: 2, bit_width: 1, description: "Bus busy."}
+          - {name: RX_FIFO_EMPTY, bit_offset: 6, bit_width: 1, description: "RX FIFO empty."}
+          - {name: TX_FIFO_EMPTY, bit_offset: 7, bit_width: 1, description: "TX FIFO empty."}
+      - {name: TX_FIFO, offset: 0x108, size: 32, access: wo, reset: null, description: "TX FIFO (dynamic mode: bit 8 START, bit 9 STOP)."}
+      - {name: RX_FIFO, offset: 0x10C, size: 32, access: ro, reset: null, description: "RX FIFO."}
+      - {name: RX_FIFO_PIRQ, offset: 0x120, size: 32, access: rw, reset: null, description: "RX FIFO programmable depth."}
+  - name: TEST_STATUS
+    base: 0x0100FFF0
+    description: Test result word at the top of DSRAM, snooped by the FPGA for the PASS/FAIL LEDs.
+    registers:
+      - {name: SIGNATURE, offset: 0x00, size: 32, access: rw, reset: null, description: "0x600DCAFE = PASS; 0xDEADxxxx = FAIL code."}
+interrupts: []

@@ -4,3 +4,4 @@ neon-mdf/arch/CortexM/CMSIS/CMSIS_5/**
 neon-mdf/arch/**/Device/**/Include/**
 neon-mdf/arch/**/Device/**/Source/gcc/**
 neon-mdf/components/**/third_party/**
+neon-mdf/components/driver/video/encode/**
