@@ -1,0 +1,262 @@
+/* Standalone polling owner: fixed profile, no CSI/PHY/sensor or 3A library. */
+#include <string.h>
+#include "port.h"
+#include "isp/platform/fx1/fx1_isp_backend.h"
+#include "isp/platform/fx1/fx1_isp_iq_loader.h"
+#include "isp/neon_isp_stats.h"
+#include "fx1_isp/fx1_isp_csr.h"
+#include "iq_tables.h"
+#include "image_layout.h"
+#define R(n) FX1_ISP_##n##_OFFSET
+#define M(n) FX1_ISP_##n##_MASK
+#define OUTPUT_BASE 0xD2000000u
+#define SLOT_BYTES 0x00400000u
+#define ARCHIVE_BASE 0xD3000000u
+_Static_assert(Y_DMA_BYTES+UV_DMA_BYTES<=SLOT_BYTES,"NV12 exceeds DMA slot");
+extern void fpga_profile(fx1_isp_profile_t *);
+static struct {
+ fx1_isp_backend_t backend;
+ fx1_isp_profile_t profile;
+ neon_isp_session_config_t config;
+ neon_isp_stats_sample_t stats;
+ neon_isp_session_observation_t observation;
+} work __attribute__((section(".workspace")));
+static const neon_isp_session_backend_t *ops;
+static uint32_t frames, last_frame, last_profile, last_errors, last_drops;
+static uint32_t af_reads, fault, archive_frame, archive_profile, archive_stream_errors;
+static uint32_t held, snapshot_slot;
+static bool started, want_snapshot, snapshot_found, archive_valid, returning;
+static uint32_t return_sequence;
+static uint32_t rd(void *u,uint32_t o) { (void)u;return reg_read(o); }
+static void wr(void *u,uint32_t o,uint32_t v) { (void)u;reg_write(o,v); }
+static void fence(void *u) { (void)u;barrier(); }
+/* Camera PDI cv32a6_rtos_v1 has cache disabled. A cached platform requires real
+ * clean/invalidate hooks and must not use this explicit no-cache port. */
+static void prepare(void *u,uint32_t a,uint32_t n,bool out) { (void)u;(void)a;(void)n;(void)out;barrier(); }
+static void complete(void *u,uint32_t a,uint32_t n) { (void)u;(void)a;(void)n;barrier(); }
+static bool attach(void *u) { (void)u;return true; } /* polling; MIE saved/disabled by startup */
+static void detach(void *u) { (void)u; }
+static void pump(void)
+{
+ if(!started || returning) return;
+ /* Never log here: pump is also called during binary UART transmission. */
+ if(work.config.stats_capture_mask&4u) {
+  neon_camera_result_t r=ops->read_stats(&work.backend,2,&work.stats);
+  if(r==NEON_CAMERA_OK) ++af_reads;
+  else if(r!=NEON_CAMERA_NO_DATA && r!=NEON_CAMERA_BUSY) fault=0xF100u+(uint32_t)r;
+ }
+ neon_camera_result_t r=ops->poll(&work.backend,&work.observation);
+ if(r!=NEON_CAMERA_OK && r!=NEON_CAMERA_NO_DATA && r!=NEON_CAMERA_PENDING) fault=0xF200u+(uint32_t)r;
+ const neon_isp_session_observation_t *o=&work.observation;
+ last_errors=o->hardware.stream_error_seen;
+ last_drops=o->hardware.stream_drops;
+ if(o->flags&NEON_ISP_OBS_FAULT) fault=0xF300u;
+ uint32_t release=0;
+ for(unsigned i=0;i<o->output_count;++i) {
+  uint32_t slot=o->outputs[i].slot;
+  const neon_isp_frame_identity_t *id=&o->outputs[i].identity;
+  ++frames;last_frame=id->ingress_frame;last_profile=id->profile_id;
+  /* Debug capture accepts retired output with framing history. Hardware has
+   * already performed MAS framing repair; metadata and fatal-fault checks stay.
+   * stream_errors is cumulative history, not proof this particular frame failed. */
+  bool capture_ready=(id->valid&(NEON_ISP_ID_FRAME|NEON_ISP_ID_PROFILE))==(NEON_ISP_ID_FRAME|NEON_ISP_ID_PROFILE) && !fault;
+  if(want_snapshot && !snapshot_found && capture_ready) {
+   snapshot_slot=slot;snapshot_found=true;held|=1u<<slot;
+   archive_frame=id->ingress_frame;archive_profile=id->profile_id;
+   archive_stream_errors=id->stream_errors;
+  } else release|=1u<<slot;
+ }
+ release|=work.backend.published&~held;
+ if(release && !work.backend.stopping) {
+  r=ops->release_outputs(&work.backend,release);
+  if(r!=NEON_CAMERA_OK && r!=NEON_CAMERA_BUSY) fault=0xF400u+(uint32_t)r;
+ }
+}
+static void status(void)
+{
+ log_hex("APP_FRAMES",frames);log_hex("INGRESS_FRAME",last_frame);
+ log_hex("ACTIVE_PROFILE",last_profile);log_hex("STREAM_ERROR_SEEN",last_errors);
+ log_hex("STREAM_DROPS",last_drops);log_hex("AF_LEASES_READ",af_reads);
+ log_hex("FAULT",fault);log_hex("DMA_CTRL",reg_read(R(DMA_CTRL)));
+ log_hex("TUNE_STATUS",reg_read(R(TUNE_STATUS)));log_hex("TUNE_ERROR",reg_read(R(TUNE_ERROR)));
+ log_hex("TUNE_CAPS",reg_read(R(TUNE_CAPS)));log_hex("RECOVERY",reg_read(R(COMMON_RECOVERY_STATUS)));
+ log_hex("PROFILE_LOAD_STAGE",work.observation.hardware.profile_load_stage);
+}
+static bool wait_recovery(uint32_t previous,bool new_request)
+{
+ uint32_t t=cycles();
+ do {
+  uint32_t s=reg_read(R(COMMON_RECOVERY_STATUS));
+  if(!(s&M(COMMON_RECOVERY_STATUS_BUSY)) && (!new_request ||
+     ((s&M(COMMON_RECOVERY_STATUS_DONE)) && reg_read(R(COMMON_RECOVERY_SEQUENCE))==previous+1u))) return true;
+ } while(cycles()-t<2u*CPU_HZ);
+ return false;
+}
+static bool takeover(void)
+{
+ /* run app synchronously suspends the resident owner. Common-scope recovery
+  * is explicit at this ownership handoff, never a timeout escalation. MAS 9.9.8
+  * requires BUSY=0 and a new sequence/DONE before touching input-domain CSRs. */
+ if(!wait_recovery(0,false)) return false;
+ uint32_t seq=reg_read(R(COMMON_RECOVERY_SEQUENCE));
+ reg_write(R(COMMON_CTRL),M(COMMON_CTRL_SOFT_RST));
+ if(!wait_recovery(seq,true)) return false;
+ reg_write(R(COMMON_RECOVERY_STATUS),M(COMMON_RECOVERY_STATUS_DONE));
+ reg_write(R(DMA_CTRL),0);reg_write(R(COMMON_CTRL),0);
+ reg_write(R(TUNE_MODE),0);
+ return true;
+}
+static bool finish_return(void)
+{
+ if(!wait_recovery(return_sequence,true)) return false;
+ reg_write(R(COMMON_RECOVERY_STATUS),M(COMMON_RECOVERY_STATUS_DONE));
+ reg_write(R(TUNE_MODE),0);reg_write(R(DMA_CTRL),0);reg_write(R(COMMON_CTRL),0);
+ if(started) ops->release(&work.backend,&work);
+ started=false;held=0;returning=false;uart_service=0;return true;
+}
+static bool stop(void)
+{
+ if(returning) return finish_return();
+ if(!started) {
+  if(!wait_recovery(0,false)) return false;
+  return_sequence=reg_read(R(COMMON_RECOVERY_SEQUENCE));returning=true;
+  reg_write(R(COMMON_CTRL),M(COMMON_CTRL_SOFT_RST));
+  return finish_return();
+ }
+ (void)ops->stop(&work.backend);
+ uint32_t t=cycles();
+ do {
+  (void)ops->poll(&work.backend,&work.observation);
+  uint32_t p=work.backend.published;
+  if(p) (void)ops->release_outputs(&work.backend,p);
+  if((work.observation.flags&NEON_ISP_OBS_DRAINED) && !work.backend.published) {
+   /* Release profile/table pins before the resident reprograms legacy CSRs. */
+   return_sequence=reg_read(R(COMMON_RECOVERY_SEQUENCE));returning=true;
+   reg_write(R(COMMON_CTRL),M(COMMON_CTRL_SOFT_RST));
+   return finish_return();
+  }
+ } while(cycles()-t<2u*CPU_HZ);
+ return false; /* retain ownership; caller can retry, never resume resident */
+}
+static bool snapshot(void)
+{
+ if(fault || !started || work.backend.stopping) return false;
+ archive_valid=false;snapshot_found=false;want_snapshot=true;
+ uint32_t t=cycles();
+ while(!snapshot_found && !fault && cycles()-t<2u*CPU_HZ) pump();
+ want_snapshot=false;
+ if(!snapshot_found || fault) return false;
+ uint32_t src=OUTPUT_BASE+snapshot_slot*SLOT_BYTES;
+ volatile uint32_t *dst=(volatile uint32_t *)(uintptr_t)ARCHIVE_BASE;
+ const volatile uint32_t *yp=(const volatile uint32_t *)(uintptr_t)src;
+ const volatile uint32_t *uv=(const volatile uint32_t *)(uintptr_t)(src+Y_DMA_BYTES);
+ /* Preserve DONE ownership until the complete archive has been copied. Service
+  * other retired slots between chunks; no source/IDMA disable during a dump. */
+ copy_active_plane(dst,yp,HEIGHT,pump);
+ copy_active_plane(dst+Y_BYTES/4u,uv,HEIGHT/2u,pump);
+ barrier();
+ held&=~(1u<<snapshot_slot);
+ pump();
+ if(fault) return false;
+ archive_valid=true;
+ text("ISP frame done size=" IMAGE_LABEL " NV12 frame=0x");hex(archive_frame);
+ text(" profile=0x");hex(archive_profile);text(" archive=0x");hex(ARCHIVE_BASE);
+ text(" framing_history=0x");hex(archive_stream_errors);
+ if(archive_stream_errors) text(" warning=FRAMING_HISTORY");
+ text("\r\n");
+ return true;
+}
+static uint32_t crc_byte(uint32_t c,uint8_t b)
+{
+ c^=b;for(unsigned i=0;i<8;++i)c=(c>>1)^((c&1u)?0xEDB88320u:0u);return c;
+}
+static void dump(bool thumb)
+{
+ if(!archive_valid || fault) { text("THUMB FAIL no valid app archive; use snap\r\n");return; }
+ text(thumb?"THUMB 320 180 57600\r\n":NV12_HEADER);
+ const volatile uint8_t *p=(const volatile uint8_t *)(uintptr_t)ARCHIVE_BASE;
+ uint32_t count=thumb?57600u:FRAME_BYTES,crc=0xFFFFFFFFu;
+ for(uint32_t i=0;i<count;++i) {
+  uint32_t at=thumb?thumbnail_offset(i):i;
+  uint8_t value=p[at];uart_put(value);crc=crc_byte(crc,value);
+  if(!(i&127u)) pump(); /* <=11.2 ms UART spacing at 115200, four output slots */
+ }
+ text(thumb?"\r\nTHUMB CRC32 0x":"\r\nNV12 CRC32 0x");hex(~crc);text("\r\n");
+}
+static void help(void)
+{
+ text("CAMERA READY: snap | dump thumb | dump nv12 | status | log on | log off | exit | help\r\n");
+}
+int main(void)
+{
+ text("FX1 ISP FIXED PROFILE UART APP\r\n");
+ text(IMAGE_LABEL " RAW10 RGGB STREAM INPUT_PAD -> NV12; AEC=OFF AWB=OFF IQ_INTERPOLATION=OFF\r\n");
+ text("IQ SHA256 ");text(IQ_SOURCE_SHA);text("\r\n");
+ text("No CSI/PHY/sensor MMIO; upstream must already supply MAS-compliant stream.\r\n");
+ log_hex("ISP_VERSION",reg_read(R(COMMON_VER_ID)));
+ fpga_profile(&work.profile);
+ work.config=(neon_isp_session_config_t){.width=WIDTH,.height=HEIGHT,
+  .y_stride=DMA_STRIDE,.uv_stride=DMA_STRIDE,.dma_alignment=16,.raw_depth=10,.bayer_pattern=0,
+  .source=NEON_ISP_SOURCE_STREAM,.input_policy=NEON_ISP_INPUT_PAD,.stream_drop=true,
+  .stats_capture_mask=work.profile.statistics.engines};
+ for(unsigned i=0;i<4;++i) {
+  work.config.outputs[i].y=(neon_isp_session_span_t){OUTPUT_BASE+i*SLOT_BYTES,Y_DMA_BYTES};
+  work.config.outputs[i].uv=(neon_isp_session_span_t){OUTPUT_BASE+i*SLOT_BYTES+Y_DMA_BYTES,UV_DMA_BYTES};
+ }
+ if(!fx1_isp_iq_valid(&work.profile) || !fx1_isp_iq_geometry(&work.profile,&work.config)) { text("Invalid fixed profile\r\n");return 1; }
+ /* Reject an incompatible PDI before issuing takeover recovery. */
+ if(reg_read(R(COMMON_VER_ID))!=FX1_ISP_COMMON_VER_ID_RESET || reg_read(R(TUNE_ID))!=FX1_ISP_TUNE_ID_RESET) {
+  text("Unsupported ISP/TUNE revision\r\n");return 2;
+ }
+ bool took=takeover();
+ if(!took) fault=0xF500u;
+ ops=fx1_isp_backend_ops();
+ fx1_isp_backend_port_t port={.io={0,rd,wr,fence},.prepare=prepare,.complete=complete,.attach=attach,.detach=detach};
+ if(fx1_isp_backend_init(&work.backend,&port)!=NEON_CAMERA_OK) fault=0xF600u;
+ if(took && !fault) {
+  neon_camera_result_t r=ops->claim(&work.backend,&work);
+  if(r==NEON_CAMERA_OK) {
+   neon_isp_session_profile_t profile={&work.profile,sizeof(work.profile),1};
+   r=ops->begin(&work.backend,&work.config,&profile);
+   if(r==NEON_CAMERA_PENDING || r==NEON_CAMERA_OK) {started=true;uart_service=pump;}
+   else { fault=0xF700u+(uint32_t)r;ops->release(&work.backend,&work); }
+  } else fault=0xF800u+(uint32_t)r;
+ }
+ if(!fault) {
+  uint32_t t=cycles();
+  while(!work.observation.hardware.ingress_ready && !fault && cycles()-t<2u*CPU_HZ) pump();
+  if(!work.observation.hardware.ingress_ready) fault=0xF900u;
+ }
+ if(fault) { text("APP INIT FAILED; use status or exit (drain required)\r\n");status(); }
+ else help();
+ char command[40];unsigned n=0;bool overflow=false,logging=false;
+ uint32_t last_log=cycles(),reported_fault=fault;
+ for(;;) {
+  pump();
+  int ch=uart_get();
+  if(ch=='\r' || ch=='\n') {
+   if(overflow) text("Command too long\r\n");
+   else if(n) {
+    command[n]=0;
+    if(!strcmp(command,"help")) { if(fault)text("APP FAULT; use status or exit\r\n");else help(); }
+    else if(!strcmp(command,"status")) status();
+    else if(!strcmp(command,"snap")) { if(!snapshot()) {text("SNAP FAIL timeout or stream fault\r\n");status();} }
+    else if(!strcmp(command,"dump thumb")) dump(true);
+    else if(!strcmp(command,"dump nv12")) dump(false);
+    else if(!strcmp(command,"log on")) { logging=true;text("LOG ON\r\n"); }
+    else if(!strcmp(command,"log off")) { logging=false;text("LOG OFF\r\n"); }
+    else if(!strcmp(command,"exit")) {
+     if(stop()) {text("APP STOPPED; returning to resident\r\n");return fault?3:0;}
+     text("STOP TIMEOUT; ownership retained; retry exit after DDR responds\r\n");
+    } else text("Unknown command; use help\r\n");
+   }
+   n=0;overflow=false;
+  } else if(ch>=0) {
+   if(ch==8 || ch==127) { if(n)--n; }
+   else if(n<sizeof(command)-1u) command[n++]=(char)ch;
+   else overflow=true;
+  }
+  if(fault!=reported_fault) {log_hex("APP FAULT",fault);reported_fault=fault;}
+  if(logging && cycles()-last_log>=CPU_HZ) {status();last_log=cycles();}
+ }
+}

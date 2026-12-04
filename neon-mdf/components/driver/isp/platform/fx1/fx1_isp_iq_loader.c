@@ -21,9 +21,11 @@ bool fx1_isp_iq_valid(const fx1_isp_profile_t *p)
 {
     if(!p || p->abi!=FX1_ISP_PROFILE_ABI) return false;
     const fx1_isp_iq_payload_t *q=&p->iq;
-    /* CNF ABI v1 describes old threshold controls, not MAS guided-filter EPS.
-     * No conversion exists. Reject enabled CNF rather than silently bypass it. */
-    if(q->cnf.enabled || q->input.packing || q->input.rotation || q->input.flip || q->input.crop_left || q->input.crop_right ||
+    /* Legacy thresholds are not guided-filter EPS. An enabled CNF needs
+     * explicitly authored MAS controls; no implicit conversion is permitted. */
+    if(q->cnf.enabled>1 || q->cnf.mas_valid>1 || q->cnf.updated>1 || q->ccm.updated>1 ||
+       (q->cnf.enabled && (!q->cnf.mas_valid || q->cnf.chroma_threshold ||
+        q->cnf.luma_threshold || q->cnf.blend_q8)) || q->input.packing || q->input.rotation || q->input.flip || q->input.crop_left || q->input.crop_right ||
        q->input.crop_top || q->input.crop_bottom || q->resizer.enabled || q->output.format || q->output.row_padding) return false;
     if(q->blc.enabled>1 || q->blc.range_scale_enabled>1 || q->blc.pedestal>4095 ||
        q->lsc.enabled>1 || q->lsc.strength_q16>65536 || q->bpc.enabled>1 ||
@@ -123,7 +125,7 @@ neon_camera_result_t fx1_isp_iq_load(fx1_isp_backend_t *b)
     wr(b,R(WB_GAIN_R),q->wb.gain_q8[0]);wr(b,R(WB_GAIN_G),q->wb.gain_q8[1]);wr(b,R(TUNE_WB_GB),q->wb.gain_q8[1]);wr(b,R(WB_GAIN_B),q->wb.gain_q8[2]);
     wr(b,R(DG_CTRL),q->dg.enabled);wr(b,R(DG_GAIN),q->dg.gain_q8);
     wr(b,R(TUNE_DEMOSAIC_MARGIN),q->demosaic.green_margin|((uint32_t)q->demosaic.rb_margin<<16));
-    wr(b,R(CCM_CTRL),q->ccm.enabled);
+    wr(b,R(CCM_CTRL),q->ccm.enabled|((uint32_t)q->ccm.updated<<2));
     for(unsigned i=0;i<9;++i) wr(b,R(CCM_CRR)+4*i,(uint16_t)q->ccm.matrix_q3_9[i]&4095u);
     for(unsigned i=0;i<3;++i) wr(b,R(CCM_OFS_R)+4*i,(uint16_t)q->ccm.offset_q3_9[i]&4095u);
     wr(b,R(GAMMA_CTRL),0);
@@ -140,7 +142,8 @@ neon_camera_result_t fx1_isp_iq_load(fx1_isp_backend_t *b)
     wr(b,R(TUNE_NR_LIMITS),q->noise.variance_min|((uint32_t)q->noise.variance_max<<16));
     for(unsigned i=0;i<4;++i) wr(b,R(TUNE_NR_LL_SCALE)+4*i,q->noise.subband_scale_q8[i]);
     wr(b,R(TUNE_NR_BLEND),q->noise.blend_q8);wr(b,R(TUNE_NR_SEED),q->noise.seed_variance);
-    wr(b,R(CNF_CTRL),0);
+    wr(b,R(CNF_CTRL),q->cnf.enabled|((uint32_t)q->cnf.updated<<2));
+    if(q->cnf.mas_valid) wr(b,R(CNF_GF_EPS),q->cnf.gf_eps);
     const fx1_isp_statistics_config_t *s=&p->statistics;
     uint32_t w=0,h=0;
     if(neon_isp_active_geometry(&b->config,&w,&h)!=NEON_CAMERA_OK) return NEON_CAMERA_INVALID;

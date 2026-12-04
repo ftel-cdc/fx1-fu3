@@ -28,7 +28,7 @@ typedef struct {
     struct { uint8_t enabled; uint16_t gain_q8; } dg;
     struct { uint16_t width, height, green_margin, rb_margin; } demosaic;
     struct {
-        uint8_t enabled;
+        uint8_t enabled, updated;
         int16_t matrix_q3_9[9], offset_q3_9[3];
     } ccm;
     struct { uint8_t enabled; uint16_t curve[256]; } gamma;
@@ -44,7 +44,9 @@ typedef struct {
     } gtm;
     struct {
         uint8_t enabled;
-        uint16_t chroma_threshold, luma_threshold, blend_q8;
+        uint16_t chroma_threshold, luma_threshold, blend_q8; /* legacy schema; never inferred as EPS */
+        uint8_t updated, mas_valid; /* Explicit MAS guided-filter controls. */
+        uint16_t gf_eps;
     } cnf;
     struct {
         uint8_t enabled, mode, median_enabled;
@@ -68,7 +70,7 @@ typedef struct {
 /* One native profile contract, including disabled-block diagnostic profiles.
  * Algorithm outputs are owned values; bank/resident allocation belongs to driver.
  * Statistics configuration is a board/package contract, not invented tuning. */
-#define FX1_ISP_PROFILE_ABI 2u
+#define FX1_ISP_PROFILE_ABI 3u
 typedef struct {
     uint32_t engines, context;
     uint16_t ae_columns, ae_rows, awb_columns, awb_rows;

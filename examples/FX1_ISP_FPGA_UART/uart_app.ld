@@ -1,0 +1,26 @@
+/* UART loader layout, independent of the VP 0x80000000 linkers. */
+OUTPUT_ARCH(riscv)
+ENTRY(_start)
+MEMORY {
+ APP (rx) : ORIGIN = 0x00014000, LENGTH = 48K
+ DATA (rw) : ORIGIN = 0x01004000, LENGTH = 32K
+ WORK (rw) : ORIGIN = 0xD1000000, LENGTH = 1M
+}
+SECTIONS {
+ .text : { KEEP(*(.text.init)) *(.text .text.*) } > APP
+ .rodata : { *(.rodata .rodata.* .srodata .srodata.*) } > APP
+ .data : ALIGN(4) {
+  __data_start = .; *(.data .data.* .sdata .sdata.*) . = ALIGN(4); __data_end = .;
+ } > DATA AT> APP
+ __data_load_start = LOADADDR(.data);
+ .bss (NOLOAD) : ALIGN(4) {
+  __bss_start = .; *(.bss .bss.* .sbss .sbss.* COMMON) . = ALIGN(4); __bss_end = .;
+ } > DATA
+ .workspace (NOLOAD) : ALIGN(16) {
+  __work_start = .; *(.workspace) . = ALIGN(16); __work_end = .;
+ } > WORK
+ __stack_top = ORIGIN(DATA) + LENGTH(DATA);
+ /DISCARD/ : { *(.comment .note* .eh_frame*) }
+}
+ASSERT(_start == ORIGIN(APP), "App entry differs from loader")
+ASSERT(__bss_end <= __stack_top - 8192, "Reserve 8 KiB app stack")
