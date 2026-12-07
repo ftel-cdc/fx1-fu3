@@ -1,11 +1,4 @@
 if(CONFIG_NEON_MDF_CAMERA_RUNTIME)
-  # Removable CPU adapter; no ISP register access or encoder dependency.
-  add_library(neon_mdf_camera_yuv_convert STATIC conversions/neon_camera_yuv_convert.c)
-  add_library(neon_mdf::camera_yuv_convert ALIAS neon_mdf_camera_yuv_convert)
-  target_include_directories(neon_mdf_camera_yuv_convert PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}/conversions")
-  target_compile_features(neon_mdf_camera_yuv_convert PUBLIC c_std_11)
-  target_link_libraries(neon_mdf_camera_yuv_convert PRIVATE ${NEON_MDF_DEVICE_TARGET})
   add_library(neon_mdf_camera_runtime STATIC
     src/camera_runtime.c src/camera_config.c src/camera_events.c
     src/camera_scheduler.c src/camera_buffers.c src/camera_history.c
@@ -16,7 +9,7 @@ if(CONFIG_NEON_MDF_CAMERA_RUNTIME)
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/algorithms
       ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/isp_3a/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_link_libraries(neon_mdf_camera_runtime PUBLIC neon_mdf_driver neon_mdf_kconfig neon_mdf::camera_yuv_convert)
+  target_link_libraries(neon_mdf_camera_runtime PUBLIC neon_mdf_driver neon_mdf_kconfig)
   target_compile_features(neon_mdf_camera_runtime PUBLIC c_std_11)
   # All inputs are handed off inside this component; never reach into a
   # producer checkout, even for headers or configure-time probes.

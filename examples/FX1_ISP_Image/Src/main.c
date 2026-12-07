@@ -6,12 +6,6 @@
 #include "neon_freertos_fx1.h"
 #include "fx1_fw.h"
 #include "isp/neon_isp_geometry.h"
-#ifndef FX1_IMAGE_YUV_CONVERT
-#define FX1_IMAGE_YUV_CONVERT 0
-#endif
-#if FX1_IMAGE_YUV_CONVERT
-#include "yuv_convert_demo.h"
-#endif
 #ifndef WIDTH
 #define WIDTH 2688u
 #endif
@@ -24,8 +18,6 @@
 #define RAW_BASE 0x81000000u
 #define OUTPUT_BASE 0x88000000u
 #define SLOT_BYTES 0x00800000u
-#define UV_OFFSET 0x00400000u
-#define ALIGN16(n) (((n) + 15u) & ~15u)
 #ifndef FRAME_COUNT
 #define FRAME_COUNT 8u
 #endif
@@ -225,30 +217,9 @@ static void application(void *unused)
         if (r.status.hardware.pipeline_peak > peak) peak = r.status.hardware.pipeline_peak;
 #ifdef FX1_IMAGE_ARCHIVE_FIRST_FRAME
         if(retired==0) {
-#if FX1_IMAGE_YUV_CONVERT
-            const neon_isp_session_buffer_t *buffer=&camera.config.session.stream.outputs[r.frame.slot];
-            archive_words(ARCHIVE_BASE,buffer->y.address,buffer->y.bytes);
-            archive_words(ARCHIVE_BASE+UV_OFFSET,buffer->uv.address,buffer->uv.bytes);
-#else
             uint32_t source=OUTPUT_BASE+(uint32_t)r.frame.slot*SLOT_BYTES;
             archive_words(ARCHIVE_BASE,source,WIDTH*HEIGHT);
             archive_words(ARCHIVE_BASE+0x00400000u,source+0x00400000u,WIDTH*HEIGHT/2u);
-#endif
-        }
-#endif
-#if FX1_IMAGE_YUV_CONVERT
-        const neon_isp_session_config_t *stream = &camera.config.session.stream;
-        const neon_isp_session_buffer_t *buffer = &stream->outputs[r.frame.slot];
-        uint32_t active_w, active_h;
-        configASSERT(neon_isp_active_geometry(stream, &active_w, &active_h) == NEON_CAMERA_OK);
-        neon_camera_yuv_convert_config_t conversion = {
-            .frame = (uint8_t *)(uintptr_t)buffer->y.address, .frame_bytes = UV_OFFSET,
-            .uv = (const uint8_t *)(uintptr_t)buffer->uv.address, .uv_bytes = buffer->uv.bytes,
-            .width = active_w, .height = active_h,
-            .y_stride = stream->y_stride, .uv_stride = stream->uv_stride};
-        if (!yuv_convert_demo_process(retired, r.frame.identity.ingress_frame, r.frame.slot, &conversion)) {
-            yuv_convert_demo_print(retired + 1u);
-            fx1_fail(0xca09);
         }
 #endif
         neon_camera_frame_t frame = r.frame;
@@ -281,10 +252,6 @@ static void application(void *unused)
         fx1_log_hex("PIPELINE_ADMITTED", trace[i].admitted);
         fx1_log_hex("PIPELINE_RETIRED", trace[i].retired);
     }
-#if FX1_IMAGE_YUV_CONVERT
-    yuv_convert_demo_print(retired);
-    fx1_log("YUV_CONVERT_RESULT=PASS");
-#endif
     statistics_report();
     if(statistics_count!=FRAME_COUNT || statistics_errors || statistics_pipeline.computed || statistics_pipeline.serial) fx1_fail(0xca2f);
     fx1_puts("[PASS] CAMERA_STATISTICS: matched AEC/AWB frames, grids/counts/histograms, RAM release; no 3A dispatch\n");
@@ -315,29 +282,12 @@ int main(void)
     profile.statistics=(fx1_isp_statistics_config_t){.engines=3,.context=7,
         .ae_columns=16,.ae_rows=16,.awb_columns=16,.awb_rows=16,
         .ae_clip_min=0,.ae_clip_max=4095,.ae_ue=272,.ae_oe=4090,.awb_ue=0,.awb_oe=4095,.ae_source=0};
-#if !FX1_IMAGE_YUV_CONVERT
     for (unsigned i = 0; i < 4; ++i) {
         c.session.stream.inputs[i] = (neon_isp_session_span_t){RAW_BASE + i * SLOT_BYTES, WIDTH * HEIGHT * 2u};
         c.session.stream.outputs[i] = (neon_isp_session_buffer_t){{OUTPUT_BASE + i * SLOT_BYTES, WIDTH * HEIGHT}, {OUTPUT_BASE + i * SLOT_BYTES + 0x00400000u, WIDTH * HEIGHT / 2u}};
     }
-#endif
     uint32_t active_width, active_height;
     configASSERT(neon_isp_active_geometry(&c.session.stream, &active_width, &active_height) == NEON_CAMERA_OK);
-#if FX1_IMAGE_YUV_CONVERT
-    c.session.stream.raw_stride = ALIGN16(WIDTH * 2u);
-    c.session.stream.y_stride = ALIGN16(active_width);
-    c.session.stream.uv_stride = c.session.stream.y_stride;
-    configASSERT((uint64_t)c.session.stream.raw_stride * HEIGHT <= SLOT_BYTES);
-    configASSERT((uint64_t)c.session.stream.y_stride * active_height <= UV_OFFSET);
-    configASSERT((uint64_t)c.session.stream.uv_stride * (active_height / 2u) <= SLOT_BYTES - UV_OFFSET);
-    for (unsigned i = 0; i < 4; ++i) {
-        c.session.stream.inputs[i] = (neon_isp_session_span_t){RAW_BASE + i * SLOT_BYTES, c.session.stream.raw_stride * HEIGHT};
-        c.session.stream.outputs[i] = (neon_isp_session_buffer_t){{OUTPUT_BASE + i * SLOT_BYTES, c.session.stream.y_stride * active_height}, {OUTPUT_BASE + i * SLOT_BYTES + UV_OFFSET, c.session.stream.uv_stride * (active_height / 2u)}};
-    }
-    fx1_log_hex("RAW_STRIDE", c.session.stream.raw_stride);
-    fx1_log_hex("OUTPUT_STRIDE", c.session.stream.y_stride);
-    fx1_log_hex("YUV_CONVERT_ENABLED", FX1_IMAGE_YUV_CONVERT);
-#endif
     statistics_width=active_width;statistics_height=active_height;
     /* Stats-only resource configuration. The IMX274 package is kept live, but
      * never decoded for this different DDR raster: no capture evidence/job is
