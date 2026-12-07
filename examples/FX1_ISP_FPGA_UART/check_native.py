@@ -22,6 +22,10 @@ def audit(path):
 manifest=json.loads((app/'native_sdk/SOURCES.json').read_text())
 for r in manifest:
     assert hashlib.sha256((app/'native_sdk'/r['copy']).read_bytes()).hexdigest()==r['sha256'], r
+for name in ('libisp_sdk.a','libisp_3a.a','libisp_iq.a'):
+    receiver=app/'native_sdk/out/imx274-fx1-softfloat'/name
+    assert not receiver.is_symlink() and not (b/name).is_symlink(), 'archive must be a physical copy'
+    assert (b/name).read_bytes()==receiver.read_bytes(), (name,'linked archive differs from copied producer output')
 elf=b/'fx1_isp_fpga_uart_native.elf';binary=b/'fx1_isp_fpga_uart_native.bin'
 report={str(p.relative_to(app)):audit(p) for p in [*sorted(b.glob('libisp_*.a')),*sorted((app/'native_sdk/out/imx274-fx1-softfloat').glob('*.a')),elf]}
 h=run('readelf','-h',elf)

@@ -125,11 +125,6 @@
     "sha256": "eff586476188798457ee3a51bf46bf25cef3c2edfb718193c714ae3a12523b5e"
   },
   {
-    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/core/isp_sdk.c",
-    "copy": "core/isp_sdk.c",
-    "sha256": "dbd97b4745225798e0dbd93c00bc9edf2027d0f155806c295c8ac51a580c0379"
-  },
-  {
     "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/algorithms/3a/aec.c",
     "copy": "algorithms/3a/aec.c",
     "sha256": "f49f6d66d7403b33692523683c44ec36119addc70a66b9544caf04029df2b21b"
@@ -160,28 +155,48 @@
     "sha256": "879a7b2d0156393373e37dea7b382506c1771acd2a55e6c3f4df55c04f142106"
   },
   {
-    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat/libisp_3a.a",
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat-bpc-off/libisp_3a.a",
     "copy": "out/imx274-fx1-softfloat/libisp_3a.a",
-    "sha256": "7323bab33277a11dd1be89321bcf109c84aae84482b215a50c73010b6d414e36"
+    "sha256": "d970c94cf20288a3a7aef3210f1221e06a753802cd36e9241e331fe943f24628"
   },
   {
-    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat/libisp_iq.a",
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat-bpc-off/libisp_iq.a",
     "copy": "out/imx274-fx1-softfloat/libisp_iq.a",
-    "sha256": "d90c95f2f7a016c01b5adc20c6c92ecbb72df8c514f0db3d1b57389bf8cc01fb"
+    "sha256": "3cea0054d8098e70b523d2a94edd41d615c26ee2282255ffa63fdf9454718e13"
   },
   {
-    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat/libisp_sdk.a",
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat-bpc-off/libisp_sdk.a",
     "copy": "out/imx274-fx1-softfloat/libisp_sdk.a",
-    "sha256": "9ab2b6687af7c74027e9caa22cfbbed194a0d621ae7cf57b7891c0d24d1d3274"
+    "sha256": "c4c71717ed8a7406114d1346c40fa8103e8f47e5819b1ab22da07db83dbef0fb"
   },
   {
-    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat/bins/fpt.sensormodule.sony_imx274.bin",
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat-bpc-off/bins/fpt.sensormodule.sony_imx274.bin",
     "copy": "out/imx274-fx1-softfloat/bins/fpt.sensormodule.sony_imx274.bin",
     "sha256": "2d27aa99ea29d1fb71584c1b6d398443614dbdef5e455405ee637200523bdef5"
   },
   {
-    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat/bins/fpt.tuned.sony_imx274.bin",
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat-bpc-off/bins/fpt.tuned.sony_imx274.bin",
     "copy": "out/imx274-fx1-softfloat/bins/fpt.tuned.sony_imx274.bin",
     "sha256": "1c7c3dd17ea0033575cd211de81218a40d407ac32214050a45d3d150e95e2ba3"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat-bpc-off/bins/imx274_demo.manifest.json",
+    "copy": "out/imx274-fx1-softfloat/bins/imx274_demo.manifest.json",
+    "sha256": "fa7980306e00cb8ad4722a4499934f2cf091bc4d35349deb6937067950aa027a"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/core/isp_sdk.c",
+    "copy": "core/isp_sdk.c",
+    "sha256": "dbd97b4745225798e0dbd93c00bc9edf2027d0f155806c295c8ac51a580c0379"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/runtime/iq_update_manager.c",
+    "copy": "runtime/iq_update_manager.c",
+    "sha256": "0c94b7a2e939af1d1f4f00828dcc09b63dd07b7bc61337ee7fd304aab81e4c79"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/runtime/isp_profile_manager.c",
+    "copy": "runtime/isp_profile_manager.c",
+    "sha256": "9f55189c9fef96cad8075d2996c0fc33e92719e7a30b33f4d45fc588195a6451"
   }
 ]

@@ -31,7 +31,9 @@ neon_camera_result_t fx1_isp_backend_read_stats_selected(fx1_isp_backend_t *b,un
 }
 static neon_camera_result_t apply_fake(void *b,const neon_isp_session_transaction_t *t)
 {
- (void)b;assert(t->mode==NEON_ISP_APPLY_NEXT);++submissions;pinned=t->profile.data;return NEON_CAMERA_PENDING;
+ (void)b;assert(t->mode==NEON_ISP_APPLY_NEXT);
+ assert_gain_mapping(&native.algorithm,256,t->profile.data);
+ ++submissions;pinned=t->profile.data;return NEON_CAMERA_PENDING;
 }
 static void publish(uint32_t frame)
 {
@@ -94,6 +96,16 @@ int main(void)
  native.framing_guard_valid=false;last_errors=0x20; /* DROP alone is not framing */
  unsigned calls_before=native.algorithm.calls;
  publish(212);retire(212,1,0);native_worker();assert(native.algorithm.calls==calls_before+1);
+ /* Invalid interpolation must never arm or publish a partially mapped profile. */
+ o.applied_id=native.pending_id;native_observe(&o);
+ isp_pipeline_block_view_t *nr=mutable_block(&native.algorithm,ISP_PIPELINE_NOISE_2D);
+ isp_pipeline_block_view_t saved_block=*nr;nr->size=0;
+ unsigned submitted_before=submissions;
+ publish(220);retire(220,1,0);native_worker();
+ assert(submissions==submitted_before && !native.pending && native.algorithm.held==4);
+ *nr=saved_block;
+ publish(228);retire(228,1,0);native_worker();
+ assert(submissions==submitted_before+1 && native.pending);
  puts("PASS owner: stats drain only, retired same-frame/profile gate, framing/fatal holds, immutable pending payload, armed vs confirmed applied, no catch-up");
  return 0;
 }

@@ -2,10 +2,67 @@
 #include <limits.h>
 #include "native.h"
 #include "image_layout.h"
+#include "isp/platform/fx1/fx1_isp_iq_loader.h"
 extern const unsigned char native_sensor[],native_sensor_end[],native_tuning[],native_tuning_end[];
 /* AEC RAW12 sum -> native 8-bit equivalent, same convention as receiver adapter. */
 static uint64_t norm(uint64_t sum,uint32_t count)
 { uint64_t n=sum>>4,limit=(uint64_t)count*255u;return n>limit?limit:n; }
+/* Validate the complete candidate against the same board geometry as main.c.
+ * Callers retain scratch ownership and must discard it if mapping fails. */
+static bool profile_valid(const fx1_isp_profile_t *p)
+{
+ const neon_isp_session_config_t config={.width=WIDTH,.height=HEIGHT,
+  .y_stride=DMA_STRIDE,.uv_stride=DMA_STRIDE,.dma_alignment=16,.raw_depth=10,.bayer_pattern=0,
+  .source=NEON_ISP_SOURCE_STREAM,.input_policy=NEON_ISP_INPUT_PAD,.stream_drop=true,
+  .stats_capture_mask=p->statistics.engines};
+ return fx1_isp_iq_valid(p) && fx1_isp_iq_geometry(p,&config);
+}
+static uint16_t little16(const uint8_t *p) {return (uint16_t)(p[0]|((uint16_t)p[1]<<8));}
+bool native_gain_iq(native_state_t *n,uint32_t gain,fx1_isp_profile_t *p)
+{
+ isp_noise_setting_t noise;
+ isp_bpc_setting_t bpc;
+ isp_cnf_setting_t cnf;
+ isp_sharpness_setting_t *ee=&n->sharpness;
+#define BLOCK(id) isp_pipeline_block_find(&n->package.pipeline,ISP_PIPELINE_##id)
+ if(!gain || isp_iq_noise_setting(BLOCK(NOISE_2D),gain,&noise)!=ISP_OK ||
+    isp_iq_sharpness_setting(BLOCK(EE),gain,WIDTH,HEIGHT,ee)!=ISP_OK ||
+    isp_iq_bpc_setting(BLOCK(BPC),gain,WIDTH,HEIGHT,&bpc)!=ISP_OK ||
+    isp_iq_cnf_setting(BLOCK(CNF),gain,&cnf)!=ISP_OK ||
+    bpc.factory_count>FX1_ISP_IQ_BPC_MAX_POINTS || (bpc.factory_count && !bpc.factory_coordinates))return false;
+#undef BLOCK
+ fx1_isp_iq_payload_t *q=&p->iq;
+ q->noise.enabled=noise.enabled;q->noise.mode=noise.mode;q->noise.median_enabled=noise.median_prefilter_enabled;
+ q->noise.manual_variance=noise.manual_variance;q->noise.variance_scale_q8=noise.variance_scale_q8;
+ q->noise.variance_min=noise.variance_min;q->noise.variance_max=noise.variance_max;
+ q->noise.blend_q8=noise.blend_q8;q->noise.seed_variance=noise.seed_variance;
+ memcpy(q->noise.subband_scale_q8,noise.subband_scale_q8,sizeof(q->noise.subband_scale_q8));
+ memcpy(q->noise.variance_curve,noise.variance_curve,sizeof(q->noise.variance_curve));
+ q->ee.enabled=ee->enabled;q->ee.activity_enabled=ee->activity_enable;q->ee.contrast_enabled=ee->contrast_enable;
+ q->ee.radial_enabled=ee->radial_enable;q->ee.alpha_q15=ee->alpha_q15;q->ee.beta_q15=ee->beta_q15;
+ q->ee.clamp_pos=ee->clamp_pos;q->ee.clamp_neg=ee->clamp_neg;
+ memcpy(q->ee.center_x2,ee->radial_center_x2,sizeof(q->ee.center_x2));
+ memcpy(q->ee.radial_r2_thresholds,ee->radial_r2_thresholds,sizeof(q->ee.radial_r2_thresholds));
+ memcpy(q->ee.radial_gain_q15,ee->radial_gain_q15,sizeof(q->ee.radial_gain_q15));
+ memcpy(q->ee.activity_q15,ee->activity_lut_q15,sizeof(q->ee.activity_q15));
+ memcpy(q->ee.luma_q15,ee->luma_lut_q15,sizeof(q->ee.luma_q15));
+ memcpy(q->ee.contrast_pos_q15,ee->contrast_pos_lut_q15,sizeof(q->ee.contrast_pos_q15));
+ memcpy(q->ee.contrast_neg_q15,ee->contrast_neg_lut_q15,sizeof(q->ee.contrast_neg_q15));
+ q->bpc.enabled=bpc.enabled;q->bpc.color_threshold_enabled=bpc.color_threshold_enable;q->bpc.factory_enabled=bpc.factory_enable;
+ memcpy(q->bpc.threshold,bpc.threshold,sizeof(q->bpc.threshold));q->bpc.factory_count=bpc.factory_count;
+ uint32_t previous=0;
+ for(unsigned i=0;i<bpc.factory_count;++i) {
+  uint16_t x=little16(bpc.factory_coordinates+4u*i),y=little16(bpc.factory_coordinates+4u*i+2u);
+  uint32_t position=(uint32_t)y*WIDTH+x;
+  if(x>=WIDTH || y>=HEIGHT || (i && position<=previous))return false;
+  q->bpc.points[i].x=x;q->bpc.points[i].y=y;previous=position;
+ }
+ /* MAS v1.07: legacy chroma/luma thresholds are not guided-filter GF_EPS.
+  * SDK-disabled CNF is off. SDK-enabled legacy CNF keeps the existing explicit
+  * csrw MAS controls/enable; never copy legacy fields or fabricate EPS. */
+ if(!cnf.enabled)q->cnf.enabled=0;
+ return profile_valid(p);
+}
 bool native_init(native_state_t *n,fx1_isp_profile_t *p)
 {
  memset(n,0,sizeof(*n));isp_bin_view_t s,t;
@@ -47,6 +104,8 @@ bool native_init(native_state_t *n,fx1_isp_profile_t *p)
   .ae_columns=16,.ae_rows=16,.awb_columns=16,.awb_rows=16,
   .ae_clip_min=0,.ae_clip_max=4095,.ae_ue=96,.ae_oe=3744,
   .awb_ue=96,.awb_oe=3744,.ae_source=0};
+ /* Gain-only blocks need no measured Lux/CCT and can be loaded at startup. */
+ if(!native_gain_iq(n,n->initial.analog_gain_q8,p))return false;
  n->input_lines=n->initial.exposure_lines;n->input_gain=256;n->target=50;
  n->proposed=n->initial;n->held=9; /* awaiting same-frame retired statistics */
  n->ready=true;return true;
@@ -136,7 +195,7 @@ bool native_process(native_state_t *n,const neon_isp_aec_snapshot_t *a,const neo
  if(!(n->debug.valid_mask&ISP_3A_DEBUG_VALID_CCT) || (n->debug.valid_mask&ISP_3A_DEBUG_CCT_INITIAL)) {n->held=3;return false;}
  ++n->awb_results;++n->iq_calls;
  /* Native IQ uses ASSUMED input gain, AEC test Lux and measured AWB CCT.
-  * All blocks other than native BLC/WB/CCM/LSC/Gamma retain csrw values. */
+  * Gain-only NR/EE/BPC also use this gain. Legacy CNF keeps explicit MAS controls. */
  isp_iq_trigger_context_t trigger={.valid_mask=ISP_IQ_TRIGGER_VALID_GAIN|ISP_IQ_TRIGGER_VALID_LUX|ISP_IQ_TRIGGER_VALID_CCT,
   .analog_gain_q8=256,.lux_index_q16_16=n->debug.lux_index_q16_16,.cct_kelvin=n->debug.cct_kelvin,
   .source_frame_id=n->stats.frame_id,.source_context_id=a->identity.context};
@@ -156,5 +215,6 @@ bool native_process(native_state_t *n,const neon_isp_aec_snapshot_t *a,const neo
  q->lsc.enabled=lsc.enabled;q->lsc.nx=lsc.nx;q->lsc.ny=lsc.ny;q->lsc.strength_q16=lsc.strength_q16;
  for(unsigned i=0;i<4u*lsc.nx*lsc.ny;++i) if(isp_iq_lsc_coefficient(lb,&lsc,i,&q->lsc.gain_q18[i])!=ISP_OK){n->held=4;return false;}
  q->gamma.enabled=n->gamma.enabled;memcpy(q->gamma.curve,n->gamma.curve,sizeof(q->gamma.curve));
+ if(!native_gain_iq(n,iqcontrols.analog_gain_q8,p)) {n->held=4;return false;}
  ++n->iq_results;n->held=0;return true;
 }

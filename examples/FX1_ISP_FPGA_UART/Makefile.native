@@ -12,9 +12,6 @@ export PYTHONDONTWRITEBYTECODE := 1
 CFLAGS := -march=rv32imc_zicsr_zifencei -mabi=ilp32 -mcmodel=medany -mno-relax -Os -g -std=c11 -ffreestanding -fno-builtin -fno-pic -fno-pie -msmall-data-limit=0 -ffunction-sections -fdata-sections -Wall -Wextra -Werror -fstack-usage -DNATIVE_TEST -I$(APP) -I$(BUILD) -I$(V)/include -I$(DRV) -I$(ARCH)
 DRIVERS := fx1_isp_backend fx1_isp_irq fx1_isp_profile_txn fx1_isp_stats fx1_isp_iq_loader fx1_isp_iq_tables
 OBJECTS := $(addprefix $(BUILD)/,main.o port.o profile.o native.o startup.o native_bins.o) $(addprefix $(BUILD)/,$(addsuffix .o,$(DRIVERS)))
-AE := $(addprefix $(BUILD)/sdk/,aec.o awb.o af.o stats.o)
-IQ := $(addprefix $(BUILD)/sdk/,iq.o iq_interpolation.o)
-SDK := $(BUILD)/sdk/isp_bin.o
 LIBS := $(BUILD)/libisp_sdk.a $(BUILD)/libisp_3a.a $(BUILD)/libisp_iq.a
 .DEFAULT_GOAL := all
 .PHONY: all check test
@@ -29,18 +26,10 @@ $(BUILD)/%.o: $(ISP)/%.c $(BUILD)/iq_tables.h
 	$(RISCV_PREFIX)gcc $(CFLAGS) -MMD -MP -c $< -o $@
 $(BUILD)/%.o: %.S | $(BUILD)/tmp
 	$(RISCV_PREFIX)gcc $(CFLAGS) -c $< -o $@
-$(BUILD)/sdk/%.o: $(V)/algorithms/3a/%.c | $(BUILD)/tmp
-	$(RISCV_PREFIX)gcc $(CFLAGS) -MMD -MP -c $< -o $@
-$(BUILD)/sdk/%.o: $(V)/algorithms/%.c | $(BUILD)/tmp
-	$(RISCV_PREFIX)gcc $(CFLAGS) -MMD -MP -c $< -o $@
-$(BUILD)/sdk/%.o: $(V)/core/%.c | $(BUILD)/tmp
-	$(RISCV_PREFIX)gcc $(CFLAGS) -MMD -MP -c $< -o $@
-$(BUILD)/libisp_3a.a: $(AE)
-	$(RISCV_PREFIX)ar rcs $@ $^
-$(BUILD)/libisp_iq.a: $(IQ)
-	$(RISCV_PREFIX)ar rcs $@ $^
-$(BUILD)/libisp_sdk.a: $(SDK)
-	$(RISCV_PREFIX)ar rcs $@ $^
+# Producer archives were rebuilt in the SDK for rv32imc/ilp32 and physically
+# copied into native_sdk. Firmware consumes only these receiver-local copies.
+$(BUILD)/libisp_%.a: $(V)/out/imx274-fx1-softfloat/libisp_%.a Makefile.native | $(BUILD)/tmp
+	cp $< $@
 $(BUILD)/fx1_isp_fpga_uart_native.elf: $(OBJECTS) $(LIBS) native_app.ld
 	$(RISCV_PREFIX)gcc $(CFLAGS) -nostdlib -nostartfiles -static -Wl,--build-id=none,--no-relax,--gc-sections,-Map,$(BUILD)/fx1_isp_fpga_uart_native.map -Tnative_app.ld $(OBJECTS) -Wl,--start-group $(LIBS) -lgcc -Wl,--end-group -o $@
 $(BUILD)/fx1_isp_fpga_uart_native.bin: $(BUILD)/fx1_isp_fpga_uart_native.elf
@@ -48,10 +37,14 @@ $(BUILD)/fx1_isp_fpga_uart_native.bin: $(BUILD)/fx1_isp_fpga_uart_native.elf
 check: $(BUILD)/fx1_isp_fpga_uart_native.bin
 	/usr/bin/python3 -B check_native.py $(BUILD) $(RISCV_PREFIX)
 test: all
+	gcc -std=c11 -Wall -Wextra -Werror -I$(APP) -I$(DRV) -I$(ARCH) capture_meta_tests.c -o $(BUILD)/capture_meta_tests
+	$(BUILD)/capture_meta_tests
 	gcc -std=c11 -g -Wall -Wextra -Werror -I$(APP) -I$(V)/include -I$(DRV) -I$(ARCH) -I$(BUILD) native_tests.c native.c native_bins.S profile.c $(V)/core/isp_bin.c $(V)/algorithms/3a/aec.c $(V)/algorithms/3a/awb.c $(V)/algorithms/3a/stats.c $(V)/algorithms/iq.c $(V)/algorithms/iq_interpolation.c $(ISP)/fx1_isp_iq_loader.c -ffunction-sections -fdata-sections -Wl,--gc-sections -o $(BUILD)/native_tests
 	$(BUILD)/native_tests
 	gcc -std=c11 -g -Wall -Wextra -Werror -I$(APP) -I$(V)/include -I$(DRV) -I$(ARCH) -I$(BUILD) native_owner_tests.c native.c native_bins.S profile.c $(V)/core/isp_bin.c $(V)/algorithms/3a/aec.c $(V)/algorithms/3a/awb.c $(V)/algorithms/3a/stats.c $(V)/algorithms/iq.c $(V)/algorithms/iq_interpolation.c $(ISP)/fx1_isp_iq_loader.c -ffunction-sections -fdata-sections -Wl,--gc-sections -o $(BUILD)/native_owner_tests
 	$(BUILD)/native_owner_tests
+	gcc -std=c11 -g -Wall -Wextra -Werror -I$(APP) -I$(V)/include -I$(DRV) -I$(ARCH) -I$(BUILD) -I$(MDF)/tests/camera_hal native_live_tests.c native.c native_bins.S profile.c $(V)/core/isp_bin.c $(V)/algorithms/3a/aec.c $(V)/algorithms/3a/awb.c $(V)/algorithms/3a/stats.c $(V)/algorithms/iq.c $(V)/algorithms/iq_interpolation.c $(addprefix $(ISP)/,$(addsuffix .c,$(DRIVERS))) $(DRV)/isp/platform/common/neon_isp_claim.c -ffunction-sections -fdata-sections -Wl,--gc-sections -o $(BUILD)/native_live_tests
+	$(BUILD)/native_live_tests
 	gcc -O2 -fno-builtin -std=c11 -Wall -Wextra -Werror memory_tests.c -o $(BUILD)/memory_tests
 	$(BUILD)/memory_tests
--include $(OBJECTS:.o=.d) $(AE:.o=.d) $(IQ:.o=.d) $(SDK:.o=.d)
+-include $(OBJECTS:.o=.d)

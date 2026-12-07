@@ -54,11 +54,12 @@ static bool native_accept_stats(void *user,unsigned engine,uint32_t frame,uint32
  return !native.dumping && !native.processing && !native.pending && !fault && native.have_ae &&
   frame==native.selected_frame && profile==native.selected_profile && context==native.selected_context;
 }
-static void native_drain(void)
+static void native_drain_engines(unsigned mask)
 {
  /* Two hardware banks, bounded work. Rejected leases only read identity.
   * Accepted payload is read directly into retained pair RAM; no full struct copy. */
  for(unsigned round=0;round<2;++round)for(unsigned e=0;e<2;++e) {
+  if(!(mask&(1u<<e)))continue;
   neon_camera_result_t r=fx1_isp_backend_read_stats_selected(&work.backend,e,&native.pair[e],native_accept_stats,0);
   if(r==NEON_CAMERA_NO_DATA || r==NEON_CAMERA_BUSY)continue;
   if(r==NEON_CAMERA_CANCELLED) {++native.fast_discard[e];continue;}
@@ -67,6 +68,7 @@ static void native_drain(void)
   if(e==0)native.have_ae=true;else native.have_awb=true;
  }
 }
+static void native_drain(void) {native_drain_engines(3u);}
 static void native_dump_begin(void)
 { native.dumping=true;native.have_ae=native.have_awb=false; }
 static void native_dump_end(void)

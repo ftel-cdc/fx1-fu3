@@ -27,8 +27,10 @@ SDK root chỉ đọc: `/home/ISP/hieudt101/isp-rtos-sdk_2_12`.
 ## Contract và nguồn thư viện/package
 
 `native_sdk/SOURCES.json` ghi đường dẫn nguồn tuyệt đối và SHA256 cho từng file copy.
-Source thuật toán/decoder/header được copy nguyên byte từ SDK. Firmware link các
-archive **build mới từ các source này với cùng header**, không link archive cũ sau reset.
+Source thuật toán/decoder/header được copy nguyên byte từ SDK. Các archive hiện tại
+được build mới trong SDK `out/imx274-fx1-softfloat-bpc-off` với RV32IMC/ilp32,
+rồi copy vật lý sang `native_sdk/out/imx274-fx1-softfloat`. Firmware chỉ link các
+bản receiver-local; `check_native.py` kiểm byte archive dùng lúc link trùng bản copy.
 Decoder thật kiểm container/section CRC, bounds, sensor/module/tuning binding và schema;
 app yêu cầu sensor ID274, mode0, 1920×1080 RAW10 RGGB, tuning schema5,
 AEC extension rev6, AWB section rev8, pipeline16 block, native 3A ABI3.
@@ -36,16 +38,17 @@ Host test giải mã package này và chạy source native với thống kê t�
 
 Archive receiver cũ trong `neon-mdf/components/neon_camera_runtime/algorithms/isp_3a/lib/fx1`
 khai báo ISA có F/ABI ilp32f, không được dùng cho firmware này. Archive SDK tại
-`out/imx274-fx1-softfloat` đã copy và audit từng member về ISA/ABI/instruction;
-chúng được giữ để truy nguồn, không link vì không có chứng cứ build đủ để khẳng định
-source/header của archive prebuilt trùng bản hiện tại. Rebuild loại bỏ sự phụ thuộc đó.
+`out/imx274-fx1-softfloat-bpc-off` được rebuild từ source hiện tại bằng toolchain
+xpack GCC 14.2.0, ISA rv32imc_zicsr_zifencei, ABI ilp32, MinSizeRel. Các output
+`.bin`, archive và manifest được chép nguyên byte, không dùng symlink/hardlink.
+Thông tin producer nằm tại `native_sdk/REBUILD.json`, hash tại `SOURCES.json`.
 Không coi version string hoặc tên thư mục là bằng chứng cùng ABI.
 
 Archive thực sự link (SHA256; được build từ source đã ghi hash):
 
-- `build/native-200k/libisp_3a.a`: `4ce3fd7f2af68c9ae2a92409a9a1ea18217f9888b90b1b2580bd97d9c292a17f`.
-- `build/native-200k/libisp_iq.a`: `73cfebc1967f50ec9ab9d462001f77fed04d84797ae766b6c25325cdd9e2ac2c`.
-- `build/native-200k/libisp_sdk.a`: `f8af523935bc5d43d3bbf0f813b5d4a077c60c0bc0b2c0cd0165d703ac42cf40`.
+- `build/native-200k/libisp_3a.a`: `d970c94cf20288a3a7aef3210f1221e06a753802cd36e9241e331fe943f24628`.
+- `build/native-200k/libisp_iq.a`: `3cea0054d8098e70b523d2a94edd41d615c26ee2282255ffa63fdf9454718e13`.
+- `build/native-200k/libisp_sdk.a`: `c4c71717ed8a7406114d1346c40fa8103e8f47e5819b1ab22da07db83dbef0fb`.
 
 Package nhúng, copy từ SDK `out/imx274-fx1-softfloat/bins`:
 
@@ -144,9 +147,9 @@ make BUILD=/home/ISP/hieudt101/fx1-fu3/examples/FX1_ISP_FPGA_UART/build/fixed-10
 ```
 
 Native build trong directory mới tạo ở phiên này; không dùng object/output trước reset.
-`Makefile.native` rebuild lib3a/libiq/libsdk từ bản copy, ISA rv32imc_zicsr_zifencei,
-ABI ilp32. Audit `check_native.py` kiểm mọi member archive thật sự link và bản
-prebuilt softfloat tham khảo, rồi kiểm instruction/ISA/ABI output, unresolved/native
+`Makefile.native` dùng lib3a/libiq/libsdk đã rebuild tại SDK rồi chép vật lý,
+ISA rv32imc_zicsr_zifencei, ABI ilp32. Audit `check_native.py` kiểm mọi member archive thật sự link và bản
+producer softfloat đã copy, rồi kiểm instruction/ISA/ABI output, unresolved/native
 symbols, source hashes, entry, linker bounds và padding. Không phát hiện FPU/atomic
 instructions; output không yêu cầu FPU. Xem `build/native-200k/audit.json` và map.
 
@@ -324,3 +327,88 @@ Chưa đo tốc độ trên board: chưa khẳng định memcpy nhanh4×, profil
 frame, hết SHORT_LINE hay dump chắc chắn270 giây. Giới hạn payload wire tối thiểu
 270 giây tại115200 baud vẫn giữ; cần người dùng đo thực tế. Native vẫn mặc định
 log off; giữ4 thanh ghi DMA_ERR/LSC_ERROR/EE_STATUS/TUNE_ACTIVE_ID và bản sửaLSC.
+
+## Same-frame capture metadata
+
+`capture_meta.h` adds snapshot-only RAW AWB lease collection, bounded four-entry
+history (up to 256 zones), exact retired frame/profile/geometry matching,
+and a frozen archive side channel (`dump meta`, AWBMETA v1, separate CRC32).
+Output CSRs do not export context: leased stats context is compared with the
+profile context frozen at snap start; native profiles preserve that field.
+JSON explicitly reports output_context_verified=false; no output context is invented.
+Native cadence/pending-profile gates do not suppress snapshot statistics: numerical
+3A is paused during collection while DMA/profile polling and AEC lease draining
+continue. Missing stats remain explicitly unavailable; fixed AWB remains disabled.
+`capture_uart.py` saves JSON by default after verifying metadata identity/CRC,
+ROI populations/global sums, and the image CRC; `--no-metadata` supports older apps.
+Ratios use original hardware channel sums. Native ROI bounds are reproduced by
+whole-column merging, without claiming those ratios equal quantized SDK inputs.
+Host tests cover identity mismatch/wrap, immutable archive, wire format, CRC,
+zero green, missing stats, exact 16×16/16×1 bounds, and invalid populations.
+No FPGA capture was performed for this change. See README for usage and semantics.
+
+Metadata build artifact: `build/native-200k/fx1_isp_fpga_uart_native.bin`, 105116 bytes, entry `0xC0000000`,
+SHA256 `bb33658445e22f0c0a3bb6c5ce7d2d26431cd492b3821f8ad3150b23be1700e5`.
+Native source/owner/memory/capture host tests and ISA/link audit passed; fixed
+regression in `build/capture-metadata-fixed` passed, including 15 Python tests.
+The C-generated metadata stream was also decoded by the Python parser to
+verify actual wire CRC and JSON ratios (not only independently mocked records).
+
+## SDK rebuild and native BPC bypass
+
+SDK output directory: `/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat-bpc-off`.
+Targets rebuilt: `isp_3a`, `isp_iq`, `isp_sdk`, `isp_bins` for `imx274_demo`.
+IMX274 tuning already had BPC `enabled=false`, color/factory false; no tuning
+source edits were necessary. Both generated package bins match the prior package
+hashes, as expected for unchanged input data. Libraries were rebuilt with the
+current toolchain/source and copied; native now actually links those copied
+producer archives rather than rebuilding separate archive variants in its build.
+
+`native_init` overrides the csrw-derived BPC enable to zero before baseline APPLY;
+`native_process` keeps it zero for each successful live IQ profile. The existing
+driver writes BPC_CTRL=0 and TUNE_BPC_CTRL=0 for these profiles. Native `status`
+now includes BPC_CTRL for board verification. Host tests decode BPC from the copied
+package and verify its disabled flags, plus force input profile BPC on and verify
+native startup and repeated live updates restore the requested bypass.
+
+Final binary: 105116 bytes, entry `0xc0000000`, SHA256 `222d39a568ef479937e39b0d2ad9ff3ccaa99441955b58d56960ff00a4e002cc`.
+Native source/owner/capture/memory host tests, archive/ISA/link audit and all 15
+Python tests passed. No board run was performed.
+
+## Current gain IQ extension (supersedes forced BPC bypass above)
+
+`native_gain_iq` now maps all SDK NR 2D, EE/Sharpness and BPC fields at startup
+and after each successful Lux/CCT IQ update, using the existing assumed gain
+256 Q8. NR includes all scalar controls, four subbands and 17 variance entries;
+EE includes flags, alpha/beta/clamps, doubled radial centers, three squared-radius
+thresholds, four radial gains and all four LUTs. BPC follows package enable,
+color/factory flags, six thresholds and copied little-endian factory coordinates;
+counts/order/bounds and complete profile validity/geometry are checked before
+success. The previous hard BPC-off override is removed; current package itself
+still disables BPC and NR 2D. EE is enabled.
+
+CNF is selected with the same gain but legacy thresholds are never converted to
+MAS GF_EPS. SDK disabled forces CNF off; SDK-enabled legacy data preserves the
+existing explicit csrw MAS controls/enable. Unsupported or invalid profiles are
+not submitted. Gain-only blocks can initialize without measured Lux/CCT; the
+existing measured-CCT requirement for live BLC/WB/CCM/LSC/Gamma remains intact.
+
+Native tests compare every mapped field/LUT with SDK selection and exercise
+synthetic distinct gain regions, interpolation in gaps, enabled radial/NR/BPC,
+CNF disabled and MAS fallback, invalid/duplicate/out-of-frame factory points,
+1024 valid points and rejection of 1025. Owner tests validate submitted candidates
+and reject failed mapping without APPLY, then recover on a clean next candidate.
+A real-backend host MMIO test loads startup and three replacements, checks all
+four EE LUTs plus NR/BPC table readbacks, bank 1/recycling, and clear LSC_ERROR,
+TUNE_ERROR and EE error bit. The enabled-LSC regression retains the csrw 17x9
+mesh: native SDK mesh 17x13 cannot change global geometry live. This does not
+change LSC behavior in production (SDK package still disables LSC).
+
+Protected source hashes confirm iq loader/tables (including LSC_PROFILE_SEL fix),
+fast-discard owner, capture_meta.h and capture_uart.py unchanged in this task.
+Host/source tests do not prove hardware error-free operation; no board run occurred.
+
+Final artifact: 106156 bytes; `.workspace` 490912 bytes; entry `0xc0000000`; RV32IMC soft-float ILP32.
+SHA256 `deebb6a8f0a31ba79a25d6b35c1d2b056d775bec986a5990fc275203c4ab0c12`.
+Tests/log: `build/native_extended_iq_test.log`, `build/native_extended_iq_python.log`;
+structured report: `build/native-200k/extended_iq_report.json`.

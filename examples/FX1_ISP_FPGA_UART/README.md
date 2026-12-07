@@ -220,3 +220,77 @@ CNF/CCM mapping, AEC/AWB OFF và framing/CRC/short reads của cả thumbnail/NV
 Suite backend mock MMIO có kiểm direct stream, ownership, recovery và profile.
 Chưa nạp PDI/app, chưa chạy FPGA, chưa xác nhận frame rate, zero-drop hoặc chất
 lượng ảnh thực tế. Các host test không thay cho evidence trên board.
+
+## Capture ảnh kèm AWB ROI metadata
+
+Bản native hỗ trợ `dump meta` sau `snap`. Script `capture_uart.py` mặc định
+lấy metadata và lưu `<tên ảnh>.json` bên cạnh ảnh, ví dụ:
+
+```sh
+python3 -B capture_uart.py /dev/ttyUSB0 frame_new.nv12 --mode nv12
+```
+
+Nạp `build/native-200k/fx1_isp_fpga_uart_native.bin` mới trước khi chạy.
+Tên file ảnh và JSON phải chưa tồn tại. `--no-metadata` giữ chế độ chỉ lấy ảnh,
+cho phép dùng script với firmware cũ. Không cần `log on`.
+
+JSON có `global_roi`, `grid` (16×16 vùng phần cứng) và `native_rois`
+(16 dải dọc, gộp nguyên cột grid). Mỗi ROI có tọa độ pixel end-exclusive,
+`sum_r/sum_g/sum_b`, `valid_cells`, `total_cells`, `valid_fraction`, `rg`, `bg`.
+`valid` chỉ xác nhận ROI có cell được AWB chấp nhận và tổng G khác 0;
+đây không phải mặt nạ vật thể trắng hoặc xác nhận frame sạch lỗi.
+`rg=sum_r/sum_g`, `bg=sum_b/sum_g` dùng tổng từ hardware trước chuẩn hóa
+về 8 bit của SDK, không phải gain WB và không tính ngược từ NV12.
+`width/height` là geometry stats RAW; `image_width/image_height` ghi kích thước
+file ảnh (thumbnail là 320×180).
+
+Khi `snap`, app tạm dừng tính 3A, thu lease AWB độc lập với nhịp 8 frame và
+pending profile, rồi đối chiếu frame/profile và geometry với output đã retire. Output CSR không
+xuất context ID; context của stats được kiểm tra với cấu hình profile đã giữ lúc
+bắt đầu snap (các profile native hiện giữ nguyên context). JSON ghi rõ
+`output_context_verified=false`, không tự tạo bằng chứng context từ output. App vẫn poll DMA/profile và xả lease AEC. Giữ tối đa bốn bản stats
+256 vùng; đợi tối đa 0,5 giây nếu đã có ảnh nhưng stats chưa khớp, sau đó tiếp
+tục chụp với `available=false` nếu thiếu. Metadata được đóng băng cùng archive;
+không lấy stats mới nhất của frame khác để thay thế. Header và các record
+`AWBZONE` có CRC32 riêng; payload NV12/thumbnail và CRC ảnh giữ nguyên.
+`stream_error_history` là lịch sử tích lũy, không xác định lỗi riêng frame.
+Bản fixed giữ AWB stats tắt và trả `reason=awb_stats_disabled`; không tự bật AWB
+hoặc thay profile fixed để tạo số liệu giả.
+
+Kiểm chứng trên host gồm ghép đúng identity, wrap frame ID, archive bất biến,
+CRC, kiểm tổng global/grid, hình học 66/68 dòng, gộp ROI, cell rỗng và G=0.
+Chưa xác minh metadata cùng ảnh trên FPGA thật.
+
+## Native: SDK rebuilt, gain IQ
+
+Bản native hiện dùng các `.bin` IMX274 và `libisp_3a.a`, `libisp_iq.a`, `libisp_sdk.a`
+được build trong SDK tại `out/imx274-fx1-softfloat-bpc-off` rồi chép vật lý vào
+`native_sdk/out/imx274-fx1-softfloat`. Đây là file thường, không phải symlink hoặc
+hardlink. Makefile chỉ lấy package/header/archive từ bản copy trong repo;
+không cần truy cập cây SDK để build lại native. SDK gọi thư viện 3A là
+`libisp_3a.a`, không có định dạng đuôi `.3a` riêng.
+
+Native gọi NR 2D, EE/Sharpness, BPC và CNF selector của SDK ở startup và mỗi lần
+IQ live thành công, với cùng `analog_gain_q8=256` (ASSUMED 1×) đang dùng. Không
+feed gain AEC đề xuất vào IQ. BPC không còn ép tắt: enable, sáu threshold và
+factory coordinates theo package. NR 2D cũng theo enable/mode từ package; EE
+map đầy đủ flag, radial controls và bốn LUT. Với package hiện tại NR 2D/BPC/CNF
+tắt, EE bật; nối thuật toán không tự đổi enable trong tuning.
+
+CNF schema cũ không mô tả MAS v1.07 guided-filter EPS: SDK CNF disabled thì tắt;
+SDK legacy enabled thì giữ enable và MAS controls hợp lệ sẵn có từ `.csrw`.
+Không copy legacy chroma/luma threshold hoặc blend vào guided-filter EPS.
+Các profile trả thành công đều được kiểm `fx1_isp_iq_valid` và geometry 1920×1080.
+
+BLC/CCM/LSC/Gamma và WB từ AWB giữ đường native hiện có. DG/GTM giữ `.csrw`;
+CSC giữ standard `.csrw` và các giá trị mặc định trong code; Demosaic/Resizer/
+Output giữ geometry board. Startup chỉ cập nhật các khối gain-only vừa thêm,
+chưa dùng Lux/CCT đo được. Các đường stats/capture/dump không thay đổi.
+
+`make native-test` chạy mapping, owner, real-backend live MMIO và capture/memory
+checks. `native_live_tests` nạp profile tổng hợp có NR/BPC/EE bật để kiểm LUT và
+bank switching, không chỉ kiểm package đang tắt khối. Phần thử LSC enabled giữ
+mesh baseline `.csrw` 17×9 để kiểm resident validation/bank 1, vì mesh SDK 17×13
+không thể thay geometry global qua một live profile. Kiểm thử này không bật LSC
+trong binary: package hiện tại vẫn tắt LSC. Xem báo cáo artifact tại
+`build/native-200k/extended_iq_report.json`. Chưa chạy xác minh trên board.

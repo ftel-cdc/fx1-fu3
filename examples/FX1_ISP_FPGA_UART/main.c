@@ -36,6 +36,7 @@ static void prepare(void *u,uint32_t a,uint32_t n,bool out) { (void)u;(void)a;(v
 static void complete(void *u,uint32_t a,uint32_t n) { (void)u;(void)a;(void)n;barrier(); }
 static bool attach(void *u) { (void)u;return true; } /* polling; MIE saved/disabled by startup */
 static void detach(void *u) { (void)u; }
+#include "capture_meta.h"
 #ifdef NATIVE_TEST
 #include "native.h"
 #include "native_owner.inc"
@@ -81,6 +82,7 @@ static void pump(void)
    snapshot_slot=slot;snapshot_found=true;held|=1u<<slot;
    archive_frame=id->ingress_frame;archive_profile=id->profile_id;
    archive_stream_errors=id->stream_errors;
+   archive_identity_valid=id->valid;
   } else release|=1u<<slot;
  }
  release|=work.backend.published&~held;
@@ -89,7 +91,13 @@ static void pump(void)
   if(r!=NEON_CAMERA_OK && r!=NEON_CAMERA_BUSY) fault=0xF400u+(uint32_t)r;
  }
 #ifdef NATIVE_TEST
- native_drain();
+ if(capture_meta.collecting)capture_drain();
+#else
+ capture_drain();
+#endif
+ capture_match();
+#ifdef NATIVE_TEST
+ if(capture_meta.collecting)native_drain_engines(1u);else native_drain();
  native_worker();
 #endif
 }
@@ -113,6 +121,7 @@ static void status(void)
 #ifdef NATIVE_TEST
  log_hex("DMA_ERR",dma_error);log_hex("LSC_ERROR",lsc_error);
  log_hex("EE_STATUS",ee_status);log_hex("TUNE_ACTIVE_ID",tune_active_id);
+ log_hex("BPC_CTRL",reg_read(R(BPC_CTRL)));
 #endif
 }
 static bool wait_recovery(uint32_t previous,bool new_request)
@@ -175,9 +184,23 @@ static bool snapshot(void)
 {
  if(fault || !started || work.backend.stopping) return false;
  archive_valid=false;snapshot_found=false;want_snapshot=true;
+ memset(capture_meta.recent,0,sizeof(capture_meta.recent));
+ capture_meta.head=0;capture_meta.matched=false;capture_meta.collecting=true;
+ archive_context=work.profile.statistics.context;
+#ifdef NATIVE_TEST
+ native_dump_begin(); /* serialize capture stats independently of the cadence/pending profile */
+#endif
  uint32_t t=cycles();
  while(!snapshot_found && !fault && cycles()-t<2u*CPU_HZ) pump();
  want_snapshot=false;
+ if(snapshot_found && !fault && (work.config.stats_capture_mask&2u)) {
+  uint32_t stats_start=cycles();
+  while(!capture_meta.matched && !fault && cycles()-stats_start<CPU_HZ/2u)pump();
+ }
+ capture_meta.collecting=false;
+#ifdef NATIVE_TEST
+ native_dump_end();
+#endif
  if(!snapshot_found || fault) return false;
  uint32_t src=OUTPUT_BASE+snapshot_slot*SLOT_BYTES;
  volatile uint32_t *dst=(volatile uint32_t *)(uintptr_t)ARCHIVE_BASE;
@@ -224,7 +247,7 @@ static void dump(bool thumb)
 }
 static void help(void)
 {
- text("CAMERA READY: snap | dump thumb | dump nv12 | status | log on | log off | exit | help\r\n");
+ text("CAMERA READY: snap | dump thumb | dump nv12 | dump meta | status | log on | log off | exit | help\r\n");
 }
 int main(void)
 {
@@ -248,7 +271,9 @@ int main(void)
  log_hex("TEST_STARTUP_EI_Q16",(uint32_t)native.algorithm.startup_ei);
  if(native.algorithm.startup_native_gain!=256)text("WARNING native EI conversion gain differs from ASSUMED 1x\r\n");
  text("AWB ROI=16x1 whole-zone strips; AEC scalar thresholds=96/3744 strict; AWB cell limits=96/3744 inclusive\r\n");
- text("IQ native BLC/WB/CCM/LSC/Gamma; remaining blocks=csrw; CCT startup is not measured\r\n");
+ text("IQ native BLC/WB/CCM/LSC/Gamma/NR2D/EE/BPC; gain-only NR2D/EE/BPC loaded at startup\r\n");
+ text("IQ gain=ASSUMED 1x; CNF SDK off -> off, legacy enabled -> csrw MAS; DG/GTM/CSC=csrw/defaults; geometry=board\r\n");
+ text("CCT startup is not measured; Lux uses assumed controls\r\n");
 #endif
  work.config=(neon_isp_session_config_t){.width=WIDTH,.height=HEIGHT,
   .y_stride=DMA_STRIDE,.uv_stride=DMA_STRIDE,.dma_alignment=16,.raw_depth=10,.bayer_pattern=0,
@@ -304,6 +329,7 @@ int main(void)
     else if(!strcmp(command,"snap")) { if(!snapshot()) {text("SNAP FAIL timeout or stream fault\r\n");status();} }
     else if(!strcmp(command,"dump thumb")) dump(true);
     else if(!strcmp(command,"dump nv12")) dump(false);
+    else if(!strcmp(command,"dump meta")) dump_metadata();
     else if(!strcmp(command,"log on")) { logging=true;text("LOG ON\r\n"); }
     else if(!strcmp(command,"log off")) { logging=false;text("LOG OFF\r\n"); }
     else if(!strcmp(command,"exit")) {

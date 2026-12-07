@@ -19,6 +19,7 @@ typedef struct {
  isp_stats_t stats;
  isp_frame_iq_setting_t iq;
  isp_gamma_setting_t gamma;
+ isp_sharpness_setting_t sharpness;
  uint32_t calls, ae_results, awb_calls, awb_results, iq_calls, iq_results;
  uint32_t held, startup_native_gain, current_luma, source_profile, input_lines, input_gain, target;
  int32_t startup_ei;
@@ -26,6 +27,8 @@ typedef struct {
  uint64_t frame_sequence;
  bool ready,have_frame;
 } native_state_t;
+/* Gain-only SDK mapping; caller discards the scratch profile on false. */
+bool native_gain_iq(native_state_t *,uint32_t analog_gain_q8,fx1_isp_profile_t *);
 bool native_init(native_state_t *,fx1_isp_profile_t *);
 bool native_map(native_state_t *,const neon_isp_aec_snapshot_t *,const neon_isp_awb_snapshot_t *);
 bool native_process(native_state_t *,const neon_isp_aec_snapshot_t *,const neon_isp_awb_snapshot_t *,fx1_isp_profile_t *);

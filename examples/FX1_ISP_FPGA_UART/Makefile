@@ -32,6 +32,8 @@ $(BUILD)/fx1_isp_fpga_uart.bin: $(BUILD)/fx1_isp_fpga_uart.elf
 check: $(BUILD)/fx1_isp_fpga_uart.bin
 	$(PYTHON) -B check_build.py $(BUILD) $(RISCV_PREFIX)
 test: all
+	gcc -std=c11 -Wall -Wextra -Werror -I$(APP) -I$(DRV) -I$(ARCH) capture_meta_tests.c -o $(BUILD)/capture_meta_tests
+	$(BUILD)/capture_meta_tests
 	gcc -std=c11 -Wall -Wextra -Werror -I$(APP) -I$(DRV) -I$(ARCH) -I$(BUILD)  tests.c profile.c $(ISP)/fx1_isp_iq_loader.c -ffunction-sections -Wl,--gc-sections -o $(BUILD)/test_control
 	$(BUILD)/test_control
 	$(PYTHON) -B -m unittest discover -s $(APP) -p 'test_*.py'

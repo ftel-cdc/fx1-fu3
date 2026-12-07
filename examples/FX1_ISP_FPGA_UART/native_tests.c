@@ -26,15 +26,136 @@ static void sample(void)
  }
  a.histogram[12]=WIDTH*HEIGHT;
 }
+static neon_isp_session_config_t test_geometry(const fx1_isp_profile_t *profile)
+{
+ return (neon_isp_session_config_t){.width=WIDTH,.height=HEIGHT,.y_stride=DMA_STRIDE,.uv_stride=DMA_STRIDE,
+  .dma_alignment=16,.raw_depth=10,.source=NEON_ISP_SOURCE_STREAM,.input_policy=NEON_ISP_INPUT_PAD,
+  .stats_capture_mask=profile->statistics.engines};
+}
+static void assert_gain_mapping(const native_state_t *state,uint32_t gain,const fx1_isp_profile_t *profile)
+{
+ const fx1_isp_iq_payload_t *q=&profile->iq;
+ isp_noise_setting_t nr;isp_sharpness_setting_t ee;isp_bpc_setting_t bpc;isp_cnf_setting_t cnf;
+#define BLOCK(id) isp_pipeline_block_find(&state->package.pipeline,ISP_PIPELINE_##id)
+ assert(isp_iq_noise_setting(BLOCK(NOISE_2D),gain,&nr)==ISP_OK);
+ assert(isp_iq_sharpness_setting(BLOCK(EE),gain,WIDTH,HEIGHT,&ee)==ISP_OK);
+ assert(isp_iq_bpc_setting(BLOCK(BPC),gain,WIDTH,HEIGHT,&bpc)==ISP_OK);
+ assert(isp_iq_cnf_setting(BLOCK(CNF),gain,&cnf)==ISP_OK);
+#undef BLOCK
+ assert(q->noise.enabled==nr.enabled && q->noise.mode==nr.mode && q->noise.median_enabled==nr.median_prefilter_enabled);
+ assert(q->noise.manual_variance==nr.manual_variance && q->noise.variance_scale_q8==nr.variance_scale_q8);
+ assert(q->noise.variance_min==nr.variance_min && q->noise.variance_max==nr.variance_max);
+ assert(q->noise.blend_q8==nr.blend_q8 && q->noise.seed_variance==nr.seed_variance);
+ assert(!memcmp(q->noise.subband_scale_q8,nr.subband_scale_q8,sizeof(q->noise.subband_scale_q8)));
+ assert(!memcmp(q->noise.variance_curve,nr.variance_curve,sizeof(q->noise.variance_curve)));
+ assert(q->ee.enabled==ee.enabled && q->ee.activity_enabled==ee.activity_enable && q->ee.contrast_enabled==ee.contrast_enable && q->ee.radial_enabled==ee.radial_enable);
+ assert(q->ee.alpha_q15==ee.alpha_q15 && q->ee.beta_q15==ee.beta_q15 && q->ee.clamp_pos==ee.clamp_pos && q->ee.clamp_neg==ee.clamp_neg);
+ assert(!memcmp(q->ee.center_x2,ee.radial_center_x2,sizeof(q->ee.center_x2)));
+ assert(!memcmp(q->ee.radial_r2_thresholds,ee.radial_r2_thresholds,sizeof(q->ee.radial_r2_thresholds)));
+ assert(!memcmp(q->ee.radial_gain_q15,ee.radial_gain_q15,sizeof(q->ee.radial_gain_q15)));
+ assert(!memcmp(q->ee.activity_q15,ee.activity_lut_q15,sizeof(q->ee.activity_q15)));
+ assert(!memcmp(q->ee.luma_q15,ee.luma_lut_q15,sizeof(q->ee.luma_q15)));
+ assert(!memcmp(q->ee.contrast_pos_q15,ee.contrast_pos_lut_q15,sizeof(q->ee.contrast_pos_q15)));
+ assert(!memcmp(q->ee.contrast_neg_q15,ee.contrast_neg_lut_q15,sizeof(q->ee.contrast_neg_q15)));
+ assert(q->bpc.enabled==bpc.enabled && q->bpc.color_threshold_enabled==bpc.color_threshold_enable && q->bpc.factory_enabled==bpc.factory_enable);
+ assert(!memcmp(q->bpc.threshold,bpc.threshold,sizeof(q->bpc.threshold)) && q->bpc.factory_count==bpc.factory_count);
+ for(unsigned i=0;i<bpc.factory_count;++i) {
+  const uint8_t *xy=bpc.factory_coordinates+4u*i;
+  assert(q->bpc.points[i].x==(uint16_t)(xy[0]|((uint16_t)xy[1]<<8)));
+  assert(q->bpc.points[i].y==(uint16_t)(xy[2]|((uint16_t)xy[3]<<8)));
+ }
+ if(!cnf.enabled)assert(!q->cnf.enabled);
+ neon_isp_session_config_t config=test_geometry(profile);
+ assert(fx1_isp_iq_valid(profile) && fx1_isp_iq_geometry(profile,&config));
+}
+static void put16(uint8_t *p,uint16_t v) {p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
+static void put32(uint8_t *p,uint32_t v) {put16(p,(uint16_t)v);put16(p+2,(uint16_t)(v>>16));}
+static isp_pipeline_block_view_t *mutable_block(native_state_t *state,unsigned id)
+{
+ for(unsigned i=0;i<state->package.pipeline.count;++i)
+  if(state->package.pipeline.blocks[i].block_id==id)return &state->package.pipeline.blocks[i];
+ assert(0);return 0;
+}
+/* Synthetic copies of valid wire blocks exercise actual gain gaps, enabled
+ * features and factory coordinates absent from the default disabled tuning. */
+static uint8_t nr_wire[548],ee_wire[3444],bpc_wire[200+4*(FX1_ISP_IQ_BPC_MAX_POINTS+1)],cnf_wire[164];
+static void install_gain_fixture(native_state_t *state)
+{
+ isp_pipeline_block_view_t *nr=mutable_block(state,ISP_PIPELINE_NOISE_2D),*ee=mutable_block(state,ISP_PIPELINE_EE);
+ isp_pipeline_block_view_t *bpc=mutable_block(state,ISP_PIPELINE_BPC),*cnf=mutable_block(state,ISP_PIPELINE_CNF);
+ assert(nr->size==sizeof(nr_wire) && ee->size==sizeof(ee_wire) && bpc->size==200 && cnf->size==sizeof(cnf_wire));
+ memcpy(nr_wire,nr->payload,nr->size);memcpy(ee_wire,ee->payload,ee->size);
+ memcpy(bpc_wire,bpc->payload,bpc->size);memcpy(cnf_wire,cnf->payload,cnf->size);
+ nr->payload=nr_wire;ee->payload=ee_wire;bpc->payload=bpc_wire;cnf->payload=cnf_wire;
+ nr_wire[0]=1;nr_wire[1]=2;ee_wire[0]=1;
+ bpc_wire[0]=bpc_wire[1]=bpc_wire[2]=1;put16(bpc_wire+4,2);bpc->size=208;
+ put16(bpc_wire+200,2);put16(bpc_wire+202,3);put16(bpc_wire+204,4);put16(bpc_wire+206,5);
+ for(unsigned i=0;i<8;++i) {
+  uint8_t *r=nr_wire+4+68*i; r[12]=(uint8_t)(i&1u);
+  put16(r+14,(uint16_t)(400+100*i));put16(r+16,(uint16_t)(384+16*i));
+  put16(r+18,(uint16_t)(100+i));put16(r+20,(uint16_t)(1000+i));
+  for(unsigned j=0;j<4;++j)put16(r+22+2*j,(uint16_t)(128+20*j+i));
+  put16(r+30,(uint16_t)(192+i));put16(r+32,(uint16_t)(80+i));
+  for(unsigned j=0;j<17;++j)put16(r+34+2*j,(uint16_t)(100+25*j+10*i));
+  r=ee_wire+4+430*i+12;r[1]=r[2]=r[3]=1;
+  put16(r+4,(uint16_t)(16000+100*i));put16(r+6,(uint16_t)(8000+100*i));
+  r[8]=(uint8_t)(16+i);r[9]=(uint8_t)(24+i);put16(r+10,600);put16(r+12,400);
+  for(unsigned j=0;j<3;++j)put32(r+14+4*j,10000+10000*j+100*i);
+  for(unsigned j=0;j<4;++j)put16(r+26+2*j,(uint16_t)(32768+10*i+10*j));
+  for(unsigned j=0;j<192;++j)put16(r+34+2*j,(uint16_t)(1000+10*i+j));
+  for(unsigned j=0;j<6;++j)put16(bpc_wire+8+24*i+12+2*j,(uint16_t)(50+10*i+j));
+  put16(cnf_wire+4+20*i+12,91);put16(cnf_wire+4+20*i+14,13);put16(cnf_wire+4+20*i+16,128);
+ }
+}
+static void gain_mapping_tests(void)
+{
+ const isp_pipeline_block_set_t saved=n.package.pipeline;
+ assert_gain_mapping(&n,256,&p); /* startup uses package values, not csrw */
+ assert(p.iq.noise.manual_variance==400 && p.iq.noise.variance_scale_q8==384 && p.iq.noise.blend_q8==192);
+ assert(p.iq.ee.alpha_q15==16384 && p.iq.ee.beta_q15==8192 && p.iq.bpc.threshold[0]==77 && p.iq.bpc.threshold[1]==402);
+ install_gain_fixture(&n);
+ static const uint32_t gains[]={256,281,320,384,397,512,1024,65536};
+ for(unsigned i=0;i<sizeof(gains)/sizeof(gains[0]);++i) {
+  assert(native_gain_iq(&n,gains[i],&p));assert_gain_mapping(&n,gains[i],&p);
+  if(gains[i]==384) {
+   assert(p.iq.noise.manual_variance>400 && p.iq.noise.manual_variance<500);
+   assert(p.iq.ee.alpha_q15>16000 && p.iq.ee.alpha_q15<16100);
+   assert(p.iq.bpc.threshold[0]>50 && p.iq.bpc.threshold[0]<60);
+  }
+ }
+ /* Enabled old-schema CNF must preserve authored MAS EPS, never infer it. */
+ cnf_wire[0]=1;p.iq.cnf.enabled=1;p.iq.cnf.mas_valid=1;p.iq.cnf.updated=1;p.iq.cnf.gf_eps=321;
+ assert(native_gain_iq(&n,384,&p));assert(p.iq.cnf.enabled && p.iq.cnf.gf_eps==321);
+ assert(!p.iq.cnf.chroma_threshold && !p.iq.cnf.luma_threshold && !p.iq.cnf.blend_q8);
+ p.iq.cnf.mas_valid=0;assert(!native_gain_iq(&n,384,&p));
+ cnf_wire[0]=0;assert(native_gain_iq(&n,384,&p));assert(!p.iq.cnf.enabled && p.iq.cnf.gf_eps==321);
+ isp_pipeline_block_view_t *bpc=mutable_block(&n,ISP_PIPELINE_BPC);
+ put16(bpc_wire+204,2);put16(bpc_wire+206,3);assert(!native_gain_iq(&n,256,&p)); /* duplicate */
+ put16(bpc_wire+204,1);put16(bpc_wire+206,2);assert(!native_gain_iq(&n,256,&p)); /* unsorted */
+ put16(bpc_wire+204,WIDTH);assert(!native_gain_iq(&n,256,&p)); /* outside frame */
+ put16(bpc_wire+4,FX1_ISP_IQ_BPC_MAX_POINTS);bpc->size=200+4*FX1_ISP_IQ_BPC_MAX_POINTS;
+ for(unsigned i=0;i<FX1_ISP_IQ_BPC_MAX_POINTS;++i) {put16(bpc_wire+200+4*i,(uint16_t)i);put16(bpc_wire+202+4*i,0);}
+ assert(native_gain_iq(&n,256,&p));assert_gain_mapping(&n,256,&p);
+ put16(bpc_wire+4,FX1_ISP_IQ_BPC_MAX_POINTS+1);bpc->size+=4;assert(!native_gain_iq(&n,256,&p));
+ n.package.pipeline=saved;fpga_profile(&p);assert(native_init(&n,&p));
+ puts("PASS gain IQ: all NR/EE/BPC fields and LUTs, real gain-gap interpolation, CNF MAS fallback/off, factory ordering/bounds/max, profile valid+geometry");
+}
 int main(void)
 {
- fpga_profile(&p);assert(native_init(&n,&p));
+ fpga_profile(&p);p.iq.bpc.enabled=1;assert(native_init(&n,&p));
+ assert(!p.iq.bpc.enabled);
+ const isp_pipeline_block_view_t *bpc=isp_pipeline_block_find(&n.package.pipeline,ISP_PIPELINE_BPC);
+ isp_bpc_setting_t bpc_setting;
+ assert(isp_iq_bpc_setting(bpc,256,WIDTH,HEIGHT,&bpc_setting)==ISP_OK);
+ assert(!bpc_setting.enabled && !bpc_setting.color_threshold_enable && !bpc_setting.factory_enable);
+
  printf("PACKAGE schema=%u AEC_rev=%u pipeline=%u struct=%zu\n",n.package.tuning.version,n.package.tuning.aec_extended.revision,n.package.pipeline.count,sizeof(isp_package_t));
  printf("STARTUP lines=%u native_gain=%u assumed_gain=%u EI_q16=%d line_length=%u pclk=%llu\n",n.initial.exposure_lines,n.startup_native_gain,n.initial.analog_gain_q8,n.startup_ei,n.package.sensor_mode.line_length_pck,(unsigned long long)n.package.sensor_mode.pixel_clock_hz);
  assert(n.initial.exposure_lines==1026 && n.startup_native_gain==256 && n.initial.analog_gain_q8==256);
  assert(n.package.tuning.aec_extended.start_exposure_index_q16_16==200*65536);
  assert(p.statistics.ae_oe==3744 && p.statistics.awb_oe==3744 && p.statistics.ae_source==0);
  assert(fx1_isp_iq_valid(&p));
+ gain_mapping_tests();
  uint32_t anchor=0;bool have=false;
  assert(!native_due(100,&anchor,&have));
  for(unsigned i=101;i<108;++i)assert(!native_due(i,&anchor,&have));
@@ -64,7 +185,9 @@ int main(void)
   a.global.sum=(uint64_t)WIDTH*HEIGHT*raw;
   for(unsigned z=0;z<256;++z)a.zones[z].sum=a.zones[z].count*raw;
   memset(a.histogram,0,sizeof(a.histogram));a.histogram[raw/64u]=WIDTH*HEIGHT;
+  p.iq.bpc.enabled=1; /* Default package disables BPC; live update follows package. */
   assert(native_process(&n,&a,&w,&p));
+  assert_gain_mapping(&n,256,&p);
   assert(n.proposed.exposure_lines!=initial.exposure_lines || n.proposed.analog_gain_q8!=256);
   assert(n.ae.have_previous_lux);
   assert(n.input_lines==initial.exposure_lines && n.input_gain==256 && n.target==50);
