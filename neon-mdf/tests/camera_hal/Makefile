@@ -16,7 +16,7 @@ ISP_SRC := host/model/host_isp.c host/model/host_isp_caps.c host/model/host_isp_
 SESSION_SRC := $(RT)/src/camera_runtime.c $(RT)/src/camera_config.c $(RT)/src/camera_events.c \
   $(RT)/src/camera_scheduler.c $(RT)/src/camera_buffers.c $(RT)/src/camera_history.c $(RT)/src/camera_recovery.c $(RT)/src/camera_profiles.c
 CLAIM_SRC := $(DRV)/isp/platform/common/neon_isp_claim.c
-TESTS := $(BUILD)/test_camera_pipeline_lifecycle $(BUILD)/test_camera_pipeline $(BUILD)/test_camera_csi_stream $(BUILD)/test_host_isp_model $(BUILD)/test_ftel_isp_contract $(BUILD)/test_camera_session $(BUILD)/test_fx1_camera_irq $(BUILD)/test_camera_freertos $(BUILD)/test_camera_stats $(BUILD)/test_camera_profiles $(BUILD)/test_camera_controls
+TESTS := $(BUILD)/test_camera_yuv_convert $(BUILD)/test_camera_pipeline_lifecycle $(BUILD)/test_camera_pipeline $(BUILD)/test_camera_csi_stream $(BUILD)/test_host_isp_model $(BUILD)/test_ftel_isp_contract $(BUILD)/test_camera_session $(BUILD)/test_fx1_camera_irq $(BUILD)/test_camera_freertos $(BUILD)/test_camera_stats $(BUILD)/test_camera_profiles $(BUILD)/test_camera_controls
 
 $(BUILD)/test_camera_session: test_camera_session.c test_common.h $(SESSION_SRC) $(CLAIM_SRC) $(wildcard $(RT)/include/*.h) $(RT)/src/camera_internal.h $(DRV)/isp/neon_isp_session.h $(DRV)/isp/neon_isp_claim.h | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ test_camera_session.c $(SESSION_SRC) $(CLAIM_SRC)
@@ -101,3 +101,12 @@ $(BUILD)/test_native_isp: fx1_native_isp_probe.c native_isp_bins.S $(NATIVE_ADAP
 	  -DNEON_CAMERA_NATIVE_HOST_TEST=1 -ffunction-sections -fdata-sections -Wl,--gc-sections \
 	  -o $@ fx1_native_isp_probe.c native_isp_bins.S $(NATIVE_ADAPTER_SRC) $(RT)/src/camera_jobs.c $(RT)/src/camera_stats.c $(FX1_IQ_SRC) \
 	  $(NATIVE_HOST_LIB_DIR)/libisp_sdk.a $(NATIVE_HOST_LIB_DIR)/libisp_3a.a $(NATIVE_HOST_LIB_DIR)/libisp_iq.a
+
+# Pure CPU conversion: no device, MMIO, RTOS or encoder required.
+CAMERA_CONVERT_SRC := $(RT)/conversions/neon_camera_yuv_convert.c
+$(BUILD)/test_camera_yuv_convert: test_camera_yuv_convert.c $(CAMERA_CONVERT_SRC) $(RT)/conversions/neon_camera_yuv_convert.h | $(BUILD)
+	$(CC) $(CFLAGS) -I$(RT)/conversions -o $@ test_camera_yuv_convert.c $(CAMERA_CONVERT_SRC)
+
+.PHONY: test-convert
+test-convert: $(BUILD)/test_camera_yuv_convert
+	$(BUILD)/test_camera_yuv_convert

@@ -1,5 +1,8 @@
 # DDR scalar replay + AEC/AWB statistics
 
+Các đường dẫn `image/...` trong phần bằng chứng lịch sử bên dưới là thư mục
+ngoài repo của các lượt chạy gốc; dữ liệu ảnh/log đó không được commit cùng mã nguồn.
+
 Một camera owner/service, ABI 2. Bốn input RAW và bốn output NV12 có ownership riêng;
 application submit batch trước chờ DONE, collect terminal input results và return output
 leases. START/STOP một lần cho nhiều frame. Table consumers tắt. Statistics của baseline
@@ -7,6 +10,7 @@ scalar bật AEC/AWB grids 16×16 (AF tắt); không dispatch 3A hoặc full IQ.
 
 ```sh
 cmake --preset FX1 -B /tmp/fx1-camera-runtime-cross \
+  -DFX1_IMAGE_YUV_CONVERT=OFF \
   -DFX1_IMAGE_WIDTH=2688 -DFX1_IMAGE_HEIGHT=1520 -DFX1_IMAGE_FRAME_COUNT=5 \
   -DFX1_IMAGE_INPUT_CROP=ON -DFX1_IMAGE_STATISTICS_INFLIGHT=1 \
   -DFX1_IMAGE_ARCHIVE_FIRST_FRAME=ON
@@ -15,7 +19,7 @@ cmake --build /tmp/fx1-camera-runtime-cross
 
 Preload input hợp lệ tại `0x81000000 + slot*0x00800000`; output tại
 `0x88000000 + slot*0x00800000`, UV offset `0x00400000`. Default 2688×1520,
-RAW12 unpacked LE16; bốn RAW slots cần dữ liệu thật trước SUBMIT. Replay không biết
+RAW12 unpacked LE16 của nhánh chẩn đoán OFF; bốn RAW slots cần dữ liệu thật trước SUBMIT. Replay không biết
 capture time nên giữ validity false.
 
 `FX1_CAMERA_IRQ_PORT_PROBE=ON` chỉ build thêm `fx1_camera_irq_port_probe.elf`
@@ -45,7 +49,7 @@ Lượt A 02/12/2026: VP PASS đủ 5 frame, active 2686×1518, stride 2688,
 IDMA 40.857.600 byte / ODMA 30.580.110 byte, không lỗi/outstanding. Tất cả 340
 component file hashes giữ nguyên. `ALGORITHM_PIPELINE_CONFIGURED=0` và
 `STATISTICS_CAPTURE_MASK=0`: đây là scalar data-path test, không thực thi AE/AWB/IQ.
-Ảnh/log/report ở `/home/hieurose/Neon_fx1/image/A_ddr_crop_5frame_20261202/`.
+Ảnh/log/report ở `image/A_ddr_crop_5frame_20261202/`.
 
 ## AEC/AWB statistics đã bật — 02/12/2026
 
@@ -74,7 +78,7 @@ Kết quả A/5 frame:
   Không được dùng riêng counter này để kết luận không mất statistics.
 
 Ảnh paced mới và cả log PASS/FAIL nằm ở
-`/home/hieurose/Neon_fx1/image/A_ddr_crop_statistics_20261202/`.
+`image/A_ddr_crop_statistics_20261202/`.
 `tools/verify_statistics.py <result-dir> <RAW>` kiểm lại identities, populations,
 AEC sum/count/UE/OE/64 bins và AWB RGB/cells từ dữ liệu gốc.
 Các kết quả statistics tắt ở mục trên là lượt trước khi bật statistics.
@@ -82,7 +86,8 @@ Các kết quả statistics tắt ở mục trên là lượt trước khi bật
 ## Full native AE/AWB → IQ → APPLY với A populations
 
 `Src/algorithm_replay.c` là bài full-algorithm replay riêng. Build bằng
-`FX1_IMAGE_ALGORITHM_ASSETS_DIR=<validated-assets>`, `FX1_IMAGE_FRAME_COUNT=5`,
+`FX1_IMAGE_YUV_CONVERT=OFF`, `FX1_IMAGE_ALGORITHM_ASSETS_DIR=<validated-assets>`,
+`FX1_IMAGE_FRAME_COUNT=5`,
 `FX1_IMAGE_WIDTH=2688`, `FX1_IMAGE_HEIGHT=1520`, `FX1_IMAGE_INPUT_CROP=ON`.
 Assets handoff chứa `sensor.bin`, `tuning.bin`, `a_populations.h`; không có build,
 include hoặc copy dependency sang producer. Không dùng production IMX274 mode
@@ -114,7 +119,137 @@ Kết quả 02/12/2026, component 340 files giữ nguyên:
   DMA lỗi=0/outstanding=0 và STOP drained. Không FPGA/sensor acceptance.
 
 Ảnh và evidence đầy đủ tại
-`/home/hieurose/Neon_fx1/image/A_full_native_ue_oe_20261202/`, gồm `paced/`,
+`image/A_full_native_ue_oe_20261202/`, gồm `paced/`,
 `batch4/`, `assets/`, `resident0-failure/`, report.json và report.md.
 PNG full-range BT.601; không dùng converter limited-range của scalar runner.
 Command VP của từng lượt ở command.txt; đầu vào là A RAW10-left >>4 thành RAW12.
+
+
+## Convert NV12 sang I420 bằng CPU cho demo
+
+Demo hiện mặc định `FX1_IMAGE_YUV_CONVERT=ON`: mọi frame đã ACQUIRE phải qua
+bộ convert tại `neon-mdf/components/neon_camera_runtime/conversions` trước khi
+RETURN. Người chạy không cần bật convert riêng theo từng frame. Các cập nhật native
+IMX274, kiểm tra statistics và thư viện 3A/IQ của nhánh hiện tại vẫn được giữ.
+Không dùng lại cấu hình thư viện FPT của bản demo cũ.
+
+```text
+RAW DDR → ISP → ODMA ghi Y và UV vào DDR
+  → ACQUIRE → CPU giữ nguyên Y, tách UV thành U/V → RETURN → STOP
+```
+
+Bước convert chạy trong task ứng dụng, sau khi nhận output hoàn thành và trước
+khi trả frame. Nếu convert thất bại, example báo lỗi và không công bố frame đó là I420; không
+tự bỏ qua convert để chuyển tiếp NV12. Bộ convert không thao tác CSR hoặc gọi
+H.264. Y hiển thị dùng chung
+địa chỉ ISP đã ghi; CPU vẫn đọc/ghi chroma. Log mẫu được lưu vào RAM và in sau STOP.
+
+Từ thư mục gốc repository, dùng compiler RISC-V đã có trong PATH:
+
+```sh
+cmake --preset FX1 -S examples/FX1_ISP_Image \
+  -B examples/FX1_ISP_Image/build/yuv-convert \
+  -DFX1_IMAGE_YUV_CONVERT=ON -DFX1_IMAGE_INPUT_CROP=ON \
+  -DFX1_IMAGE_WIDTH=66 -DFX1_IMAGE_HEIGHT=66 \
+  -DFX1_IMAGE_FRAME_COUNT=8 -DFX1_IMAGE_STATISTICS_INFLIGHT=1
+cmake --build examples/FX1_ISP_Image/build/yuv-convert --target fx1_isp_image -j4
+```
+
+Có thể đặt `TOOLCHAIN_PREFIX` và `NEON_MDF_PYTHON3` theo môi trường build đã có.
+Với BGGR CROP, đầu vào 66×66 cho ảnh 64×64, RAW stride 144 và output stride 64.
+Bản mới kiểm đủ 16 hàng statistics AEC; ảnh 64×50 của lượt demo cũ tạo hàng AEC
+rỗng nên không dùng làm cấu hình replay mới. Bộ convert C vẫn hỗ trợ ảnh 64×50
+và các trường hợp đệm được kiểm trong bài test CPU.
+Tùy chọn convert chỉ dùng `Src/main.c`; không kết hợp với
+`FX1_IMAGE_ALGORITHM_ASSETS_DIR`.
+
+Demo mặc định giới hạn một input đang xử lý để kiểm đủ statistics từng frame;
+đây là cấu hình kiểm chứng, chưa phải nghiệm thu throughput/FPS.
+Build mới mặc định dùng ảnh hữu ích 1920×1080: đầu vào PAD 1920×1080 hoặc BGGR
+CROP 1922×1082. Có thể truyền W/H tường minh như ví dụ 66×66 phía trên.
+Không tự resize ảnh lớn về 1920; geometry không phù hợp sẽ bị từ chối.
+Cache CMake cũ giữ giá trị đã cấu hình: khi nâng cấp build cũ, truyền
+`-DFX1_IMAGE_YUV_CONVERT=ON` và W/H phù hợp một lần, hoặc dùng thư mục build mới.
+
+`-DFX1_IMAGE_YUV_CONVERT=OFF` dành riêng cho chẩn đoán NV12 trước đây, không phải
+đường demo I420. Nhánh OFF giữ nguyên cách tính stride, buffer và archive của
+bản upstream; build OFF mới mặc định 2688×1520 như trước. Chọn nguồn DDR/STREAM
+và chuyển đổi định dạng đầu ra là hai quyết định độc lập.
+
+Chuẩn bị RAW12 BGGR thực tế, mỗi mẫu một uint16 little-endian, tại
+`examples/FX1_ISP_Image/data/input.isp16`. Ví dụ lấy ROI từ ảnh 2688×1520:
+
+```sh
+python3 examples/FX1_ISP_Image/tools/run_yuv_convert.py \
+  examples/FX1_ISP_Image/build/yuv-convert/fx1_isp_image.elf \
+  examples/FX1_ISP_Image/data/input.isp16 \
+  --source-width 2688 --source-height 1520 --crop-x 1000 --crop-y 500 \
+  --width 66 --height 66 --input-format raw12 \
+  --result examples/FX1_ISP_Image/build/yuv-convert-results
+```
+
+Runner mặc định dùng VP tại `VP/vp/bin/VP_FX1_V3.0/fx1_soc`; đổi bằng `--vp` khi
+cần. Thư mục kết quả phải mới. ROI phải bắt đầu ở tọa độ chẵn để giữ Bayer BGGR;
+không thay capability hoặc nguồn ảnh để ép VP PASS. Dùng CROP tường minh khi VP
+không có INPUT_PAD. Có thể dùng `--summarize-only` để đọc lại một lượt đã chạy.
+
+Log `vp.log` in chuỗi YUV ở hệ thập phân 0..255:
+
+- `NV12_BEFORE_Y`, `NV12_BEFORE_UV`: pixel ISP trước convert.
+- `I420_AFTER_Y`, `I420_AFTER_U`, `I420_AFTER_V`: pixel sau convert.
+- Y trước/sau phải giống nhau; U là byte chẵn và V là byte lẻ của UV nguồn.
+- `Y_SHARED=1`, hash Y trước/sau bằng nhau, `UV_MISMATCHES=0`,
+  `PADDING_MISMATCHES=0`, `PLANAR_CHECK_OK=1`, `CONVERT_GUARD_OK=1`.
+- `YUV_CONVERT_RESULT=PASS`; bài kiểm tra statistics hiện có vẫn phải PASS.
+
+Runner đối chiếu log từng frame, toàn bộ U/V và hàng đệm trong dump cuối mỗi slot,
+cùng 64 byte canary sau vùng planar. Kết quả gồm `report.md`, `report.json`,
+`run.json`, `vp.log`, `output.nv12`, `output_visible.i420`, `output_coded.i420` và
+các buffer dump. Thời gian có chẩn đoán bao gồm hash/đối chiếu toàn ảnh, không phải
+benchmark thuần convert.
+
+Y tại `0x88000000 + slot*0x00800000`; UV nguồn tại `Y + 0x00400000`.
+Nửa đầu slot dành cho `[Y có đệm][U][V]`, không chồng lấn UV nguồn.
+Đây là phân vùng của example DDR này; module nhận địa chỉ do bên gọi cung cấp.
+
+### Test trên CPU, không cần VP
+
+```sh
+make -C neon-mdf/tests/camera_hal test-convert
+./neon-mdf/tests/camera_hal/build/test_camera_yuv_convert \
+  frame_1920x1080.nv12 1920 1080 \
+  neon-mdf/tests/camera_hal/build/frame_1920x1088.i420
+```
+
+Lệnh thứ hai dùng file ảnh NV12 có trong bản checkout hiện tại; có thể thay bằng
+file NV12 đóng gói liên tục của mình. Đầu ra lưu 1920×1088, giữ ảnh hữu ích 1920×1080.
+Xem [README bộ convert](../../neon-mdf/components/neon_camera_runtime/conversions/README.md)
+để chạy so sánh ảnh Y4M, in log hoặc biên dịch trực tiếp bằng compiler C.
+
+### Kiểm chứng khi tích hợp lại ngày 07/12/2026
+
+- Bộ test convert: 545 checks, 0 failures; toàn bộ 12 suite camera: 7597 checks, 0 failures.
+- File NV12 1920×1080 trong checkout → I420 coded 1920×1088: 14 checks, 0 failures;
+  đối chiếu độc lập toàn bộ byte Y/U/V và các hàng đệm khớp.
+- Foreman 352×288: Y/U/V khác 0 byte và ảnh RGB khác 0 pixel.
+- Cross-build RV32 và VP RAW DDR → ISP → CPU convert: PASS 8 frame 64×64 qua 4 slot,
+  đồng thời các kiểm tra statistics hiện có PASS. Chưa chạy H.264 hoặc FPGA.
+
+### Phạm vi và cách gỡ bỏ
+
+Module được khôi phục vào runtime và example DDR. Example bare-metal
+`FX1_ISP_FPGA_UART` mới vẫn có bố trí NV12 Y/UV liền nhau; không gọi convert trực
+tiếp trên vùng này vì UV nguồn chồng vùng đích planar. Khi nối vào luồng đó cần
+bố trí lại UV nguồn ngoài toàn bộ vùng I420, giữ output slot đến khi các bên đọc
+xong và cập nhật consumer theo coded geometry. Không coi output NV12 hiện tại
+là planar hoặc zero-copy toàn frame.
+
+H.264/VPU/NPU chưa được gọi trong bài test này. Khi bàn giao encoder thực, cần
+clean cache cho DMA, cấu hình crop cho các hàng đệm và chỉ RETURN sau khi encoder
+cùng các bên đọc đã hoàn thành. Nền tảng có cache phải cung cấp cache hooks đúng.
+
+Để tháo demo, tắt `FX1_IMAGE_YUV_CONVERT`, rồi bỏ hai file helper
+`yuv_convert_demo.c/.h`, hai runner và nhánh CMake tương ứng. Module C/H, target
+`neon_mdf::camera_yuv_convert` và bài test CPU cũng được tách riêng để có thể gỡ.
+File build, ảnh RAW/NV12/I420/Y4M, log và kết quả test không được thêm vào commit;
+chỉ commit mã nguồn, cấu hình build, `.gitignore` và README.

@@ -59,3 +59,15 @@ sdkconfig.old
 /vscode-extension/*.vsix
 /examples/FX1_*/build/
 /examples/ETH_Loopback/build/
+
+# Local camera conversion fixtures, raw captures and generated planar frames.
+# Keep tuning/package .bin/.json and source archives eligible for versioning.
+*.nv12
+*.nv21
+*.i420
+*.yuv
+*.y4m
+*.isp16
+/examples/FX1_ISP_Image/data/
+/examples/FX1_ISP_Image/yuv-convert-results*/
+/neon-mdf/tests/camera_hal/data/
