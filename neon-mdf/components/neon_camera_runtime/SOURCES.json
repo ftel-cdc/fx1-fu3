@@ -1,0 +1,342 @@
+[
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/algorithms/3a/aec.c",
+    "copy": "algorithms/isp_3a/algorithms/3a/aec.c",
+    "sha256": "f49f6d66d7403b33692523683c44ec36119addc70a66b9544caf04029df2b21b"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/algorithms/3a/af.c",
+    "copy": "algorithms/isp_3a/algorithms/3a/af.c",
+    "sha256": "2f2651a9a0c5fc2bffa9670f99b81d2e886704dee789fe225530958b652e68d1"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/algorithms/3a/awb.c",
+    "copy": "algorithms/isp_3a/algorithms/3a/awb.c",
+    "sha256": "540283a1efbc638ac84f0a6c0e37c555079d04411f37024a8230c4fe2b762c9b"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/algorithms/3a/stats.c",
+    "copy": "algorithms/isp_3a/algorithms/3a/stats.c",
+    "sha256": "7cdaa2d74f3163426dcded9807b7ce1d0e5670c4666742824aad2cad63750123"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/algorithms/iq.c",
+    "copy": "algorithms/isp_3a/algorithms/iq.c",
+    "sha256": "6145c0ce289c70397fbd3ef429387ec59e0f22491f63072cfcb82d37c9e1e840"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/algorithms/iq_interpolation.c",
+    "copy": "algorithms/isp_3a/algorithms/iq_interpolation.c",
+    "sha256": "879a7b2d0156393373e37dea7b382506c1771acd2a55e6c3f4df55c04f142106"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/core/isp_bin.c",
+    "copy": "algorithms/isp_3a/core/isp_bin.c",
+    "sha256": "eff586476188798457ee3a51bf46bf25cef3c2edfb718193c714ae3a12523b5e"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/core/isp_sdk.c",
+    "copy": "algorithms/isp_3a/core/isp_sdk.c",
+    "sha256": "dbd97b4745225798e0dbd93c00bc9edf2027d0f155806c295c8ac51a580c0379"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/ftel_isp_hal.h",
+    "copy": "algorithms/isp_3a/include/isp/ftel_isp_hal.h",
+    "sha256": "313e8ec229ef73f084378ef3c851f7491315c5a09e2cd966268957d95b5e9421"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/ftel_isp_v1.h",
+    "copy": "algorithms/isp_3a/include/isp/ftel_isp_v1.h",
+    "sha256": "4c8b4df7f60aa2ba601c9a63c949608dbfd2bacfdf1b0c600186674577ad09bb"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/ftel_isp_v1_regs.h",
+    "copy": "algorithms/isp_3a/include/isp/ftel_isp_v1_regs.h",
+    "sha256": "c448257b9d0c52929aee1c8a9d83d5f12e522fd8823e04b3c924f1a0ed97b4c1"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/common/ftel_isp_common.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/common/ftel_isp_common.h",
+    "sha256": "2654a924436e8004bc9fbcb52cd206ffe7e7e1441a8265817eb31604a21ee73d"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/io/dma/ftel_isp_dma.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/io/dma/ftel_isp_dma.h",
+    "sha256": "3691aa20939e8867e4b8d367d438d954a9c00e53d60d4ac7657d73bf3bbe50c2"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/io/output/ftel_isp_output.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/io/output/ftel_isp_output.h",
+    "sha256": "8c44a86f2e606b3c9b8843b3662b92add6d2ba6e72fca3a99143b433e42137c3"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/blc/ftel_isp_blc.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/blc/ftel_isp_blc.h",
+    "sha256": "78e2ae7bba7701574a50424453cfcd9060392a0fac5d100049ce1c77df5a979d"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/bpc/ftel_isp_bpc.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/bpc/ftel_isp_bpc.h",
+    "sha256": "7ee0cd7d92b5558d7d5ee67c28a6a84a8a1d38b35a828441d7c11b0b254e370b"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/ccm/ftel_isp_ccm.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/ccm/ftel_isp_ccm.h",
+    "sha256": "507f107e3b198a5c36e94cf73b6e990e3dde92c96dc129fcb018bbd8198319a7"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/cnf/ftel_isp_cnf.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/cnf/ftel_isp_cnf.h",
+    "sha256": "ecbbbdf3cec5a60984a40d57482218d687173be77c6bf36d65473b25ca528dee"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/csc/ftel_isp_csc.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/csc/ftel_isp_csc.h",
+    "sha256": "8ed3a355a6537245237871766dbe31f40ff5d0ce8fe51c6e05d8c939a254dc50"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/demosaic/ftel_isp_demosaic.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/demosaic/ftel_isp_demosaic.h",
+    "sha256": "bd64eced40dad261a2bbd1867d2deb20fe7e56d84edb48dbe0fb895b14a0c0de"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/dg/ftel_isp_dg.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/dg/ftel_isp_dg.h",
+    "sha256": "2a4a3e4e5659a962fbc20047e847e773e88969e6384a5f9339457d44194d509b"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/ee/ftel_isp_ee.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/ee/ftel_isp_ee.h",
+    "sha256": "95da52bf7c58bd2a7407d2fe58e59e4f49f30e103fa1a00dee5adbb3f72a8d58"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/ftel_isp_init.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/ftel_isp_init.h",
+    "sha256": "f8d16fedaebb5fdb9b9e5b01889243539a345635c6f0ccf8150b7b048731a5b6"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/ftel_isp_stream.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/ftel_isp_stream.h",
+    "sha256": "561b336e8c45f4e8bf753d14c4a2d9e10d55b6e30c301d1ffd59ac6585bc4d61"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/gamma/ftel_isp_gamma.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/gamma/ftel_isp_gamma.h",
+    "sha256": "5005f16a43b047ba2938d8b0a95fee8f4d4629d2cfeff7b3817ec74378229806"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/gtm/ftel_isp_gtm.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/gtm/ftel_isp_gtm.h",
+    "sha256": "ce2f512293a67fbb1570cc248a3fd55c0aa2a9f2e1251c5350ac71e608757302"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/ifmt/ftel_isp_ifmt.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/ifmt/ftel_isp_ifmt.h",
+    "sha256": "dec203f12c07d4457035597fbc0db2105d63a8abf27250a9ba381db5b62dd000"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/lsc/ftel_isp_lsc.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/lsc/ftel_isp_lsc.h",
+    "sha256": "0cf3cd00d869d0336c2bbe5776a4ab3221f91e8c4f4c8bbe58231987a75d96fc"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/nr/ftel_isp_nr.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/nr/ftel_isp_nr.h",
+    "sha256": "672264325f5bb3684431b1872e7a1d5ff69410db6ef19e8e6e8e98c6a3d96e6b"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/pipeline/wb/ftel_isp_wb.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/pipeline/wb/ftel_isp_wb.h",
+    "sha256": "0e83cefffa7012e203b0209deb1ffa336d6366458baf00fb1c21ebaabf8d30bc"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/stats/aec/ftel_isp_aec.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/stats/aec/ftel_isp_aec.h",
+    "sha256": "4500fe83dbe47e87a04e979459799af0a82e1e8533406d50080fc7994bd1c317"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/stats/af/ftel_isp_af.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/stats/af/ftel_isp_af.h",
+    "sha256": "1224d367771f69922ef2e88dc7ba30334004d479342627c7dca6161708cb5e9b"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/stats/awb/ftel_isp_awb.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/stats/awb/ftel_isp_awb.h",
+    "sha256": "fd8ce0134dcdb2671b6f934ef0a1adb042831aaabc7a082e3888be867321674d"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/hal/ftel_isp_v1/stats/ftel_isp_3a.h",
+    "copy": "algorithms/isp_3a/include/isp/hal/ftel_isp_v1/stats/ftel_isp_3a.h",
+    "sha256": "2dc3e9a2b332ece88ee8d20f5b271cfa43971023dba01abbebe87e6c4b0a0682"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_3a.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_3a.h",
+    "sha256": "b49e5f782fefde83d00f0b5ac28a1683e71d0fc8cf1e93da86023923724927bb"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_af.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_af.h",
+    "sha256": "6b8b405d6dd5010d2ce3daaadee9d88f376b6d438b90eccd7e2d144debd8e2fa"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_bin.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_bin.h",
+    "sha256": "8a3879bd067e300ac11fe70755a72430a687ef265a211e01723c325c1a90296c"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_blocks.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_blocks.h",
+    "sha256": "47fa20dae9253a21b7a5536aac690080bb5cf1e359853b3244c331a22806ba2a"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_calibration.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_calibration.h",
+    "sha256": "649880bf204b35765839268262125c47618f070de7aaa57aaab3174381522f6b"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_debug.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_debug.h",
+    "sha256": "5348935df15f74cf5a451d0a31b9b6fa1404edb7ff7775dd79d3f835dfe18b59"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_driver.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_driver.h",
+    "sha256": "1c48f7f3bb6aa2a0f49a8585a9d3d1e8160b568cc9f22e6bd804da53d6e172d7"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_ftel_v1_iq_hwsetting.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_ftel_v1_iq_hwsetting.h",
+    "sha256": "3d41141b70504e2afda186b98e5425ef8e4fc5cb3d13aa0743d95f43a3ac934e"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_hal.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_hal.h",
+    "sha256": "c040897fd9870f62bd8f92905f2d233f66aae6c6f8e0529db07d5f49bf2eb8c3"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_iq.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_iq.h",
+    "sha256": "fd961e363ed46517106d3d2ad402ac211087e08769483ad24b4d9fa172de3e40"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_iq_interpolation.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_iq_interpolation.h",
+    "sha256": "cae95f19cd3a8546f9c9f578c387c8cfd0cbe49ac04b2ec4f87e0dfa4eb68f5c"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_iq_module.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_iq_module.h",
+    "sha256": "9845d259cab832768924ea04f24e691c780fc2d938c443d6612d46e333ff77fe"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_iq_setting.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_iq_setting.h",
+    "sha256": "2a28b2c610f575aba5fa1fae20ae218df332df08c34ceabe9f2516eae32afc9f"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_pipeline.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_pipeline.h",
+    "sha256": "6ca89682c1a2f40d50ac189af3eeffea4da2ca0c02b1d984452762c79ef85ab7"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_profile.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_profile.h",
+    "sha256": "6987608ad13d909157ef6361525abe0a0733e234bfee4b3f08c67d6df641cd24"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_runtime.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_runtime.h",
+    "sha256": "f7db3e88bf0a8381fd2d9219d7844520fef529acc4402be1228ed91ed1ef5cd3"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_sdk.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_sdk.h",
+    "sha256": "6c408336a6314b73c6758ea24d9b6cb5c507b3dce6aa38bc901dbdc871b1b82e"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_sensor_plugin.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_sensor_plugin.h",
+    "sha256": "2cfc2dd52b7535161f9b793f8e55d465f25df07ad42ccf9fe9a6e66fbf57d341"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_stream.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_stream.h",
+    "sha256": "b76f94baedf6c4ea114a2ba5cff371df0dc9f15883dbef95b82b72de96297b1f"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_trigger_interpolation.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_trigger_interpolation.h",
+    "sha256": "25e11204c8022a3cc3c50331e43d1c2806da461ca9e2f712f8980756b4fae47b"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_types.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_types.h",
+    "sha256": "c11b9b3ec442432d887d7d4bdb6e9d580732aa32a42dba249e93cc3e439a0c2e"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/sensors/camx_sensor.h",
+    "copy": "algorithms/isp_3a/include/isp/sensors/camx_sensor.h",
+    "sha256": "f365e1fcfb1d630f41f06b5e290d0e5239fe94f103c46e3bfa41bb769547151f"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/sensors/imx274.h",
+    "copy": "algorithms/isp_3a/include/isp/sensors/imx274.h",
+    "sha256": "5da9fc147ff9b8d3cd4a4ed9475321c788ed12058c8f75f679d23f87928ba51e"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-bpc-256-160-6gyv6_x3/bins/fpt.sensormodule.sony_imx274.bin",
+    "copy": "tuning/imx274/fpt.sensormodule.sony_imx274.bin",
+    "sha256": "2d27aa99ea29d1fb71584c1b6d398443614dbdef5e455405ee637200523bdef5"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-bpc-256-160-6gyv6_x3/bins/fpt.tuned.sony_imx274.bin",
+    "copy": "tuning/imx274/fpt.tuned.sony_imx274.bin",
+    "sha256": "ac5b84e91285d672f8a825651d8f6f4202c247f10991c234a4be6ec9b8ac8d44"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-bpc-256-160-6gyv6_x3/bins/imx274_demo.manifest.json",
+    "copy": "tuning/imx274/imx274_demo.manifest.json",
+    "sha256": "c2e609d165feae7d915d7bcd3099a6d85c39f544e7928179acd81bb9d3c81daf"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-bpc-256-160-6gyv6_x3/compile_commands.json",
+    "copy": "algorithms/isp_3a/build_info/compile_commands.json",
+    "sha256": "ce5f23564de97df7e0a8254793e70e4ae683f5f728b5a2a5c5ef790aad843988"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-bpc-256-160-6gyv6_x3/fx1-softfloat.cmake",
+    "copy": "algorithms/isp_3a/build_info/fx1-softfloat.cmake",
+    "sha256": "7ce557b6262b3aafe294a2757196b5c78e0754a7920e3062489fdf8a3288d3a5"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-bpc-256-160-6gyv6_x3/libisp_3a.a",
+    "copy": "algorithms/isp_3a/lib/fx1/libisp_3a.a",
+    "sha256": "adce116543cf769e52da80908de9b663961c6530753ce509af5d873b7ff02a54"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-bpc-256-160-6gyv6_x3/libisp_iq.a",
+    "copy": "algorithms/isp_3a/lib/fx1/libisp_iq.a",
+    "sha256": "17470e92111a4d2b15002982acec5e7d506b75d77017a17b9bd46dfdee6e2676"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-bpc-256-160-6gyv6_x3/libisp_sdk.a",
+    "copy": "algorithms/isp_3a/lib/fx1/libisp_sdk.a",
+    "sha256": "1bf4ebc3a279fdb53c50b0b24f9c2fe0fc70a874ba42df9e0c495e564ec4e3db"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-bpc-256-160-6gyv6_x3/resolved-inputs.txt",
+    "copy": "algorithms/isp_3a/build_info/resolved-inputs.txt",
+    "sha256": "889a606958d730ce3450ae521262d354a46ce2152256525e4a658be3266b130e"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/runtime/iq_update_manager.c",
+    "copy": "algorithms/isp_3a/runtime/iq_update_manager.c",
+    "sha256": "0c94b7a2e939af1d1f4f00828dcc09b63dd07b7bc61337ee7fd304aab81e4c79"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/runtime/isp_profile_manager.c",
+    "copy": "algorithms/isp_3a/runtime/isp_profile_manager.c",
+    "sha256": "9f55189c9fef96cad8075d2996c0fc33e92719e7a30b33f4d45fc588195a6451"
+  }
+]

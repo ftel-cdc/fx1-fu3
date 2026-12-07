@@ -107,18 +107,18 @@ def main():
                     raise ValueError(f'{name}: expected ELF32 little-endian')
                 elf_type, machine = struct.unpack_from('<HH', member, 16)
                 flags = struct.unpack_from('<I', member, 36)[0]
-                if elf_type != 1 or machine != 243 or flags != 3:
-                    raise ValueError(f'{name}: requires RV32 REL/RVC/ilp32f, machine={machine} flags={flags:#x}')
+                if elf_type != 1 or machine != 243 or flags != 1:
+                    raise ValueError(f'{name}: requires RV32 REL/RVC/ilp32 soft-float, machine={machine} flags={flags:#x}')
             if readelf and nm:
                 attributes = subprocess.check_output([readelf, '-A', str(path)], text=True)
                 arch = re.findall(r'Tag_RISCV_arch:\s*"([^"]+)"', attributes)
                 if len(arch) != len(members):
                     raise ValueError('every object must declare RISC-V ISA attributes')
-                expected = {'m', 'a', 'f', 'c', 'zicsr', 'zifencei'}
+                expected = {'m', 'c', 'zicsr', 'zifencei'}
                 for value in arch:
                     parts = value.split('_')
                     extensions = {re.sub(r'\d+p\d+$', '', x) for x in parts[1:]}
-                    if not re.fullmatch(r'rv32i\d+p\d+', parts[0]) or not expected <= extensions or extensions - expected - {'zmmul', 'zaamo', 'zalrsc', 'zca', 'zcf'}:
+                    if not re.fullmatch(r'rv32i\d+p\d+', parts[0]) or not expected <= extensions or extensions - expected - {'zmmul', 'zca'}:
                         raise ValueError(f'unsupported FX1 ISA: {value}')
                 symbols = subprocess.check_output([nm, '-g', '--defined-only', str(path)], text=True)
                 exported = set(re.findall(r'^\s*[0-9a-fA-F]+\s+[A-Za-z]\s+(\S+)$', symbols, re.M))

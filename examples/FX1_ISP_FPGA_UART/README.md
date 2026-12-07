@@ -263,19 +263,18 @@ Chưa xác minh metadata cùng ảnh trên FPGA thật.
 
 ## Native: SDK rebuilt, gain IQ
 
-Bản native hiện dùng các `.bin` IMX274 và `libisp_3a.a`, `libisp_iq.a`, `libisp_sdk.a`
-được build trong SDK tại `out/imx274-fx1-softfloat-bpc-off` rồi chép vật lý vào
-`native_sdk/out/imx274-fx1-softfloat`. Đây là file thường, không phải symlink hoặc
-hardlink. Makefile chỉ lấy package/header/archive từ bản copy trong repo;
-không cần truy cập cây SDK để build lại native. SDK gọi thư viện 3A là
-`libisp_3a.a`, không có định dạng đuôi `.3a` riêng.
+Bản native dùng package IMX274, headers và ba archive `libisp_3a.a`,
+`libisp_iq.a`, `libisp_sdk.a` được copy vật lý vào
+`neon-mdf/components/neon_camera_runtime`. `Makefile.native` link trực tiếp
+`algorithms/isp_3a/lib/fx1/*.a`, nhúng `tuning/imx274/*.bin` và dùng header/source
+host test trong cùng component. `SOURCES.json`/`PROVENANCE.json` ở component ghi
+nguồn SDK và SHA-256; không cần truy cập cây SDK khi build native.
 
 Native gọi NR 2D, EE/Sharpness, BPC và CNF selector của SDK ở startup và mỗi lần
 IQ live thành công, với cùng `analog_gain_q8=256` (ASSUMED 1×) đang dùng. Không
 feed gain AEC đề xuất vào IQ. BPC không còn ép tắt: enable, sáu threshold và
 factory coordinates theo package. NR 2D cũng theo enable/mode từ package; EE
-map đầy đủ flag, radial controls và bốn LUT. Với package hiện tại NR 2D/BPC/CNF
-tắt, EE bật; nối thuật toán không tự đổi enable trong tuning.
+map đầy đủ flag, radial controls và bốn LUT. Với package hiện tại NR 2D/CNF tắt, BPC bật (256/160), EE bật; nối thuật toán không tự đổi enable trong tuning.
 
 CNF schema cũ không mô tả MAS v1.07 guided-filter EPS: SDK CNF disabled thì tắt;
 SDK legacy enabled thì giữ enable và MAS controls hợp lệ sẵn có từ `.csrw`.

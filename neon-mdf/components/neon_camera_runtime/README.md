@@ -31,24 +31,26 @@ tuning/imx274/
   fpt.tuned.sony_imx274.bin
 ```
 
-Producer có RV32 ở `out/imx274-fx1-libs`; `build/imx274-demo` và
-`out/imx274-clean-build` chứa host x86-64. Theo yêu cầu mới, ba firmware archives
-được cross-build lại từ source producer hiện tại với toolchain FX1/GCC 15.2.0,
-Release, `rv32imafc_zicsr_zifencei`, `ilp32f`; output build ở `/tmp`, source producer
-không sửa. Chỉ build targets `isp_3a`, `isp_iq`, `isp_sdk`, không build sensor plugin,
-HAL hoặc runtime. Năm public headers cùng source và hai bins từ `build/imx274-demo/bins`
-được bàn giao một lần sang receiver. Không có producer include path, symlink,
-add_subdirectory, import, copy hook hoặc build dependency trong receiver.
+Bộ handoff hiện tại được rebuild từ `/home/ISP/hieudt101/isp-rtos-sdk_2_12`,
+tuning lấy tại `tuning/imx274_demo`; BPC bật với ngưỡng 256/160. Firmware archives
+sử dụng `rv32imc_zicsr_zifencei`, ABI `ilp32` soft-float. Package, archive, headers
+và source cho host tests được copy vật lý vào component; provenance và SHA-256
+ở `SOURCES.json` và `PROVENANCE.json`. Không có dependency build tới cây SDK.
+
+App `examples/FX1_ISP_FPGA_UART/Makefile.native` dùng headers/source test từ
+`algorithms/isp_3a`, link trực tiếp ba archive trong `algorithms/isp_3a/lib/fx1`
+và nhúng package từ `tuning/imx274`. Link map và audit kiểm tra đúng các đường dẫn
+component này; app không dùng bản `native_sdk` riêng nữa.
 
 SHA-256 của firmware handoff:
 
 | File | SHA-256 |
 |---|---|
-| `libisp_3a.a` | `54e295a0cbdbac6a72b1733f595c7167d1713b04e0f102b9fce497298a08c754` |
-| `libisp_iq.a` | `4f96e7c1bdd38ec5538fc3cd58dce956d88355da5dfdc732373bebdad4708a67` |
-| `libisp_sdk.a` | `edae28f7faeec3fda469d46c80db6809d2d08a84e35ab7419f0de3f55f6ef4e2` |
+| `libisp_3a.a` | `adce116543cf769e52da80908de9b663961c6530753ce509af5d873b7ff02a54` |
+| `libisp_iq.a` | `17470e92111a4d2b15002982acec5e7d506b75d77017a17b9bd46dfdee6e2676` |
+| `libisp_sdk.a` | `1bf4ebc3a279fdb53c50b0b24f9c2fe0fc70a874ba42df9e0c495e564ec4e3db` |
 | `fpt.sensormodule.sony_imx274.bin` | `2d27aa99ea29d1fb71584c1b6d398443614dbdef5e455405ee637200523bdef5` |
-| `fpt.tuned.sony_imx274.bin` | `7cb5e242261be8d41074779d9fc77c096f00873d5576b494e46c52381c924e0b` |
+| `fpt.tuned.sony_imx274.bin` | `ac5b84e91285d672f8a825651d8f6f4202c247f10991c234a4be6ec9b8ac8d44` |
 
 `python3 neon-mdf/tests/camera_hal/tools/audit_native_isp.py` kiểm include closure,
 receiver-local paths, mọi ELF member/ISA/ABI/symbols và in hashes (kể cả headers).

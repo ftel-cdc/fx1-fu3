@@ -4,7 +4,9 @@ MDF := $(abspath ../../neon-mdf)
 DRV := $(MDF)/components/driver
 ISP := $(DRV)/isp/platform/fx1
 ARCH := $(MDF)/arch/RISCV/Device/FTEL/FX1/Include
-V := $(APP)/native_sdk
+COMPONENT := $(MDF)/components/neon_camera_runtime
+V := $(COMPONENT)/algorithms/isp_3a
+PACKAGE := $(COMPONENT)/tuning/imx274
 BUILD ?= $(APP)/build/native-200k
 RISCV_PREFIX ?= /opt/riscv-tools/xpack-riscv-none-elf-gcc-14.2.0-3/bin/riscv-none-elf-
 export TMPDIR := $(BUILD)/tmp
@@ -12,7 +14,7 @@ export PYTHONDONTWRITEBYTECODE := 1
 CFLAGS := -march=rv32imc_zicsr_zifencei -mabi=ilp32 -mcmodel=medany -mno-relax -Os -g -std=c11 -ffreestanding -fno-builtin -fno-pic -fno-pie -msmall-data-limit=0 -ffunction-sections -fdata-sections -Wall -Wextra -Werror -fstack-usage -DNATIVE_TEST -I$(APP) -I$(BUILD) -I$(V)/include -I$(DRV) -I$(ARCH)
 DRIVERS := fx1_isp_backend fx1_isp_irq fx1_isp_profile_txn fx1_isp_stats fx1_isp_iq_loader fx1_isp_iq_tables
 OBJECTS := $(addprefix $(BUILD)/,main.o port.o profile.o native.o startup.o native_bins.o) $(addprefix $(BUILD)/,$(addsuffix .o,$(DRIVERS)))
-LIBS := $(BUILD)/libisp_sdk.a $(BUILD)/libisp_3a.a $(BUILD)/libisp_iq.a
+LIBS := $(V)/lib/fx1/libisp_sdk.a $(V)/lib/fx1/libisp_3a.a $(V)/lib/fx1/libisp_iq.a
 .DEFAULT_GOAL := all
 .PHONY: all check test
 all: $(BUILD)/fx1_isp_fpga_uart_native.bin check
@@ -20,16 +22,14 @@ $(BUILD)/tmp:
 	mkdir -p $@ $(BUILD)/sdk
 $(BUILD)/iq_tables.h: generate_iq.py ../FX1_ISP_Image/profile/profile.csrw | $(BUILD)/tmp
 	/usr/bin/python3 -B $< ../FX1_ISP_Image/profile/profile.csrw $@
-$(BUILD)/%.o: %.c $(BUILD)/iq_tables.h
+$(BUILD)/%.o: %.c $(BUILD)/iq_tables.h Makefile.native
 	$(RISCV_PREFIX)gcc $(CFLAGS) -MMD -MP -c $< -o $@
-$(BUILD)/%.o: $(ISP)/%.c $(BUILD)/iq_tables.h
+$(BUILD)/%.o: $(ISP)/%.c $(BUILD)/iq_tables.h Makefile.native
 	$(RISCV_PREFIX)gcc $(CFLAGS) -MMD -MP -c $< -o $@
 $(BUILD)/%.o: %.S | $(BUILD)/tmp
 	$(RISCV_PREFIX)gcc $(CFLAGS) -c $< -o $@
-# Producer archives were rebuilt in the SDK for rv32imc/ilp32 and physically
-# copied into native_sdk. Firmware consumes only these receiver-local copies.
-$(BUILD)/libisp_%.a: $(V)/out/imx274-fx1-softfloat/libisp_%.a Makefile.native | $(BUILD)/tmp
-	cp $< $@
+$(BUILD)/native_bins.o: $(PACKAGE)/fpt.sensormodule.sony_imx274.bin $(PACKAGE)/fpt.tuned.sony_imx274.bin
+# Link physical handoff archives directly from the camera runtime component.
 $(BUILD)/fx1_isp_fpga_uart_native.elf: $(OBJECTS) $(LIBS) native_app.ld
 	$(RISCV_PREFIX)gcc $(CFLAGS) -nostdlib -nostartfiles -static -Wl,--build-id=none,--no-relax,--gc-sections,-Map,$(BUILD)/fx1_isp_fpga_uart_native.map -Tnative_app.ld $(OBJECTS) -Wl,--start-group $(LIBS) -lgcc -Wl,--end-group -o $@
 $(BUILD)/fx1_isp_fpga_uart_native.bin: $(BUILD)/fx1_isp_fpga_uart_native.elf

@@ -2,6 +2,9 @@
 import hashlib,json,pathlib,re,struct,subprocess,sys
 b=pathlib.Path(sys.argv[1]);prefix=sys.argv[2]
 app=pathlib.Path(__file__).resolve().parent
+component=app.parents[1]/'neon-mdf/components/neon_camera_runtime'
+libdir=component/'algorithms/isp_3a/lib/fx1'
+packages=component/'tuning/imx274'
 
 def run(tool,*args):
     return subprocess.check_output([prefix+tool,*map(str,args)],text=True)
@@ -13,21 +16,25 @@ def audit(path):
     arch=re.findall(r'Tag_RISCV_arch:\s*"([^"]+)"',run('readelf','-A',path))
     assert len(arch)==len(flags), (path,'missing member ISA attributes')
     for a in arch:
-        assert a.startswith('rv32i') and not re.search(r'_(?:f|d|q|zfinx|zdinx)\d',a), (path,a)
+        assert a.startswith('rv32i') and not re.search(r'_(?:a|f|d|q|zfinx|zdinx|za\w*)\d',a), (path,a)
     dis=run('objdump','-d','--no-show-raw-insn',path)
     ops=re.findall(r'^\s*[0-9a-f]+:\s+(\S+)',dis,re.M)
     assert ops and not any(re.match(r'(?:c\.)?(?:f(?:l[wdq]|s[wdq]|add|sub|mul|div|sqrt|sgnj|min|max|cvt|mv|eq|lt|le|class)|amo|lr\.|sc\.)',op) for op in ops), (path,'FPU/atomic instruction')
     return {'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'members':len(flags),'isa':sorted(set(arch)),'instructions':len(ops)}
 
-manifest=json.loads((app/'native_sdk/SOURCES.json').read_text())
+manifest=json.loads((component/'SOURCES.json').read_text())
 for r in manifest:
-    assert hashlib.sha256((app/'native_sdk'/r['copy']).read_bytes()).hexdigest()==r['sha256'], r
-for name in ('libisp_sdk.a','libisp_3a.a','libisp_iq.a'):
-    receiver=app/'native_sdk/out/imx274-fx1-softfloat'/name
-    assert not receiver.is_symlink() and not (b/name).is_symlink(), 'archive must be a physical copy'
-    assert (b/name).read_bytes()==receiver.read_bytes(), (name,'linked archive differs from copied producer output')
+    copied=component/r['copy']
+    assert not copied.is_symlink() and copied.stat().st_nlink==1, (copied,'physical copy required')
+    assert hashlib.sha256(copied.read_bytes()).hexdigest()==r['sha256'], r
 elf=b/'fx1_isp_fpga_uart_native.elf';binary=b/'fx1_isp_fpga_uart_native.bin'
-report={str(p.relative_to(app)):audit(p) for p in [*sorted(b.glob('libisp_*.a')),*sorted((app/'native_sdk/out/imx274-fx1-softfloat').glob('*.a')),elf]}
+archives=[libdir/name for name in ('libisp_sdk.a','libisp_3a.a','libisp_iq.a')]
+link_inputs=re.findall(r'^LOAD (.+)$',(b/'fx1_isp_fpga_uart_native.map').read_text(),re.M)
+for archive in archives:
+    assert str(archive) in link_inputs, (archive,'component archive not linked')
+assert not any('native_sdk' in p or 'isp-rtos-sdk_2_12' in p for p in link_inputs), 'external/stale SDK linked'
+report={str(p):audit(p) for p in [*archives,elf]}
+report['link_inputs']=link_inputs
 h=run('readelf','-h',elf)
 assert re.search(r'Entry point address:\s+0xc0000000\b',h), 'entry'
 assert not run('nm','-u',elf).strip(), 'undefined symbols'
@@ -40,11 +47,19 @@ size=binary.stat().st_size
 assert 0<size<=((size+127)//128*128)<=200*1024, '200 KiB image'
 # Symbol bounds prove workspace / stack layout without interpreting decimal size.
 addr={m[1]:int(m[0],16) for m in re.findall(r'^([0-9a-f]+)\s+\w\s+(\S+)$',syms,re.M)}
+image=binary.read_bytes()
+for label,filename in (('sensor','fpt.sensormodule.sony_imx274.bin'),('tuning','fpt.tuned.sony_imx274.bin')):
+    start=addr['native_'+label]-0xC0000000
+    end=addr['native_'+label+'_end']-0xC0000000
+    assert image[start:end]==(packages/filename).read_bytes(), (label,'embedded package differs')
+assert not re.search(r'i420|nv12_to|nv12.*planar',syms,re.I), 'native output converter linked'
 assert addr['__bss_end']<=addr['__stack_top']-8192
 assert 0xD1000000<=addr['__work_start']<=addr['__work_end']<=0xD1100000
 report['binary']={'bytes':size,'sha256':hashlib.sha256(binary.read_bytes()).hexdigest(),'entry':'0xc0000000'}
 report['memory']={n:hex(addr[n]) for n in ('__bss_end','__stack_top','__work_start','__work_end')}
+report['memory']['workspace_bytes']=addr['__work_end']-addr['__work_start']
+report['embedded_packages_match']=True
 (b/'audit.json').write_text(json.dumps(report,indent=2)+'\n')
-print('PASS native/copy archive ABI+ISA+instruction audit, source hashes, link symbols, 200 KiB image, workspace/stack')
+print('PASS native/component archive ABI+ISA+instruction audit, source hashes, link symbols, 200 KiB image, workspace/stack')
 print(json.dumps(report['binary']))
 subprocess.run([prefix+'size',str(elf)],check=True)

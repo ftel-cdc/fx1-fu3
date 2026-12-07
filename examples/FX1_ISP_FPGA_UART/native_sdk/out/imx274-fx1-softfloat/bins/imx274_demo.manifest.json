@@ -9,7 +9,7 @@
     "tuning": {
       "bytes": 25888,
       "file": "fpt.tuned.sony_imx274.bin",
-      "sha256": "1c7c3dd17ea0033575cd211de81218a40d407ac32214050a45d3d150e95e2ba3"
+      "sha256": "ccbc5e5af4219941c6f7ae38032fd1ae3f2ccecc1f330c89faab328885e21f75"
     }
   },
   "binary_version": 1,
@@ -341,12 +341,12 @@
     "sensors/camx_plugin.cpp": "a017b136b9f605f3688d48c6246f0726794b19eeaa36e0c94d8a2211c6f14024",
     "tuning/3a/aec.json": "129b48f9977c47235e4e223298337381ee3731235c5c346bc239611c95deee28",
     "tuning/3a/af.json": "45ff5c3dc193557f8da94a68fb1321a4859e30ce734a0b7663c8b2343e32e45a",
-    "tuning/3a/awb.json": "2e09aaabaa969cd413733416d0d891b1f56d4cde41badf71a8a6cbcd320de708",
+    "tuning/3a/awb.json": "4745b953e7a7672b4c1cf96560bc1b5405de77ac42db2e80235fb9a6197c4531",
     "tuning/manifest.json": "c20d09a17608e1fe9c71e91ef769488c97571cf72c707d280c72b92fe4a480fb",
     "tuning/pipeline/2dnr.json": "245f287ef7891546cf2512b431791aa6a8a11eea08aae6ba9541cc2e090f1150",
     "tuning/pipeline/blc.json": "910b587bad26b413d6dacd09ae44c17f1e72a96a0f4363f91126cb3552ef0e80",
-    "tuning/pipeline/bpc.json": "d6344998f9182e5f5c860d7b89034c42a1756052aa80a0c216356a032f0df08d",
-    "tuning/pipeline/ccm.json": "e1afda84f6d2aa2799c3417902ac5d61f79b67ccdf5be72df22d106d35b97078",
+    "tuning/pipeline/bpc.json": "6cabbd62c94638fe9966252901c651ac5abb37768c9f0c319d8f882c3b5c8d4e",
+    "tuning/pipeline/ccm.json": "49f9b848d27143b9a68d01260ff4c4d0e9885ad9d63217345099e41311c5de02",
     "tuning/pipeline/cnf.json": "cd3f751d492937e990077f3dbb0e9276cc6464553f43447551505596d5433648",
     "tuning/pipeline/csc.json": "dabb3a9bbecfa1422fa083a59d3bc43948216094cae9b9bbf88494492ee4f448",
     "tuning/pipeline/demosaic.json": "a9cc3c43f8fb03e666cc25a097879667aebf0bab4c5c2bdadbacf6972e9d90da",

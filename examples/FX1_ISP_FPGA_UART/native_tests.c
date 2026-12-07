@@ -20,7 +20,8 @@ static void sample(void)
   a.zones[i].count=120*h;a.zones[i].sum=a.zones[i].count*800u;
   a.global.count+=a.zones[i].count;a.global.sum+=a.zones[i].sum;
   uint32_t ch=(y+1u)*540u/16u-y*540u/16u;
-  w.zones[i]=(neon_isp_awb_zone_t){.cells=60*ch,.red=60*ch*800u,.green=60*ch*1600u,.blue=60*ch*880u};
+  /* Current IMX274 5000 K reference: R/G=0.62, B/G=0.55. */
+  w.zones[i]=(neon_isp_awb_zone_t){.cells=60*ch,.red=60*ch*992u,.green=60*ch*1600u,.blue=60*ch*880u};
   w.global.cells+=w.zones[i].cells;w.global.red+=w.zones[i].red;
   w.global.green+=w.zones[i].green;w.global.blue+=w.zones[i].blue;
  }
@@ -112,7 +113,7 @@ static void gain_mapping_tests(void)
  const isp_pipeline_block_set_t saved=n.package.pipeline;
  assert_gain_mapping(&n,256,&p); /* startup uses package values, not csrw */
  assert(p.iq.noise.manual_variance==400 && p.iq.noise.variance_scale_q8==384 && p.iq.noise.blend_q8==192);
- assert(p.iq.ee.alpha_q15==16384 && p.iq.ee.beta_q15==8192 && p.iq.bpc.threshold[0]==77 && p.iq.bpc.threshold[1]==402);
+ assert(p.iq.ee.alpha_q15==16384 && p.iq.ee.beta_q15==8192 && p.iq.bpc.threshold[0]==256 && p.iq.bpc.threshold[1]==160);
  install_gain_fixture(&n);
  static const uint32_t gains[]={256,281,320,384,397,512,1024,65536};
  for(unsigned i=0;i<sizeof(gains)/sizeof(gains[0]);++i) {
@@ -142,12 +143,13 @@ static void gain_mapping_tests(void)
 }
 int main(void)
 {
- fpga_profile(&p);p.iq.bpc.enabled=1;assert(native_init(&n,&p));
- assert(!p.iq.bpc.enabled);
+ fpga_profile(&p);p.iq.bpc.enabled=0;assert(native_init(&n,&p));
+ assert(p.iq.bpc.enabled);
  const isp_pipeline_block_view_t *bpc=isp_pipeline_block_find(&n.package.pipeline,ISP_PIPELINE_BPC);
  isp_bpc_setting_t bpc_setting;
  assert(isp_iq_bpc_setting(bpc,256,WIDTH,HEIGHT,&bpc_setting)==ISP_OK);
- assert(!bpc_setting.enabled && !bpc_setting.color_threshold_enable && !bpc_setting.factory_enable);
+ assert(bpc_setting.enabled && !bpc_setting.color_threshold_enable && !bpc_setting.factory_enable);
+ printf("BPC enabled=%u thresholds=%u/%u color=%u factory=%u\n",p.iq.bpc.enabled,p.iq.bpc.threshold[0],p.iq.bpc.threshold[1],p.iq.bpc.color_threshold_enabled,p.iq.bpc.factory_enabled);
 
  printf("PACKAGE schema=%u AEC_rev=%u pipeline=%u struct=%zu\n",n.package.tuning.version,n.package.tuning.aec_extended.revision,n.package.pipeline.count,sizeof(isp_package_t));
  printf("STARTUP lines=%u native_gain=%u assumed_gain=%u EI_q16=%d line_length=%u pclk=%llu\n",n.initial.exposure_lines,n.startup_native_gain,n.initial.analog_gain_q8,n.startup_ei,n.package.sensor_mode.line_length_pck,(unsigned long long)n.package.sensor_mode.pixel_clock_hz);
@@ -185,7 +187,7 @@ int main(void)
   a.global.sum=(uint64_t)WIDTH*HEIGHT*raw;
   for(unsigned z=0;z<256;++z)a.zones[z].sum=a.zones[z].count*raw;
   memset(a.histogram,0,sizeof(a.histogram));a.histogram[raw/64u]=WIDTH*HEIGHT;
-  p.iq.bpc.enabled=1; /* Default package disables BPC; live update follows package. */
+  p.iq.bpc.enabled=0; /* Live update must restore package-enabled BPC. */
   assert(native_process(&n,&a,&w,&p));
   assert_gain_mapping(&n,256,&p);
   assert(n.proposed.exposure_lines!=initial.exposure_lines || n.proposed.analog_gain_q8!=256);
