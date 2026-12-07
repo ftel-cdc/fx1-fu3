@@ -7,11 +7,14 @@
 /* Indexed-port model checks access order independently from payload values. */
 static struct {
     uint32_t reg[0x9000 / 4], index[2], lo[2], acquire, releases, bad_order;
+    uint32_t reads,payload_reads,payload_writes;
     bool fail_release;
 } hw;
 static uint32_t rd(void *u, uint32_t r)
 {
-    (void)u;
+    (void)u;++hw.reads;
+    if(r==R(TUNE_AEC_DATA_LO) || r==R(TUNE_AEC_DATA_HI) || r==R(TUNE_AF_DATA_LO) || r==R(TUNE_AF_DATA_HI) ||
+       r==R(AWB_GLOBAL_SUM_R_L) || r==R(AWB_GLOBAL_SUM_G_L) || r==R(AWB_ZONE_SUM_R_L) || r==R(AWB_ZONE_SUM_G_L))++hw.payload_reads;
     for (unsigned e = 0; e < 2; ++e) {
         uint32_t low = e ? R(TUNE_AF_DATA_LO) : R(TUNE_AEC_DATA_LO);
         uint32_t high = e ? R(TUNE_AF_DATA_HI) : R(TUNE_AEC_DATA_HI);
@@ -36,6 +39,7 @@ static uint32_t rd(void *u, uint32_t r)
 static void wr(void *u, uint32_t r, uint32_t v)
 {
     (void)u;
+    if(r==R(TUNE_AEC_INDEX) || r==R(TUNE_AF_INDEX) || r==R(AWB_ZONE_ADDR))++hw.payload_writes;
     if (r == R(TUNE_AEC_INDEX) || r == R(TUNE_AF_INDEX)) {
         unsigned e = r == R(TUNE_AF_INDEX); hw.index[e] = v; hw.lo[e] = 0; return;
     }
@@ -138,4 +142,33 @@ static void bounded_snapshots_and_recovery(void)
     CHECK_EQ(neon_camera_stats_begin(&pool,&key,&more[3],&view),NEON_CAMERA_OK);
     for (unsigned i=0;i<4;++i) CHECK_EQ(neon_camera_stats_release(&pool,more[i]),NEON_CAMERA_OK);
 }
-int main(void) { RUN(wide_aec_and_ownership); RUN(awb_and_af_payload); RUN(bounded_snapshots_and_recovery); return TEST_REPORT(); }
+static unsigned selector_calls;
+static bool discard_selected(void *user,unsigned engine,uint32_t frame,uint32_t profile,uint32_t context)
+{
+    (void)user;(void)context;++selector_calls;
+    const uint32_t stat[]={R(TUNE_AEC_STATUS),R(AWB_RESULT_STATUS),R(TUNE_AF_STATUS)};
+    CHECK(hw.reg[stat[engine]/4]&(engine==1?4u:1u));
+    CHECK_EQ(frame,UINT32_MAX);CHECK_EQ(profile,7);
+    return false;
+}
+static void identity_only_drain(void)
+{
+    static neon_isp_aec_snapshot_t saved;
+    setup();selector_calls=0;memset(&aec,0xa5,sizeof(aec));saved=aec;
+    CHECK_EQ(fx1_isp_stats_aec_selected(&io,&aec,discard_selected,NULL),NEON_CAMERA_CANCELLED);
+    CHECK_EQ(selector_calls,1);CHECK_EQ(hw.acquire,1);CHECK_EQ(hw.releases,1);
+    CHECK_EQ(hw.payload_reads,0);CHECK_EQ(hw.payload_writes,0);CHECK(hw.reads<16);
+    CHECK(!memcmp(&saved,&aec,sizeof(aec)));
+    setup();hw.reg[R(AWB_RESULT_STATUS)/4]=1;hw.reg[R(AWB_FRAME_ID)/4]=UINT32_MAX;hw.reg[R(TUNE_AWB_PROFILE)/4]=7;
+    CHECK_EQ(fx1_isp_stats_awb_selected(&io,&awb,discard_selected,NULL),NEON_CAMERA_CANCELLED);
+    CHECK_EQ(hw.acquire,1);CHECK_EQ(hw.releases,1);CHECK_EQ(hw.payload_reads,0);CHECK_EQ(hw.payload_writes,0);
+    setup();hw.reg[R(TUNE_AF_STATUS)/4]=2;hw.reg[R(TUNE_AF_FRAME)/4]=UINT32_MAX;hw.reg[R(TUNE_AF_PROFILE)/4]=7;
+    CHECK_EQ(fx1_isp_stats_af_selected(&io,&af,discard_selected,NULL),NEON_CAMERA_CANCELLED);
+    CHECK_EQ(hw.acquire,1);CHECK_EQ(hw.releases,1);CHECK_EQ(hw.payload_reads,0);CHECK_EQ(hw.payload_writes,0);
+    setup();hw.fail_release=true;
+    CHECK_EQ(fx1_isp_stats_aec_selected(&io,&aec,discard_selected,NULL),NEON_CAMERA_HW_ERROR);
+    CHECK_EQ(hw.releases,1);unsigned calls=selector_calls;
+    CHECK_EQ(fx1_isp_stats_aec_selected(&io,&aec,discard_selected,NULL),NEON_CAMERA_BUSY);
+    CHECK_EQ(selector_calls,calls);CHECK_EQ(hw.acquire,1); /* never steal lease */
+}
+int main(void) { RUN(identity_only_drain); RUN(wide_aec_and_ownership); RUN(awb_and_af_payload); RUN(bounded_snapshots_and_recovery); return TEST_REPORT(); }

@@ -1,6 +1,13 @@
 # FX1 ISP FPGA UART — profile cố định, direct stream liên tục
 
-App bare-metal RV32 nạp qua UART loader, entry `0x00014000`. Không chạy FreeRTOS,
+Có thêm bản **native ASSUMED/TEST**, build riêng bằng `make native`; kiểm tra bằng
+`make native-test`. Bản native dùng layout SRAM **200 KiB tại 0xC0000000** và
+yêu cầu PDI tương ứng. Bản fixed cũng dùng layout code 200 KiB tại 0xC0000000,
+data/stack tại 0xC0040000; không dùng với loader 48 KiB cũ.
+Xem [NATIVE_REPORT.md](NATIVE_REPORT.md) cho nguồn/hash, contract, controls,
+log/counter, lệnh build/capture và giới hạn xác minh.
+
+App bare-metal RV32 nạp qua UART loader, entry `0xC0000000`. Không chạy FreeRTOS,
 không link thư viện AEC/AWB/IQ nội suy, không gọi CSI/PHY/I2C/sensor và không có
 sensor check. App không tự tạo nguồn RAW: FPGA phải có nguồn upstream đang hoạt
 động đưa stream đúng chuẩn MAS tới ISP. PDI camera hiện có có thể đã khởi tạo
@@ -8,7 +15,7 @@ MIPI/sensor trước `run app`; app này không loại MIPI khỏi phần cứng
 
 ## Cấu hình mặc định
 
-- 1932×1094, RAW10, RGGB, direct AXI4-Stream, INPUT_PAD.
+- 1920×1080, RAW10, RGGB, direct AXI4-Stream, INPUT_PAD.
 - Input: một pixel RAW10 right-aligned/zero-extended mỗi beat 16-bit; TUSER ở pixel
   đầu frame, TLAST ở pixel cuối mỗi dòng, nguồn tuân thủ TREADY.
 - Source STREAM, `raw_stride=0`, input spans bằng 0, không SUBMIT DDR input.
@@ -18,8 +25,8 @@ MIPI/sensor trước `run app`; app này không loại MIPI khỏi phần cứng
 - IQ scalar và LUT lấy từ `../FX1_ISP_Image/profile/profile.csrw`: BLC, LSC, BPC,
   WB, DG, demosaic, CCM, gamma, CSC, GTM, NR, EE, CNF. AF giữ enable/context theo
   profile, thống kê được đọc/release trong owner polling, không có thuật toán AF.
-- Resizer bypass để giữ 1932×1094; bỏ preset resizer trong source profile. Đổi
-  geometry/RAW depth/CFA/CROP sang 1932×1094 RAW10 RGGB PAD theo yêu cầu.
+- Resizer bypass để giữ 1920×1080; bỏ preset resizer trong source profile. Đổi
+  geometry/RAW depth/CFA/CROP sang 1920×1080 RAW10 RGGB PAD theo yêu cầu.
 - GTM auto và NR history phần cứng vẫn hoạt động theo scalar profile; tắt IQ nội
   suy không đồng nghĩa tắt các khối xử lý ảnh hoặc history phần cứng.
 - Tham số mở rộng không có trong file csrw dùng reset defaults từ CSR header,
@@ -41,11 +48,13 @@ truyền payload ABI 2 đã build sẵn vào backend mới.
 
 ## Các điểm MAS được áp dụng
 
-Nguồn: `/home/ISP/hieudt101/FTEL_IP_ISP_MAS_v1.07.pdf`.
+Đã đối chiếu MAS v1.07 tại `/home/ISP/hieudt101/isp_mas.txt` theo chỉ dẫn
+tìm bổ sung của người dùng, cùng CSR header, API và SDK HAL/source. MAS không
+nằm trong cây SDK được cung cấp. Xem [báo cáo native](NATIVE_REPORT.md).
 
 - §6.7, trang 51–54: input stream đúng geometry, RAW10/12 unpacked16; chỉ đổi
   INPUT_SRC_CTRL khi input idle; enable output trước IDMA_EN. Với RGGB PAD,
-  active raster vẫn 1932×1094; không cần parity row từ DDR.
+  active raster vẫn 1920×1080; không cần parity row từ DDR.
 - §6.22.3.2–4, trang 271–272: AEC OE/UE là số mẫu scalar Bayer RAW12 vượt ngưỡng
   `S > TH_OE`, `S < TH_UE`, độc lập với clipping. Ngưỡng bằng nhau không đếm.
 - §6.23.3, trang 287–290: AWB đo cell RGGB 2×2 post-BPC. Loại cả cell nếu bất
@@ -98,13 +107,13 @@ Bản đồ nhớ (PDI phải có DDR/cache configuration tương ứng):
 
 | Vùng | Địa chỉ / dung lượng |
 | --- | --- |
-| UART app code/rodata | 0x00014000, tối đa 48 KiB kể cả padding XMODEM |
-| App data/stack | 0x01004000, 32 KiB; linker chừa tối thiểu 8 KiB stack |
+| UART app code/rodata | 0xC0000000, tối đa 200 KiB kể cả padding XMODEM |
+| App data/stack | 0xC0040000, 256 KiB; linker chừa tối thiểu 8 KiB stack |
 | Backend/profile/statistics workspace NOLOAD | 0xD1000000, vùng cấp 1 MiB |
 | 4 NV12 output slots | 0xD2000000 + slot × 0x00400000 |
-| Y mỗi slot | 2.117.984 byte, DMA stride 1936 |
-| UV mỗi slot | Sau vùng Y DMA, 1.058.992 byte, DMA stride 1936 |
-| Archive NV12 | 0xD3000000, 3.170.412 byte |
+| Y mỗi slot | 2.073.600 byte, DMA stride 1920 |
+| UV mỗi slot | Sau vùng Y DMA, 1.036.800 byte, DMA stride 1920 |
+| Archive NV12 | 0xD3000000, 3.110.400 byte |
 
 Các vùng này phải dành riêng cho app. Port cache hooks là no-op có barrier dành
 cho camera PDI CVA6 không cache; nền tảng bật cache cần clean/invalidate thật.
@@ -132,13 +141,13 @@ build/fx1_isp_fpga_uart.elf
 build/fx1_isp_fpga_uart.map
 ```
 
-`make check` kiểm entry, ELF32/RISC-V, binary và padding <=48 KiB, undefined
+`make check` kiểm entry, ELF32/RISC-V, binary và padding <=200 KiB, undefined
 symbols và dependency không mong muốn. Có log compiler/build ở terminal máy host;
 log lúc app chạy trên FPGA đi qua UART. Không thể có log build phát từ UART khi
 binary mới chưa được nạp/chạy.
 
 Linker có sẵn trong fx1-fu3 mà đã kiểm tra dùng layout VP `0x80000000`, giống
-`/home/ISP/hieudt101/riscv.ld`, không khớp UART loader này. Vì vậy target dùng
+layout VP, không khớp UART loader này. Vì vậy target dùng
 `uart_app.ld` riêng trong example; giữ nguyên tất cả linker cũ.
 
 ## Nạp và đọc log
@@ -162,13 +171,13 @@ Không tự động restart nguồn camera hoặc reset lại ISP khi gặp time
 
 Đóng picocom trước khi chạy script trên cùng UART; app vẫn đang chạy trên FPGA.
 
-NV12 1932×1094 nguyên bản (Y, rồi UV interleaved; không nén):
+NV12 1920×1080 nguyên bản (Y, rồi UV interleaved; không nén):
 
 ```bash
 /usr/bin/python3 -B capture_uart.py /dev/ttyUSB0 frame.nv12 --mode nv12
 ```
 
-Host cần `pyserial`. 3.170.412 byte tại 115200 8N1 mất tối thiểu khoảng **275 giây**
+Host cần `pyserial`. 3.110.400 byte tại 115200 8N1 mất tối thiểu khoảng **270 giây**
 chỉ cho payload, nên timeout mặc định là 600 giây. Đây là lấy một snapshot của
 pipeline liên tục, không phải truyền video realtime qua UART.
 
@@ -178,21 +187,21 @@ Thumbnail grayscale 320×180:
 /usr/bin/python3 -B capture_uart.py /dev/ttyUSB0 thumb.png --mode thumb
 ```
 
-Archive và UART đóng gói chặt: stride Y/UV **1932 byte**; khác DMA stride **1936**.
-Mỗi dòng DMA có 4 byte gap không phải pixel, không được copy/truyền. UV trong DMA
-bắt đầu tại slot base + 2.117.984; UV trong archive tại archive base + 2.113.608.
-Tổng allocation DMA mỗi slot là 3.176.976 byte, vẫn vừa slot 4 MiB.
+Archive và UART đóng gói chặt: stride Y/UV **1920 byte**; DMA stride cũng **1920**.
+Ở geometry này không có gap giữa các dòng. Hàm copy vẫn chỉ copy pixel active.
+UV trong DMA bắt đầu tại slot base + 2.073.600; trong archive cũng có offset
+2.073.600. Tổng allocation DMA mỗi slot là 3.110.400 byte, vừa slot 4 MiB.
 
-Thumbnail cần thêm Pillow. Thumbnail lấy mẫu theo tỉ lệ toàn raster 1932×1094
+Thumbnail cần thêm Pillow. Thumbnail lấy mẫu theo tỉ lệ toàn raster 1920×1080
 về 320×180; không còn dùng bước cố định 6. Lệnh `snap`, `dump thumb` và framing thumbnail giữ
-compatible với `/home/ISP/capture_camera_thumb.py`; file đó không bị sửa. Script
+compatible với giao thức thumbnail của firmware resident. Script
 mới chủ động `log off` trước khi chụp và hỗ trợ thêm NV12.
 
 Giao thức full NV12:
 
 ```text
-NV12 1932 1094 1932 1932 3170412\r\n
-<đúng 3170412 byte Y+UV>
+NV12 1920 1080 1920 1920 3110400\r\n
+<đúng 3110400 byte Y+UV>
 \r\nNV12 CRC32 0xXXXXXXXX\r\n
 ```
 
@@ -201,7 +210,7 @@ suốt lần truyền. Host chỉ tạo file sau khi đủ dữ liệu và CRC �
 Có thể xem NV12 bằng công cụ hiểu rawvideo, ví dụ:
 
 ```bash
-ffplay -f rawvideo -pixel_format nv12 -video_size 1932x1094 frame.nv12
+ffplay -f rawvideo -pixel_format nv12 -video_size 1920x1080 frame.nv12
 ```
 
 ## Mức xác minh

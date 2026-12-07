@@ -1,9 +1,9 @@
-/* UART loader layout, independent of the VP 0x80000000 linkers. */
+/* Shared SRAM layout for the 200 KiB UART loader hardware profile. */
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
 MEMORY {
- APP (rx) : ORIGIN = 0x00014000, LENGTH = 48K
- DATA (rw) : ORIGIN = 0x01004000, LENGTH = 32K
+ APP (rx) : ORIGIN = 0xC0000000, LENGTH = 200K
+ DATA (rw) : ORIGIN = 0xC0040000, LENGTH = 256K
  WORK (rw) : ORIGIN = 0xD1000000, LENGTH = 1M
 }
 SECTIONS {

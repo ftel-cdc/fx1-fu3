@@ -36,3 +36,9 @@ test: all
 	$(BUILD)/test_control
 	$(PYTHON) -B -m unittest discover -s $(APP) -p 'test_*.py'
 -include $(OBJECTS:.o=.d)
+
+.PHONY: native native-test
+native:
+	$(MAKE) -f Makefile.native all
+native-test:
+	$(MAKE) -f Makefile.native test

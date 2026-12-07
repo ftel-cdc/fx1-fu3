@@ -3,6 +3,7 @@
 #include "isp/neon_isp_session.h"
 #include "fx1_isp_irq.h"
 #include "fx1_isp_profile.h"
+#include "fx1_isp_stats.h"
 typedef struct {
     fx1_isp_io_t io;
     /* Cache hooks required even on coherent/no-cache platforms (explicit no-op).
@@ -38,5 +39,8 @@ typedef struct {
     bool outputs_armed, attached, stopping, reset_requested, faulted, recovery_valid;
 } fx1_isp_backend_t;
 neon_camera_result_t fx1_isp_backend_init(fx1_isp_backend_t *, const fx1_isp_backend_port_t *);
+/* Optional owner-side payload filter; CANCELLED means a lease was fast-drained. */
+neon_camera_result_t fx1_isp_backend_read_stats_selected(fx1_isp_backend_t *,unsigned,
+    neon_isp_stats_sample_t *,fx1_isp_stats_select_fn,void *);
 const neon_isp_session_backend_t *fx1_isp_backend_ops(void);
 #endif

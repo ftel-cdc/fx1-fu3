@@ -39,6 +39,9 @@ neon_camera_result_t fx1_isp_iq_tables(fx1_isp_backend_t *b)
         if(q->lsc.enabled) {
             if(rd(b,R(LSC_LOAD_STATUS))&M(LSC_LOAD_STATUS_LOAD_BUSY)) return NEON_CAMERA_PENDING;
             if(!(rd(b,R(LSC_PROFILE_STATUS))&(1u<<b->resident))) return NEON_CAMERA_HW_ERROR;
+            /* A selection change to an invalid resident sets sticky
+             * PROFILE_SEL_REJECT, even while LSC is disabled for programming. */
+            wr(b,R(LSC_PROFILE_SEL),b->resident);
             wr(b,R(LSC_CTRL),1);
         }
         advance(b);break;

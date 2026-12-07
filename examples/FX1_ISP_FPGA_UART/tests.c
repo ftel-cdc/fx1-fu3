@@ -24,8 +24,8 @@ static void check_padding_copy(void)
  assert(serviced==3 && dst[0]==0x11223344 && dst[WIDTH/4u*3u+1u]==0x55667788);
  for(unsigned y=0;y<3;++y) for(unsigned x=0;x<WIDTH/4u;++x)
   assert(dst[1+y*(WIDTH/4u)+x]==((y<<16)|x));
- assert(Y_DMA_BYTES==2117984u && UV_DMA_BYTES==1058992u);
- assert(FRAME_BYTES==3170412u && Y_BYTES==2113608u);
+ assert(Y_DMA_BYTES==2073600u && UV_DMA_BYTES==1036800u);
+ assert(FRAME_BYTES==3110400u && Y_BYTES==2073600u);
  assert(thumbnail_offset(0)==0);
  assert(thumbnail_offset(57599u)==(179u*HEIGHT/180u)*WIDTH+(319u*WIDTH/320u));
  for(unsigned i=0;i<57600u;++i) assert(thumbnail_offset(i)<Y_BYTES);
@@ -40,8 +40,8 @@ int main(void)
  .source=NEON_ISP_SOURCE_STREAM,.input_policy=NEON_ISP_INPUT_PAD,.raw_depth=10,
  .bayer_pattern=0,.stats_capture_mask=4};
  assert(fx1_isp_iq_geometry(&p,&c));
- assert(p.iq.output.y_stride_bytes==1936 && p.iq.output.uv_stride_bytes==1936);
- c.y_stride=1932;assert(!fx1_isp_iq_geometry(&p,&c));c.y_stride=DMA_STRIDE;
+ assert(p.iq.output.y_stride_bytes==1920 && p.iq.output.uv_stride_bytes==1920);
+ c.y_stride=1904;assert(!fx1_isp_iq_geometry(&p,&c));c.y_stride=DMA_STRIDE;
  assert(p.statistics.engines==4); /* AF only, no AWB/AEC */
  assert(!memcmp(p.iq.lsc.gain_q18,lsc_table,sizeof(lsc_table)));
  assert(!memcmp(p.iq.gamma.curve,gamma_table,sizeof(gamma_table)));

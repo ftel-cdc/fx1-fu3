@@ -1,4 +1,4 @@
-/* Standalone polling owner: fixed profile, no CSI/PHY/sensor or 3A library. */
+/* Standalone polling owner: fixed profile or native repeated-controls test. */
 #include <string.h>
 #include "port.h"
 #include "isp/platform/fx1/fx1_isp_backend.h"
@@ -36,18 +36,35 @@ static void prepare(void *u,uint32_t a,uint32_t n,bool out) { (void)u;(void)a;(v
 static void complete(void *u,uint32_t a,uint32_t n) { (void)u;(void)a;(void)n;barrier(); }
 static bool attach(void *u) { (void)u;return true; } /* polling; MIE saved/disabled by startup */
 static void detach(void *u) { (void)u; }
+#ifdef NATIVE_TEST
+#include "native.h"
+#include "native_owner.inc"
+#endif
 static void pump(void)
 {
  if(!started || returning) return;
  /* Never log here: pump is also called during binary UART transmission. */
  if(work.config.stats_capture_mask&4u) {
+#ifdef NATIVE_TEST
+  neon_camera_result_t r=fx1_isp_backend_read_stats_selected(&work.backend,2,&work.stats,native_accept_stats,0);
+  if(r==NEON_CAMERA_CANCELLED) {++native.fast_discard[2];r=NEON_CAMERA_NO_DATA;}
+#else
   neon_camera_result_t r=ops->read_stats(&work.backend,2,&work.stats);
+#endif
   if(r==NEON_CAMERA_OK) ++af_reads;
   else if(r!=NEON_CAMERA_NO_DATA && r!=NEON_CAMERA_BUSY) fault=0xF100u+(uint32_t)r;
  }
  neon_camera_result_t r=ops->poll(&work.backend,&work.observation);
  if(r!=NEON_CAMERA_OK && r!=NEON_CAMERA_NO_DATA && r!=NEON_CAMERA_PENDING) fault=0xF200u+(uint32_t)r;
  const neon_isp_session_observation_t *o=&work.observation;
+#ifdef NATIVE_TEST
+ /* Check again after retired identities were read: a late sticky event must
+  * be quarantined before running a candidate. Keep the backend's captured bits
+  * as well, since poll may already have acknowledged those exact bits. */
+ uint32_t framing=o->hardware.stream_error|reg_read(R(INPUT_STREAM_ERR));
+ if(framing&0x1fu)native_framing_event(framing,reg_read(R(TUNE_NEXT_FRAME)));
+ native_observe(o);
+#endif
  last_errors=o->hardware.stream_error_seen;
  last_drops=o->hardware.stream_drops;
  if(o->flags&NEON_ISP_OBS_FAULT) fault=0xF300u;
@@ -71,9 +88,21 @@ static void pump(void)
   r=ops->release_outputs(&work.backend,release);
   if(r!=NEON_CAMERA_OK && r!=NEON_CAMERA_BUSY) fault=0xF400u+(uint32_t)r;
  }
+#ifdef NATIVE_TEST
+ native_drain();
+ native_worker();
+#endif
 }
 static void status(void)
 {
+#ifdef NATIVE_TEST
+ /* Read before UART output can call pump() and advance the backend. */
+ const uint32_t dma_error=reg_read(R(DMA_ERR));
+ const uint32_t lsc_error=reg_read(R(LSC_ERROR));
+ const uint32_t ee_status=reg_read(R(EE_STATUS));
+ const uint32_t tune_active_id=reg_read(R(TUNE_ACTIVE_ID));
+ native_status();
+#endif
  log_hex("APP_FRAMES",frames);log_hex("INGRESS_FRAME",last_frame);
  log_hex("ACTIVE_PROFILE",last_profile);log_hex("STREAM_ERROR_SEEN",last_errors);
  log_hex("STREAM_DROPS",last_drops);log_hex("AF_LEASES_READ",af_reads);
@@ -81,6 +110,10 @@ static void status(void)
  log_hex("TUNE_STATUS",reg_read(R(TUNE_STATUS)));log_hex("TUNE_ERROR",reg_read(R(TUNE_ERROR)));
  log_hex("TUNE_CAPS",reg_read(R(TUNE_CAPS)));log_hex("RECOVERY",reg_read(R(COMMON_RECOVERY_STATUS)));
  log_hex("PROFILE_LOAD_STAGE",work.observation.hardware.profile_load_stage);
+#ifdef NATIVE_TEST
+ log_hex("DMA_ERR",dma_error);log_hex("LSC_ERROR",lsc_error);
+ log_hex("EE_STATUS",ee_status);log_hex("TUNE_ACTIVE_ID",tune_active_id);
+#endif
 }
 static bool wait_recovery(uint32_t previous,bool new_request)
 {
@@ -173,6 +206,9 @@ static uint32_t crc_byte(uint32_t c,uint8_t b)
 static void dump(bool thumb)
 {
  if(!archive_valid || fault) { text("THUMB FAIL no valid app archive; use snap\r\n");return; }
+#ifdef NATIVE_TEST
+ native_dump_begin();
+#endif
  text(thumb?"THUMB 320 180 57600\r\n":NV12_HEADER);
  const volatile uint8_t *p=(const volatile uint8_t *)(uintptr_t)ARCHIVE_BASE;
  uint32_t count=thumb?57600u:FRAME_BYTES,crc=0xFFFFFFFFu;
@@ -182,6 +218,9 @@ static void dump(bool thumb)
   if(!(i&127u)) pump(); /* <=11.2 ms UART spacing at 115200, four output slots */
  }
  text(thumb?"\r\nTHUMB CRC32 0x":"\r\nNV12 CRC32 0x");hex(~crc);text("\r\n");
+#ifdef NATIVE_TEST
+ native_dump_end();
+#endif
 }
 static void help(void)
 {
@@ -189,12 +228,28 @@ static void help(void)
 }
 int main(void)
 {
+#ifdef NATIVE_TEST
+ text("FX1 ISP NATIVE ASSUMED/TEST UART APP\r\n");
+ text(IMAGE_LABEL " RAW10 RGGB STREAM INPUT_PAD; cadence=8; no sensor feedback\r\n");
+#else
  text("FX1 ISP FIXED PROFILE UART APP\r\n");
  text(IMAGE_LABEL " RAW10 RGGB STREAM INPUT_PAD -> NV12; AEC=OFF AWB=OFF IQ_INTERPOLATION=OFF\r\n");
+#endif
  text("IQ SHA256 ");text(IQ_SOURCE_SHA);text("\r\n");
  text("No CSI/PHY/sensor MMIO; upstream must already supply MAS-compliant stream.\r\n");
  log_hex("ISP_VERSION",reg_read(R(COMMON_VER_ID)));
  fpga_profile(&work.profile);
+#ifdef NATIVE_TEST
+ if(!native_init(&native.algorithm,&work.profile)) {text("NATIVE PACKAGE CONTRACT FAIL\r\n");return 4;}
+ native.next_id=1;logging=false;
+ text("ASSUMED/TEST EI=200 target=50 gain_q8=256 effective_confirmed=0; NO SENSOR WRITE\r\n");
+ log_hex("TEST_STARTUP_LINES",native.algorithm.initial.exposure_lines);
+ log_hex("STARTUP_NATIVE_GAIN_Q8",native.algorithm.startup_native_gain);
+ log_hex("TEST_STARTUP_EI_Q16",(uint32_t)native.algorithm.startup_ei);
+ if(native.algorithm.startup_native_gain!=256)text("WARNING native EI conversion gain differs from ASSUMED 1x\r\n");
+ text("AWB ROI=16x1 whole-zone strips; AEC scalar thresholds=96/3744 strict; AWB cell limits=96/3744 inclusive\r\n");
+ text("IQ native BLC/WB/CCM/LSC/Gamma; remaining blocks=csrw; CCT startup is not measured\r\n");
+#endif
  work.config=(neon_isp_session_config_t){.width=WIDTH,.height=HEIGHT,
   .y_stride=DMA_STRIDE,.uv_stride=DMA_STRIDE,.dma_alignment=16,.raw_depth=10,.bayer_pattern=0,
   .source=NEON_ISP_SOURCE_STREAM,.input_policy=NEON_ISP_INPUT_PAD,.stream_drop=true,
@@ -229,10 +284,16 @@ int main(void)
  }
  if(fault) { text("APP INIT FAILED; use status or exit (drain required)\r\n");status(); }
  else help();
- char command[40];unsigned n=0;bool overflow=false,logging=false;
+ char command[40];unsigned n=0;bool overflow=false;
+#ifndef NATIVE_TEST
+ bool logging=false;
+#endif
  uint32_t last_log=cycles(),reported_fault=fault;
  for(;;) {
   pump();
+#ifdef NATIVE_TEST
+  native_emit_log();
+#endif
   int ch=uart_get();
   if(ch=='\r' || ch=='\n') {
    if(overflow) text("Command too long\r\n");

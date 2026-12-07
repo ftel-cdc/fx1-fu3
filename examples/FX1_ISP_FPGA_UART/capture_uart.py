@@ -47,11 +47,11 @@ def capture(port, mode='nv12', timeout=600):
     thumb = mode == 'thumb'
     port.write(b'dump thumb\r' if thumb else b'dump nv12\r')
     kind = b'THUMB' if thumb else b'NV12'
-    expected = b'THUMB 320 180 57600' if thumb else b'NV12 1932 1094 1932 1932 3170412'
+    expected = b'THUMB 320 180 57600' if thumb else b'NV12 1920 1080 1920 1920 3110400'
     header = wait_line(port, kind + b' ', timeout)
     if header != expected:
         raise RuntimeError(f'Unexpected image header: {header!r}')
-    data = read_exact(port, 57600 if thumb else 3170412, timeout)
+    data = read_exact(port, 57600 if thumb else 3110400, timeout)
     footer = wait_line(port, kind + b' CRC32 ', timeout)
     match = re.fullmatch(kind + rb' CRC32 0x([0-9a-fA-F]{8})', footer)
     crc = zlib.crc32(data)

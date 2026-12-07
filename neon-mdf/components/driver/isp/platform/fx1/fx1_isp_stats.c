@@ -43,14 +43,19 @@ static neon_isp_aec_zone_t ae_zone(const fx1_isp_io_t *io, uint32_t base)
     z.ue = ae(io, base + 3); z.minimum = ae(io, base + 4); z.maximum = ae(io, base + 5);
     return z;
 }
-neon_camera_result_t fx1_isp_stats_aec(const fx1_isp_io_t *io, neon_isp_aec_snapshot_t *s)
+neon_camera_result_t fx1_isp_stats_aec_selected(const fx1_isp_io_t *io, neon_isp_aec_snapshot_t *s,
+    fx1_isp_stats_select_fn select,void *user)
 {
     if (!valid_io(io) || !s) return NEON_CAMERA_INVALID;
-    s->identity.valid = false;
+    if(!select) s->identity.valid = false;
     const uint32_t required = FX1_ISP_TUNE_CAPS_AEC_LEASE_MASK | FX1_ISP_TUNE_CAPS_LEASE_GEOMETRY_MASK;
     if ((read32(io, R(TUNE_CAPS)) & required) != required) return NEON_CAMERA_UNSUPPORTED;
     neon_camera_result_t r = acquire(io, R(TUNE_AEC_STATUS), R(TUNE_AEC_CMD), false);
     if (r != NEON_CAMERA_OK) return r;
+    if(select && !select(user,0,read32(io,R(TUNE_AEC_FRAME)),read32(io,R(TUNE_AEC_PROFILE)),read32(io,R(AEC_RESULT_CONTEXT_ID)))) {
+        r=release(io,R(TUNE_AEC_STATUS),R(TUNE_AEC_CMD),false);
+        return r==NEON_CAMERA_OK?NEON_CAMERA_CANCELLED:r;
+    }
     memset(s, 0, sizeof(*s));
     s->identity.frame = read32(io, R(TUNE_AEC_FRAME));
     s->identity.context = read32(io, R(AEC_RESULT_CONTEXT_ID));
@@ -90,14 +95,19 @@ static neon_isp_awb_zone_t awb_zone(const fx1_isp_io_t *io, bool global)
     z.cells = read32(io, global ? R(AWB_GLOBAL_COUNT) : R(AWB_ZONE_COUNT)) & 0x7fffffu;
     return z;
 }
-neon_camera_result_t fx1_isp_stats_awb(const fx1_isp_io_t *io, neon_isp_awb_snapshot_t *s)
+neon_camera_result_t fx1_isp_stats_awb_selected(const fx1_isp_io_t *io, neon_isp_awb_snapshot_t *s,
+    fx1_isp_stats_select_fn select,void *user)
 {
     if (!valid_io(io) || !s) return NEON_CAMERA_INVALID;
-    s->identity.valid = false;
+    if(!select) s->identity.valid = false;
     const uint32_t required = FX1_ISP_TUNE_CAPS_AWB_COLOR_MASK | FX1_ISP_TUNE_CAPS_LEASE_GEOMETRY_MASK;
     if ((read32(io, R(TUNE_CAPS)) & required) != required) return NEON_CAMERA_UNSUPPORTED;
     neon_camera_result_t r = acquire(io, R(AWB_RESULT_STATUS), R(AWB_RESULT_CTRL), true);
     if (r != NEON_CAMERA_OK) return r;
+    if(select && !select(user,1,read32(io,R(AWB_FRAME_ID)),read32(io,R(TUNE_AWB_PROFILE)),read32(io,R(AWB_RESULT_CONTEXT_ID)))) {
+        r=release(io,R(AWB_RESULT_STATUS),R(AWB_RESULT_CTRL),true);
+        return r==NEON_CAMERA_OK?NEON_CAMERA_CANCELLED:r;
+    }
     memset(s, 0, sizeof(*s));
     uint32_t status = read32(io, R(AWB_RESULT_STATUS));
     s->identity.frame = read32(io, R(AWB_FRAME_ID)); s->identity.context = read32(io, R(AWB_RESULT_CONTEXT_ID));
@@ -120,14 +130,19 @@ neon_camera_result_t fx1_isp_stats_awb(const fx1_isp_io_t *io, neon_isp_awb_snap
     s->identity.valid = ok && r == NEON_CAMERA_OK;
     return r != NEON_CAMERA_OK ? r : ok ? NEON_CAMERA_OK : NEON_CAMERA_INVALID;
 }
-neon_camera_result_t fx1_isp_stats_af(const fx1_isp_io_t *io, neon_isp_af_snapshot_t *s)
+neon_camera_result_t fx1_isp_stats_af_selected(const fx1_isp_io_t *io, neon_isp_af_snapshot_t *s,
+    fx1_isp_stats_select_fn select,void *user)
 {
     if (!valid_io(io) || !s) return NEON_CAMERA_INVALID;
-    s->identity.valid = false;
+    if(!select) s->identity.valid = false;
     const uint32_t required = FX1_ISP_TUNE_CAPS_AF_LEASE_MASK | FX1_ISP_TUNE_CAPS_LEASE_GEOMETRY_MASK;
     if ((read32(io, R(TUNE_CAPS)) & required) != required) return NEON_CAMERA_UNSUPPORTED;
     neon_camera_result_t r = acquire(io, R(TUNE_AF_STATUS), R(TUNE_AF_CMD), false);
     if (r != NEON_CAMERA_OK) return r;
+    if(select && !select(user,2,read32(io,R(TUNE_AF_FRAME)),read32(io,R(TUNE_AF_PROFILE)),read32(io,R(AF_RESULT_CONTEXT_ID)))) {
+        r=release(io,R(TUNE_AF_STATUS),R(TUNE_AF_CMD),false);
+        return r==NEON_CAMERA_OK?NEON_CAMERA_CANCELLED:r;
+    }
     memset(s, 0, sizeof(*s));
     s->identity.frame = read32(io, R(TUNE_AF_FRAME)); s->identity.context = read32(io, R(AF_RESULT_CONTEXT_ID));
     s->identity.profile = read32(io, R(TUNE_AF_PROFILE)); s->identity.drops = read32(io, R(TUNE_AF_DROPS));
@@ -147,3 +162,12 @@ neon_camera_result_t fx1_isp_stats_af(const fx1_isp_io_t *io, neon_isp_af_snapsh
     s->identity.valid = ok && r == NEON_CAMERA_OK;
     return r != NEON_CAMERA_OK ? r : ok ? NEON_CAMERA_OK : NEON_CAMERA_INVALID;
 }
+
+neon_camera_result_t fx1_isp_stats_aec(const fx1_isp_io_t *io,neon_isp_aec_snapshot_t *s)
+{ return fx1_isp_stats_aec_selected(io,s,NULL,NULL); }
+
+neon_camera_result_t fx1_isp_stats_awb(const fx1_isp_io_t *io,neon_isp_awb_snapshot_t *s)
+{ return fx1_isp_stats_awb_selected(io,s,NULL,NULL); }
+
+neon_camera_result_t fx1_isp_stats_af(const fx1_isp_io_t *io,neon_isp_af_snapshot_t *s)
+{ return fx1_isp_stats_af_selected(io,s,NULL,NULL); }

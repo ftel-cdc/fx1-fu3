@@ -114,7 +114,7 @@ neon_camera_result_t fx1_isp_iq_load(fx1_isp_backend_t *b)
     for(unsigned i=0;i<4;++i) wr(b,R(BLC_OFS_G0_R)+4*i,q->blc.offset[i]);
     for(unsigned i=0;i<4;++i) wr(b,R(BLC_SCALE_G0_R)+4*i,q->blc.scale_q16[i]);
     wr(b,R(LSC_CTRL),0);wr(b,R(LSC_STRENGTH),q->lsc.strength_q16);
-    wr(b,R(LSC_PROFILE_SEL),resident);wr(b,R(TUNE_LSC_CTRL),0); /* uniform DDA mesh */
+    wr(b,R(TUNE_LSC_CTRL),0); /* uniform DDA mesh; select resident after validation */
     wr(b,R(BPC_CTRL),q->bpc.enabled);
     wr(b,R(BPC_THRESH),((uint32_t)q->bpc.threshold[0]<<16)|q->bpc.threshold[1]);
     wr(b,R(TUNE_BPC_CTRL),q->bpc.enabled?(q->bpc.color_threshold_enabled|((uint32_t)q->bpc.factory_enabled<<1)):0u);

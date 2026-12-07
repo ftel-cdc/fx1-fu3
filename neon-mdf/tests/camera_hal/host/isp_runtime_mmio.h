@@ -49,8 +49,14 @@ static void mmio_write(void *user, uint32_t offset, uint32_t value)
     if(offset==R(EE_LUT_CTRL) && (value&M(EE_LUT_CTRL_PROFILE_LOAD_CONFIRM)))
         m->reg[R(EE_STATUS)/4]|=1u<<(4u+((m->reg[R(EE_CTRL)/4]>>4)%3u));
     if(offset==R(LSC_LOAD_CTRL) && (value&M(LSC_LOAD_CTRL_LOAD_BEGIN))) {
+        m->reg[R(LSC_PROFILE_STATUS)/4]&=~(1u<<(value&3u));
         m->lsc_count=0;m->reg[R(LSC_LOAD_STATUS)/4]=M(LSC_LOAD_STATUS_LOAD_BUSY)|((value&3u)<<18);
     }
+    /* LSC selection changes require a validated resident, independently of EN.
+     * Selecting reset resident 0 again does not constitute a change. */
+    if(offset==R(LSC_PROFILE_SEL) && (value&3u)!=(m->reg[offset/4]&3u) &&
+       !(m->reg[R(LSC_PROFILE_STATUS)/4]&(1u<<(value&3u))))
+        m->reg[R(LSC_ERROR)/4]|=M(LSC_ERROR_PROFILE_SEL_REJECT);
     if(offset==R(LSC_COEF_DATA)) {
         ++m->lsc_count;
         unsigned nodes=m->reg[R(LSC_MESH_NODES)/4];unsigned count=(nodes&255u)*((nodes>>8)&255u)*4u;

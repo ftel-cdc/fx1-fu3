@@ -506,15 +506,16 @@ neon_camera_result_t fx1_isp_backend_init(fx1_isp_backend_t *b, const fx1_isp_ba
     *b = (fx1_isp_backend_t){.port = *p};
     return NEON_CAMERA_OK;
 }
-static neon_camera_result_t read_stats(void *device, unsigned engine, neon_isp_stats_sample_t *sample)
+neon_camera_result_t fx1_isp_backend_read_stats_selected(fx1_isp_backend_t *b,unsigned engine,
+    neon_isp_stats_sample_t *sample,fx1_isp_stats_select_fn select,void *user)
 {
-    fx1_isp_backend_t *b = device;
     if (!b || !b->owner || !sample || engine > 2u) return NEON_CAMERA_INVALID;
     if (!(b->config.stats_capture_mask & (1u << engine)) || b->stopping) return NEON_CAMERA_NO_DATA;
     sample->engine = (neon_isp_stats_engine_t)engine;
-    neon_camera_result_t r = engine == 0 ? fx1_isp_stats_aec(&b->port.io, &sample->data.aec) :
-        engine == 1 ? fx1_isp_stats_awb(&b->port.io, &sample->data.awb) : fx1_isp_stats_af(&b->port.io, &sample->data.af);
-    if (r == NEON_CAMERA_OK || r == NEON_CAMERA_INVALID) {
+    neon_camera_result_t r = engine == 0 ? fx1_isp_stats_aec_selected(&b->port.io, &sample->data.aec,select,user) :
+        engine == 1 ? fx1_isp_stats_awb_selected(&b->port.io, &sample->data.awb,select,user) : fx1_isp_stats_af_selected(&b->port.io, &sample->data.af,select,user);
+    if(r==NEON_CAMERA_CANCELLED) ++b->stats_discarded[engine];
+    if (r == NEON_CAMERA_OK || r == NEON_CAMERA_INVALID || r==NEON_CAMERA_CANCELLED) {
         uint32_t event = rd(b, stat_event[engine]);
         const uint32_t masks[] = {FX1_ISP_AEC_STATUS_W1C_MASK, FX1_ISP_AWB_STATUS_W1C_MASK, FX1_ISP_AF_STATUS_W1C_MASK};
         if (event & masks[engine]) wr(b, stat_event[engine], event & masks[engine]);
@@ -522,6 +523,8 @@ static neon_camera_result_t read_stats(void *device, unsigned engine, neon_isp_s
     }
     return r;
 }
+static neon_camera_result_t read_stats(void *device,unsigned engine,neon_isp_stats_sample_t *sample)
+{ return fx1_isp_backend_read_stats_selected(device,engine,sample,NULL,NULL); }
 const neon_isp_session_backend_t *fx1_isp_backend_ops(void)
 {
     static const neon_isp_session_backend_t ops = {

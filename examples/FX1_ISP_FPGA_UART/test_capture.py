@@ -30,7 +30,7 @@ class Port:
             self.data += b'ISP frame done frame=0x00000004\r\n'
         elif command.startswith(b'dump '):
             kind = b'THUMB' if self.mode == 'thumb' else b'NV12'
-            header = self.header or (b'THUMB 320 180 57600' if self.mode == 'thumb' else b'NV12 1932 1094 1932 1932 3170412')
+            header = self.header or (b'THUMB 320 180 57600' if self.mode == 'thumb' else b'NV12 1920 1080 1920 1920 3110400')
             crc = zlib.crc32(self.payload) ^ int(self.corrupt)
             self.data += header + b'\r\n' + self.payload + b'\r\n' + kind + f' CRC32 0x{crc:08x}\r\n'.encode()
 
@@ -46,8 +46,8 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(port.commands[-1], b'dump thumb\r')
 
     def test_full_nv12(self):
-        payload = (bytes(range(256)) * ((3170412 + 255)//256))[:3170412]
-        self.assertEqual(len(payload), 3170412)
+        payload = (bytes(range(256)) * ((3110400 + 255)//256))[:3110400]
+        self.assertEqual(len(payload), 3110400)
         data, crc, _ = capture(Port(payload, 'nv12'), 'nv12', 5)
         self.assertEqual(data, payload)
         self.assertEqual(crc, zlib.crc32(payload))

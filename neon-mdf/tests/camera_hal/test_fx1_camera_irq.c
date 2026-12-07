@@ -455,6 +455,26 @@ static void native_iq_tables_and_readback(void)
     CHECK_EQ(m.lsc_count,16);CHECK_EQ(m.gamma[0][255],4080);CHECK_EQ(m.nr[0][16],116);
     CHECK_EQ(m.bpc[0][0],2u|(3u<<16));CHECK_EQ(m.gtm[0][64],320);
     CHECK_EQ(m.ee[0][3][31],32768);CHECK_EQ(b.bank_resident[0],0);CHECK(b.bank_resident_valid[0]);
+    /* Live bank 0 -> bank 1 must not select the as-yet invalid resident 1.
+     * The old scalar loader wrote SEL before LOAD_BEGIN/VALIDATE and tripped
+     * PROFILE_SEL_REJECT here, although stopped baseline resident 0 worked. */
+    mmio_admit(&m);(void)neon_camera_session_poll(&s);
+    CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_APPLIED);
+    CHECK_EQ(m.reg[R(LSC_PROFILE_SEL)/4],0);
+    CHECK(!(m.reg[R(LSC_PROFILE_STATUS)/4]&2u));
+    neon_isp_session_transaction_t replacement={{&scalar,sizeof(scalar),8},NEON_ISP_APPLY_NEXT,0};
+    CHECK_EQ(neon_camera_session_apply(&s,&replacement,2),NEON_CAMERA_PENDING);
+    for(unsigned i=0;i<40 && s.status.profile_progress!=NEON_CAMERA_PROFILE_ARMED;++i) {
+        (void)neon_camera_session_poll(&s);
+        CHECK_EQ(m.reg[R(LSC_ERROR)/4],0);
+    }
+    CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_ARMED);
+    CHECK_EQ(m.reg[R(LSC_PROFILE_SEL)/4],1);
+    CHECK(m.reg[R(LSC_PROFILE_STATUS)/4]&2u);
+    CHECK_EQ(b.bank_resident[1],1);CHECK(b.bank_resident_valid[1]);
+    mmio_admit(&m);(void)neon_camera_session_poll(&s);
+    CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_APPLIED);
+    CHECK_EQ(s.status.profile_id,8);
     shutdown_session(&s,&m);
     /* Same payload with a failed readback must never reach SEAL/APPLY. */
     s=(neon_camera_session_t){0};mmio_init(&m);m.corrupt_table_read=true;

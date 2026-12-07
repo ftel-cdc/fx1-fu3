@@ -1,0 +1,187 @@
+[
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/ftel_isp_hal.h",
+    "copy": "include/isp/ftel_isp_hal.h",
+    "sha256": "313e8ec229ef73f084378ef3c851f7491315c5a09e2cd966268957d95b5e9421"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/ftel_isp_v1.h",
+    "copy": "include/isp/ftel_isp_v1.h",
+    "sha256": "4c8b4df7f60aa2ba601c9a63c949608dbfd2bacfdf1b0c600186674577ad09bb"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/ftel_isp_v1_regs.h",
+    "copy": "include/isp/ftel_isp_v1_regs.h",
+    "sha256": "c448257b9d0c52929aee1c8a9d83d5f12e522fd8823e04b3c924f1a0ed97b4c1"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_3a.h",
+    "copy": "include/isp/isp_3a.h",
+    "sha256": "b49e5f782fefde83d00f0b5ac28a1683e71d0fc8cf1e93da86023923724927bb"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_af.h",
+    "copy": "include/isp/isp_af.h",
+    "sha256": "6b8b405d6dd5010d2ce3daaadee9d88f376b6d438b90eccd7e2d144debd8e2fa"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_bin.h",
+    "copy": "include/isp/isp_bin.h",
+    "sha256": "8a3879bd067e300ac11fe70755a72430a687ef265a211e01723c325c1a90296c"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_blocks.h",
+    "copy": "include/isp/isp_blocks.h",
+    "sha256": "47fa20dae9253a21b7a5536aac690080bb5cf1e359853b3244c331a22806ba2a"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_calibration.h",
+    "copy": "include/isp/isp_calibration.h",
+    "sha256": "649880bf204b35765839268262125c47618f070de7aaa57aaab3174381522f6b"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_debug.h",
+    "copy": "include/isp/isp_debug.h",
+    "sha256": "5348935df15f74cf5a451d0a31b9b6fa1404edb7ff7775dd79d3f835dfe18b59"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_driver.h",
+    "copy": "include/isp/isp_driver.h",
+    "sha256": "1c48f7f3bb6aa2a0f49a8585a9d3d1e8160b568cc9f22e6bd804da53d6e172d7"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_ftel_v1_iq_hwsetting.h",
+    "copy": "include/isp/isp_ftel_v1_iq_hwsetting.h",
+    "sha256": "3d41141b70504e2afda186b98e5425ef8e4fc5cb3d13aa0743d95f43a3ac934e"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_hal.h",
+    "copy": "include/isp/isp_hal.h",
+    "sha256": "c040897fd9870f62bd8f92905f2d233f66aae6c6f8e0529db07d5f49bf2eb8c3"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_iq.h",
+    "copy": "include/isp/isp_iq.h",
+    "sha256": "fd961e363ed46517106d3d2ad402ac211087e08769483ad24b4d9fa172de3e40"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_iq_interpolation.h",
+    "copy": "include/isp/isp_iq_interpolation.h",
+    "sha256": "cae95f19cd3a8546f9c9f578c387c8cfd0cbe49ac04b2ec4f87e0dfa4eb68f5c"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_iq_module.h",
+    "copy": "include/isp/isp_iq_module.h",
+    "sha256": "9845d259cab832768924ea04f24e691c780fc2d938c443d6612d46e333ff77fe"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_iq_setting.h",
+    "copy": "include/isp/isp_iq_setting.h",
+    "sha256": "2a28b2c610f575aba5fa1fae20ae218df332df08c34ceabe9f2516eae32afc9f"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_pipeline.h",
+    "copy": "include/isp/isp_pipeline.h",
+    "sha256": "6ca89682c1a2f40d50ac189af3eeffea4da2ca0c02b1d984452762c79ef85ab7"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_profile.h",
+    "copy": "include/isp/isp_profile.h",
+    "sha256": "6987608ad13d909157ef6361525abe0a0733e234bfee4b3f08c67d6df641cd24"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_runtime.h",
+    "copy": "include/isp/isp_runtime.h",
+    "sha256": "f7db3e88bf0a8381fd2d9219d7844520fef529acc4402be1228ed91ed1ef5cd3"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_sdk.h",
+    "copy": "include/isp/isp_sdk.h",
+    "sha256": "6c408336a6314b73c6758ea24d9b6cb5c507b3dce6aa38bc901dbdc871b1b82e"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_sensor_plugin.h",
+    "copy": "include/isp/isp_sensor_plugin.h",
+    "sha256": "2cfc2dd52b7535161f9b793f8e55d465f25df07ad42ccf9fe9a6e66fbf57d341"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_stream.h",
+    "copy": "include/isp/isp_stream.h",
+    "sha256": "b76f94baedf6c4ea114a2ba5cff371df0dc9f15883dbef95b82b72de96297b1f"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_trigger_interpolation.h",
+    "copy": "include/isp/isp_trigger_interpolation.h",
+    "sha256": "25e11204c8022a3cc3c50331e43d1c2806da461ca9e2f712f8980756b4fae47b"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/include/isp/isp_types.h",
+    "copy": "include/isp/isp_types.h",
+    "sha256": "c11b9b3ec442432d887d7d4bdb6e9d580732aa32a42dba249e93cc3e439a0c2e"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/core/isp_bin.c",
+    "copy": "core/isp_bin.c",
+    "sha256": "eff586476188798457ee3a51bf46bf25cef3c2edfb718193c714ae3a12523b5e"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/core/isp_sdk.c",
+    "copy": "core/isp_sdk.c",
+    "sha256": "dbd97b4745225798e0dbd93c00bc9edf2027d0f155806c295c8ac51a580c0379"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/algorithms/3a/aec.c",
+    "copy": "algorithms/3a/aec.c",
+    "sha256": "f49f6d66d7403b33692523683c44ec36119addc70a66b9544caf04029df2b21b"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/algorithms/3a/af.c",
+    "copy": "algorithms/3a/af.c",
+    "sha256": "2f2651a9a0c5fc2bffa9670f99b81d2e886704dee789fe225530958b652e68d1"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/algorithms/3a/awb.c",
+    "copy": "algorithms/3a/awb.c",
+    "sha256": "540283a1efbc638ac84f0a6c0e37c555079d04411f37024a8230c4fe2b762c9b"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/algorithms/3a/stats.c",
+    "copy": "algorithms/3a/stats.c",
+    "sha256": "7cdaa2d74f3163426dcded9807b7ce1d0e5670c4666742824aad2cad63750123"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/algorithms/iq.c",
+    "copy": "algorithms/iq.c",
+    "sha256": "6145c0ce289c70397fbd3ef429387ec59e0f22491f63072cfcb82d37c9e1e840"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/algorithms/iq_interpolation.c",
+    "copy": "algorithms/iq_interpolation.c",
+    "sha256": "879a7b2d0156393373e37dea7b382506c1771acd2a55e6c3f4df55c04f142106"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat/libisp_3a.a",
+    "copy": "out/imx274-fx1-softfloat/libisp_3a.a",
+    "sha256": "7323bab33277a11dd1be89321bcf109c84aae84482b215a50c73010b6d414e36"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat/libisp_iq.a",
+    "copy": "out/imx274-fx1-softfloat/libisp_iq.a",
+    "sha256": "d90c95f2f7a016c01b5adc20c6c92ecbb72df8c514f0db3d1b57389bf8cc01fb"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat/libisp_sdk.a",
+    "copy": "out/imx274-fx1-softfloat/libisp_sdk.a",
+    "sha256": "9ab2b6687af7c74027e9caa22cfbbed194a0d621ae7cf57b7891c0d24d1d3274"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat/bins/fpt.sensormodule.sony_imx274.bin",
+    "copy": "out/imx274-fx1-softfloat/bins/fpt.sensormodule.sony_imx274.bin",
+    "sha256": "2d27aa99ea29d1fb71584c1b6d398443614dbdef5e455405ee637200523bdef5"
+  },
+  {
+    "source": "/home/ISP/hieudt101/isp-rtos-sdk_2_12/out/imx274-fx1-softfloat/bins/fpt.tuned.sony_imx274.bin",
+    "copy": "out/imx274-fx1-softfloat/bins/fpt.tuned.sony_imx274.bin",
+    "sha256": "1c7c3dd17ea0033575cd211de81218a40d407ac32214050a45d3d150e95e2ba3"
+  }
+]
