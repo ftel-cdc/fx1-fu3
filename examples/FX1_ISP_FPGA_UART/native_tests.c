@@ -9,6 +9,11 @@ static native_state_t n;
 static fx1_isp_profile_t p;
 static neon_isp_aec_snapshot_t a;
 static neon_isp_awb_snapshot_t w;
+static bool test_native_init(native_state_t *state,fx1_isp_profile_t *profile)
+{
+ if(!native_init(state,profile))return false;
+ state->feedback=state->initial;state->feedback_valid=true;return true;
+}
 static void sample(void)
 {
  memset(&a,0,sizeof(a));memset(&w,0,sizeof(w));
@@ -138,12 +143,12 @@ static void gain_mapping_tests(void)
  for(unsigned i=0;i<FX1_ISP_IQ_BPC_MAX_POINTS;++i) {put16(bpc_wire+200+4*i,(uint16_t)i);put16(bpc_wire+202+4*i,0);}
  assert(native_gain_iq(&n,256,&p));assert_gain_mapping(&n,256,&p);
  put16(bpc_wire+4,FX1_ISP_IQ_BPC_MAX_POINTS+1);bpc->size+=4;assert(!native_gain_iq(&n,256,&p));
- n.package.pipeline=saved;fpga_profile(&p);assert(native_init(&n,&p));
+ n.package.pipeline=saved;fpga_profile(&p);assert(test_native_init(&n,&p));
  puts("PASS gain IQ: all NR/EE/BPC fields and LUTs, real gain-gap interpolation, CNF MAS fallback/off, factory ordering/bounds/max, profile valid+geometry");
 }
 int main(void)
 {
- fpga_profile(&p);p.iq.bpc.enabled=0;assert(native_init(&n,&p));
+ fpga_profile(&p);p.iq.bpc.enabled=0;assert(test_native_init(&n,&p));
  assert(p.iq.bpc.enabled);
  const isp_pipeline_block_view_t *bpc=isp_pipeline_block_find(&n.package.pipeline,ISP_PIPELINE_BPC);
  isp_bpc_setting_t bpc_setting;
@@ -211,6 +216,14 @@ int main(void)
  a.identity.frame=w.identity.frame=0;assert(native_process(&n,&a,&w,&p));
  assert(n.stats.frame_id==UINT64_C(0x100000000));
  calls=n.calls;assert(!native_process(&n,&a,&w,&p));assert(n.calls==calls && n.held==8);
+ /* Feedback is the quantized sensor input, never the new proposal. */
+ n.feedback.exposure_lines=600;n.feedback.analog_gain_q8=512;
+ sample();a.identity.frame=w.identity.frame=8;
+ assert(native_process(&n,&a,&w,&p));
+ assert(n.input_lines==600 && n.input_gain==512);assert_gain_mapping(&n,512,&p);
+ n.feedback_valid=false;calls=n.calls;
+ a.identity.frame=w.identity.frame=16;assert(!native_process(&n,&a,&w,&p));
+ assert(n.held==10 && n.calls==calls);
  puts("PASS real native SOURCE execution on host: package decode/CRC/schema, repeated test controls/state, target, exact ROI counts, missing CCT, cadence/wrap; no FPGA execution");
  return 0;
 }

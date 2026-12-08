@@ -5,13 +5,15 @@
 #include "isp/isp_3a.h"
 #include "isp/isp_bin.h"
 #include "isp/isp_iq_setting.h"
+#include "imx274_control.h"
 _Static_assert(ISP_3A_ABI_VERSION==3,"native 3A ABI");
-/* Test controls are assumptions, never sensor-effective metadata. */
+/* Sensor feedback is IIC-acknowledged and latency-model gated; no readback proof. */
 typedef struct {
  isp_package_t package;
  isp_aec_state_t ae;
  isp_awb_state_t awb;
- isp_controls_t initial, proposed;
+ isp_controls_t initial, proposed, feedback;
+ bool feedback_valid;
  isp_3a_debug_result_t debug;
  isp_aec_zone_stats_t aec[768];
  isp_awb_zone_stats_t rgb[768];

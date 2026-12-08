@@ -180,7 +180,8 @@ bool native_process(native_state_t *n,const neon_isp_aec_snapshot_t *a,const neo
  uint64_t sequence=n->have_frame?n->frame_sequence+delta:a->identity.frame;
  n->stats.frame_id=sequence;
  n->source_profile=a->identity.profile;
- n->proposed=n->initial; /* sensor proposals NEVER feed the next AEC call */
+ if(!n->feedback_valid) {n->held=10;return false;}
+ n->proposed=n->feedback; /* owner supplies an ACKed, latency-eligible quantized commit */
  /* AWB convergence starts from the last backend-confirmed ISP WB profile. */
  n->proposed.wb_red_q8=p->iq.wb.gain_q8[0];
  n->proposed.wb_blue_q8=p->iq.wb.gain_q8[2];
@@ -194,12 +195,12 @@ bool native_process(native_state_t *n,const neon_isp_aec_snapshot_t *a,const neo
  isp_awb_update_for_lux_stateful_debug(&n->stats,&n->package.tuning,&n->proposed,n->debug.lux_index_q16_16,&n->awb,&n->debug);
  if(!(n->debug.valid_mask&ISP_3A_DEBUG_VALID_CCT) || (n->debug.valid_mask&ISP_3A_DEBUG_CCT_INITIAL)) {n->held=3;return false;}
  ++n->awb_results;++n->iq_calls;
- /* Native IQ uses ASSUMED input gain, AEC test Lux and measured AWB CCT.
-  * Gain-only NR/EE/BPC also use this gain. Legacy CNF keeps explicit MAS controls. */
+ /* Native IQ uses the input sensor feedback gain, AEC Lux and measured AWB CCT.
+  * Gain-only NR/EE/BPC use the same feedback gain. Legacy CNF keeps explicit MAS controls. */
  isp_iq_trigger_context_t trigger={.valid_mask=ISP_IQ_TRIGGER_VALID_GAIN|ISP_IQ_TRIGGER_VALID_LUX|ISP_IQ_TRIGGER_VALID_CCT,
-  .analog_gain_q8=256,.lux_index_q16_16=n->debug.lux_index_q16_16,.cct_kelvin=n->debug.cct_kelvin,
+  .analog_gain_q8=n->input_gain,.lux_index_q16_16=n->debug.lux_index_q16_16,.cct_kelvin=n->debug.cct_kelvin,
   .source_frame_id=n->stats.frame_id,.source_context_id=a->identity.context};
- isp_controls_t iqcontrols=n->proposed;iqcontrols.exposure_lines=n->initial.exposure_lines;iqcontrols.analog_gain_q8=256;
+ isp_controls_t iqcontrols=n->proposed;iqcontrols.exposure_lines=n->input_lines;iqcontrols.analog_gain_q8=n->input_gain;
  isp_lsc_setting_t lsc;
  const isp_pipeline_block_view_t *lb=isp_pipeline_block_find(&n->package.pipeline,ISP_PIPELINE_LSC);
  const isp_pipeline_block_view_t *gb=isp_pipeline_block_find(&n->package.pipeline,ISP_PIPELINE_GAMMA);

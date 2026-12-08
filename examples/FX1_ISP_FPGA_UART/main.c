@@ -40,6 +40,12 @@ static void detach(void *u) { (void)u; }
 #ifdef NATIVE_TEST
 #include "native.h"
 #include "native_owner.inc"
+static void pump(void);
+static uint32_t sensor_mmio_read(void *u,uint32_t o) {(void)u;return *(volatile uint32_t *)(uintptr_t)(IMX274_IIC_BASE+o);}
+static void sensor_mmio_write(void *u,uint32_t o,uint32_t v) {(void)u;*(volatile uint32_t *)(uintptr_t)(IMX274_IIC_BASE+o)=v;barrier();}
+static uint32_t sensor_cycles(void *u) {(void)u;return cycles();}
+static uint32_t sensor_frame(void *u) {(void)u;return reg_read(R(TUNE_NEXT_FRAME));}
+static void sensor_service(void *u) {(void)u;pump();}
 #endif
 static void pump(void)
 {
@@ -252,28 +258,32 @@ static void help(void)
 int main(void)
 {
 #ifdef NATIVE_TEST
- text("FX1 ISP NATIVE ASSUMED/TEST UART APP\r\n");
- text(IMAGE_LABEL " RAW10 RGGB STREAM INPUT_PAD; cadence=8; no sensor feedback\r\n");
+ text("FX1 ISP NATIVE SENSOR AEC UART APP\r\n");
+ text(IMAGE_LABEL " RAW10 RGGB STREAM INPUT_PAD; cadence=8; IMX274 AXI IIC feedback, delay >=2 ingress frames\r\n");
 #else
  text("FX1 ISP FIXED PROFILE UART APP\r\n");
  text(IMAGE_LABEL " RAW10 RGGB STREAM INPUT_PAD -> NV12; AEC=OFF AWB=OFF IQ_INTERPOLATION=OFF\r\n");
 #endif
  text("IQ SHA256 ");text(IQ_SOURCE_SHA);text("\r\n");
+#ifdef NATIVE_TEST
+ text("Sensor exposure/gain writes only; no CSI/PHY/GPIO/stream-start configuration.\r\n");
+#else
  text("No CSI/PHY/sensor MMIO; upstream must already supply MAS-compliant stream.\r\n");
+#endif
  log_hex("ISP_VERSION",reg_read(R(COMMON_VER_ID)));
  fpga_profile(&work.profile);
 #ifdef NATIVE_TEST
  if(!native_init(&native.algorithm,&work.profile)) {text("NATIVE PACKAGE CONTRACT FAIL\r\n");return 4;}
  native.next_id=1;logging=false;
- text("ASSUMED/TEST EI=200 target=50 gain_q8=256 effective_confirmed=0; NO SENSOR WRITE\r\n");
+ text("AEC startup EI=200 target=50; initial controls will be written once to IMX274\r\n");
  log_hex("TEST_STARTUP_LINES",native.algorithm.initial.exposure_lines);
  log_hex("STARTUP_NATIVE_GAIN_Q8",native.algorithm.startup_native_gain);
  log_hex("TEST_STARTUP_EI_Q16",(uint32_t)native.algorithm.startup_ei);
  if(native.algorithm.startup_native_gain!=256)text("WARNING native EI conversion gain differs from ASSUMED 1x\r\n");
  text("AWB ROI=16x1 whole-zone strips; AEC scalar thresholds=96/3744 strict; AWB cell limits=96/3744 inclusive\r\n");
  text("IQ native BLC/WB/CCM/LSC/Gamma/NR2D/EE/BPC; gain-only NR2D/EE/BPC loaded at startup\r\n");
- text("IQ gain=ASSUMED 1x; CNF SDK off -> off, legacy enabled -> csrw MAS; DG/GTM/CSC=csrw/defaults; geometry=board\r\n");
- text("CCT startup is not measured; Lux uses assumed controls\r\n");
+ text("IQ gain=delay-gated sensor feedback; CNF SDK off -> off, legacy enabled -> csrw MAS; DG/GTM/CSC=csrw/defaults; geometry=board\r\n");
+ text("CCT startup is not measured; IIC ACK + delay model is not sensor readback proof\r\n");
 #endif
  work.config=(neon_isp_session_config_t){.width=WIDTH,.height=HEIGHT,
   .y_stride=DMA_STRIDE,.uv_stride=DMA_STRIDE,.dma_alignment=16,.raw_depth=10,.bayer_pattern=0,
@@ -307,6 +317,19 @@ int main(void)
   while(!work.observation.hardware.ingress_ready && !fault && cycles()-t<2u*CPU_HZ) pump();
   if(!work.observation.hardware.ingress_ready) fault=0xF900u;
  }
+#ifdef NATIVE_TEST
+ if(!fault) {
+  sensor_io_t io={.read=sensor_mmio_read,.write=sensor_mmio_write,.cycles=sensor_cycles,
+   .frame=sensor_frame,.service=sensor_service,.cpu_hz=CPU_HZ};
+  if(!native_sensor_boot(&io)) {text("SENSOR TIMING CONTRACT FAIL\r\n");fault=0xFC10u;}
+  else {
+   log_hex("SENSOR_TIMING_MODE",IMX274_TIMING_MODE);log_hex("SENSOR_HMAX",IMX274_HMAX);log_hex("SENSOR_VMAX",IMX274_VMAX);
+   log_hex("SENSOR_SVR",IMX274_SVR);log_hex("SENSOR_HMAX_CLK_HZ",IMX274_HMAX_CLK_HZ);
+   native_log_t startup=native.latest;
+   text("SENSOR_STARTUP_SYNC (no AEC stats yet)\r\n");native_print_record(&startup);
+  }
+ }
+#endif
  if(fault) { text("APP INIT FAILED; use status or exit (drain required)\r\n");status(); }
  else help();
  char command[40];unsigned n=0;bool overflow=false;
@@ -329,7 +352,15 @@ int main(void)
     else if(!strcmp(command,"snap")) { if(!snapshot()) {text("SNAP FAIL timeout or stream fault\r\n");status();} }
     else if(!strcmp(command,"dump thumb")) dump(true);
     else if(!strcmp(command,"dump nv12")) dump(false);
-    else if(!strcmp(command,"dump meta")) dump_metadata();
+    else if(!strcmp(command,"dump meta")) {
+#ifdef NATIVE_TEST
+     native_dump_begin();
+#endif
+     dump_metadata();
+#ifdef NATIVE_TEST
+     native_dump_end();
+#endif
+    }
     else if(!strcmp(command,"log on")) { logging=true;text("LOG ON\r\n"); }
     else if(!strcmp(command,"log off")) { logging=false;text("LOG OFF\r\n"); }
     else if(!strcmp(command,"exit")) {

@@ -38,7 +38,7 @@ static void arm_and_apply(const neon_isp_session_backend_t *ops,unsigned profile
 int main(void)
 {
  (void)mmio_retire; /* Output retirement is covered by the owner/session suites. */
- fpga_profile(&p);assert(native_init(&n,&p));install_gain_fixture(&n);
+ fpga_profile(&p);assert(test_native_init(&n,&p));install_gain_fixture(&n);
  assert(native_gain_iq(&n,256,&p));assert_gain_mapping(&n,256,&p);
  neon_isp_session_config_t config=test_geometry(&p);config.stream_drop=true;
  for(unsigned i=0;i<4;++i) {

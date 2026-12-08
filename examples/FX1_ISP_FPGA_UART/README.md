@@ -1,13 +1,13 @@
 # FX1 ISP FPGA UART — profile cố định, direct stream liên tục
 
-Có thêm bản **native ASSUMED/TEST**, build riêng bằng `make native`; kiểm tra bằng
+Có thêm bản **native AEC sensor feedback**, build riêng bằng `make native`; kiểm tra bằng
 `make native-test`. Bản native dùng layout SRAM **200 KiB tại 0xC0000000** và
 yêu cầu PDI tương ứng. Bản fixed cũng dùng layout code 200 KiB tại 0xC0000000,
 data/stack tại 0xC0040000; không dùng với loader 48 KiB cũ.
 Xem [NATIVE_REPORT.md](NATIVE_REPORT.md) cho nguồn/hash, contract, controls,
 log/counter, lệnh build/capture và giới hạn xác minh.
 
-App bare-metal RV32 nạp qua UART loader, entry `0xC0000000`. Không chạy FreeRTOS,
+App fixed bare-metal RV32 nạp qua UART loader, entry `0xC0000000`. Không chạy FreeRTOS,
 không link thư viện AEC/AWB/IQ nội suy, không gọi CSI/PHY/I2C/sensor và không có
 sensor check. App không tự tạo nguồn RAW: FPGA phải có nguồn upstream đang hoạt
 động đưa stream đúng chuẩn MAS tới ISP. PDI camera hiện có có thể đã khởi tạo
@@ -271,8 +271,9 @@ host test trong cùng component. `SOURCES.json`/`PROVENANCE.json` ở component 
 nguồn SDK và SHA-256; không cần truy cập cây SDK khi build native.
 
 Native gọi NR 2D, EE/Sharpness, BPC và CNF selector của SDK ở startup và mỗi lần
-IQ live thành công, với cùng `analog_gain_q8=256` (ASSUMED 1×) đang dùng. Không
-feed gain AEC đề xuất vào IQ. BPC không còn ép tắt: enable, sáu threshold và
+IQ live thành công, dùng analog gain của sensor commit đã ACK và qua cửa sổ
+latency. Gain/exposure AEC đề xuất chỉ trở thành feedback sau khi ghi đủ nhóm
+REGHOLD thành công và stats frame đạt mốc hiệu lực; không feed proposal trực tiếp. BPC không còn ép tắt: enable, sáu threshold và
 factory coordinates theo package. NR 2D cũng theo enable/mode từ package; EE
 map đầy đủ flag, radial controls và bốn LUT. Với package hiện tại NR 2D/CNF tắt, BPC bật (256/160), EE bật; nối thuật toán không tự đổi enable trong tuning.
 
@@ -293,3 +294,67 @@ mesh baseline `.csrw` 17×9 để kiểm resident validation/bank 1, vì mesh SD
 không thể thay geometry global qua một live profile. Kiểm thử này không bật LSC
 trong binary: package hiện tại vẫn tắt LSC. Xem báo cáo artifact tại
 `build/native-200k/extended_iq_report.json`. Chưa chạy xác minh trên board.
+
+## Native AEC → IMX274 qua AXI IIC
+
+Bản native hiện ghi shutter/gain qua AXI IIC `0x08101000`, địa chỉ sensor 7-bit
+`0x1A`. Không khởi tạo GPIO/reset/clock, CSI/PHY hoặc stream-start; resident phải
+đã khởi tạo sensor và cung cấp stream trước `run app`. Không đọc register sensor.
+Bản fixed không dùng đường IIC này. Output giữ NV12 semi-planar và dump meta cũ.
+
+Timing mặc định (mode 0) lấy theo `imx274_1080p30.h`: HMAX=1080, VMAX=2220,
+SVR=0, SHR_MIN=8, HMAX clock=72 MHz; CPU timeout dùng 100 MHz. Mode 1 dùng
+HMAX=260, VMAX=9231 theo XML. Đây là lựa chọn compile-time, không tự phát hiện PDI:
+
+```sh
+make native
+make native-test
+# Nếu PDI thực sự dùng timing XML Mode 3, build riêng:
+make -f Makefile.native IMX274_TIMING_MODE=1 BUILD="$PWD/build/native-sensor-mode1" test
+```
+
+Log startup in mode/HMAX/VMAX/SVR và kết quả đồng bộ ban đầu. App chờ ingress đã
+sẵn sàng và counter đã ổn định sau takeover, ghi `0x3012=0` một lần để bỏ digital
+gain sensor (header resident có thể đặt 3), rồi ghi startup controls native qua
+REGHOLD. Sau đó mỗi kết quả native thành công thực hiện nhóm sáu ghi:
+`302D=1 → 300C=SHR_L → 300D=SHR_H → 300A=PGC_L → 300B=PGC_H → 302D=0`.
+Nếu SHR/PGC không đổi thì bỏ qua cả nhóm. Không ghi sensor khi đang dump NV12,
+thumbnail hoặc metadata, hay trong cửa sổ snap đang thu metadata.
+
+Quy đổi shutter dùng đúng tỷ số `SDK line_length/pixel_clock` so với `HMAX/72MHz`,
+round-nearest rồi kẹp hardware exposure vào `[4, VMAX*(SVR+1)-8]`. PGC tính bằng
+`2048-524288/gain_q8`, giới hạn 0..1957; gain input dưới 256 kẹp về 256.
+Feedback dùng exposure/gain tính ngược từ hardware code sau lượng tử hóa.
+AEC target=50, startup EI=200 và các policy tuning hiện có vẫn giữ nguyên.
+
+Mốc cho stats được lấy từ ISP NEXT_FRAME sau ACK cuối và callback service, cộng
+ít nhất hai frame, không lấy từ frame stats cũ đã dùng để tính đề xuất. Chỉ stats
+qua mốc mới được nạp commit vào AEC/IQ; các frame chuyển tiếp không chạy AEC.
+Cadence vẫn ít nhất tám ingress frame. Đây là mô hình độ trễ dựa trên ACK,
+**không phải xác nhận readback hoặc metadata hiệu lực riêng từng frame sensor**.
+
+IIC mỗi lần chờ tối đa 5 ms; chờ idle và chờ truyền có timeout riêng. Callback
+pump chạy giữa các lần ghi; processing guard ngăn worker chạy lồng. ISR được
+xóa bằng toggle các bit đã quan sát. Khi lỗi, driver yêu cầu STOP bằng MSMS
+nếu cần, chỉ SOFTR=0x0A/CR=1 khi bus đã idle. Bus còn bận thì trả lỗi và hoãn reset,
+không đụng GPIO. Nếu lỗi giữa nhóm, thử nhả REGHOLD, giữ bản commit cũ để log
+nhưng đánh dấu uncertain và khóa feedback. Chu kỳ sau ghi lại trọn nhóm trước
+khi tiếp tục chờ latency; không dùng commit cũ như bằng chứng sensor vẫn giữ nó.
+
+Mặc định `log off`; `log on` xuất record tại command loop. `status` luôn có các
+counter và record mới nhất. Mã SENSOR_WRITE_STATUS: 0 OK, 1 SKIPPED_UNCHANGED,
+2 ERR_NACK (gồm arbitration lost), 3 ERR_TIMEOUT, 4 ERR_BUSY, 5 ERR_CONFIG,
+6 NOT_ATTEMPTED (AEC/IQ chưa tạo được candidate hợp lệ). SENSOR_WRITE_ATTEMPTED,
+SENSOR_COMMIT_VALID, SENSOR_UNCERTAIN và SENSOR_ELIGIBLE_FRAME giúp phân biệt
+đề xuất, lần ghi và cửa sổ feedback; SENSOR_RETRY=1 là sửa lại nhóm sau lỗi.
+SENSOR_WRITES_OK/SKIPPED/ERR đếm yêu cầu cập nhật controls, không đếm từng byte.
+Ví dụ UART sinh bởi host mock: `build/native_sensor_uart_example.log`.
+
+Đã kiểm thử mock MMIO cho cả hai timing, conversion/clamps, FIFO dynamic mode,
+REGHOLD/unchanged, NACK/arbitration/timeout/busy/FIFO-full, lỗi cả hold release,
+retry/feedback delay/wrap và reentrant callback. Owner kiểm feedback vào AEC/IQ,
+ring log khi log off và không ghi khi dumping. Real-backend live MMIO, metadata,
+RAM helpers, Python capture và fixed regression cũng qua. Chưa nạp/chạy FPGA;
+cần xác minh timing PDI, IIC ACK/hold latch, độ trễ sensor thực, dòng UART và hội
+tụ AEC trên board. Sensor controls mới sẽ tồn tại sau khi app trả về resident
+cho đến khi firmware khác ghi lại.

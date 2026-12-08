@@ -7,9 +7,14 @@ static struct { fx1_isp_profile_t profile;neon_isp_session_config_t config;neon_
 static bool started=true,returning;
 static uint32_t fault,last_errors;
 static const neon_isp_session_backend_t *ops;
-static void text(const char *s) {(void)s;}
-static void log_hex(const char *s,uint32_t v) {(void)s;(void)v;}
+static unsigned text_calls;
+static bool emit_example;
+static void text(const char *s) {++text_calls;if(emit_example)fputs(s,stdout);}
+static void log_hex(const char *s,uint32_t v) {++text_calls;if(emit_example)printf("%s=0x%08x\r\n",s,v);}
 #include "native_owner.inc"
+#include "sensor_mock.h"
+static sensor_mock_t sensor_bus;
+static void reentrant_service(void *u) {(void)u;assert(native.processing);native_worker();}
 static bool available[2];
 static uint32_t submissions;
 static const void *pinned;
@@ -32,11 +37,12 @@ neon_camera_result_t fx1_isp_backend_read_stats_selected(fx1_isp_backend_t *b,un
 static neon_camera_result_t apply_fake(void *b,const neon_isp_session_transaction_t *t)
 {
  (void)b;assert(t->mode==NEON_ISP_APPLY_NEXT);
- assert_gain_mapping(&native.algorithm,256,t->profile.data);
+ assert_gain_mapping(&native.algorithm,native.algorithm.input_gain,t->profile.data);
  ++submissions;pinned=t->profile.data;return NEON_CAMERA_PENDING;
 }
 static void publish(uint32_t frame)
 {
+ sensor_bus.frame=frame+1u;
  a.identity.frame=w.identity.frame=frame;available[0]=available[1]=true;native_drain();
 }
 static void retire(uint32_t frame,uint32_t profile,uint32_t errors)
@@ -45,10 +51,114 @@ static void retire(uint32_t frame,uint32_t profile,uint32_t errors)
  o.outputs[0].identity=(neon_isp_frame_identity_t){.valid=NEON_ISP_ID_FRAME|NEON_ISP_ID_PROFILE,.ingress_frame=frame,.profile_id=profile,.stream_errors=errors};
  native_observe(&o);
 }
-int main(void)
+static void deadlock_fixture(uint32_t raw_luma)
 {
+ memset(&native,0,sizeof(native));memset(&work,0,sizeof(work));
+ fault=last_errors=0;returning=false;started=true;logging=false;submissions=0;
+ available[0]=available[1]=false;
+ fpga_profile(&work.profile);assert(native_init(&native.algorithm,&work.profile));
+ work.config=(neon_isp_session_config_t){.width=WIDTH,.height=HEIGHT,
+  .source=NEON_ISP_SOURCE_STREAM,.input_policy=NEON_ISP_INPUT_PAD,.raw_depth=10,
+  .y_stride=DMA_STRIDE,.uv_stride=DMA_STRIDE,.stats_capture_mask=7};
+ sensor_mock_init(&sensor_bus);sensor_bus.hook=reentrant_service;
+ sensor_io_t io=sensor_mock_io(&sensor_bus);assert(native_sensor_boot(&io));
+ native.log_head=native.log_tail=0;native.next_id=1;
+ sample();a.global.sum=(uint64_t)WIDTH*HEIGHT*raw_luma;
+ for(unsigned z=0;z<256;++z)a.zones[z].sum=a.zones[z].count*raw_luma;
+ memset(a.histogram,0,sizeof(a.histogram));a.histogram[raw_luma>>6]=WIDTH*HEIGHT;
+ memset(w.zones,0,sizeof(w.zones));memset(&w.global,0,sizeof(w.global));
+ publish(100);assert(!native.have_ae); /* cadence anchor */
+}
+static void assert_sensor_group(unsigned first)
+{
+ const sensor_controls_t *c=&native.sensor.requested;
+ const uint16_t regs[]={0x302d,0x300c,0x300d,0x300a,0x300b,0x302d};
+ const uint8_t values[]={1,(uint8_t)c->shr,(uint8_t)(c->shr>>8),
+  (uint8_t)c->pgc,(uint8_t)(c->pgc>>8),0};
+ assert(sensor_bus.transactions==first+6);
+ for(unsigned i=0;i<6;++i) {
+  assert(sensor_bus.regs[first+i]==regs[i] && sensor_bus.values[first+i]==values[i]);
+  unsigned j=4*(first+i);
+  assert(sensor_bus.fifo[j]==0x134 && sensor_bus.fifo[j+1]==(regs[i]>>8) &&
+   sensor_bus.fifo[j+2]==(regs[i]&255) && sensor_bus.fifo[j+3]==(0x200u|values[i]));
+ }
+}
+static void deadlock_tests(void)
+{
+ unsigned output_before=text_calls;
+ /* Real AEC on dark and bright frames, with zero qualified AWB cells. */
+ for(unsigned bright=0;bright<2;++bright) {
+  deadlock_fixture(bright?3800:80);
+  unsigned first=sensor_bus.transactions;
+  publish(108);retire(108,1,0);native_worker();
+  assert(native.algorithm.ae_results==1 && native.algorithm.held==3);
+  assert(!submissions && !native.pending && !native.processing);
+  assert_sensor_group(first);
+  sensor_controls_t expected;
+  assert(sensor_quantize(&native.sensor,native.algorithm.proposed.exposure_lines,
+   native.algorithm.proposed.analog_gain_q8,&expected));
+  assert(!memcmp(&expected,&native.sensor.committed,sizeof(expected)));
+  assert(native.sensor.eligible_frame==111 && native.log_head==1);
+  assert(native.latest.held==3 && native.latest.attempted && native.latest.status==SENSOR_OK);
+  assert(native.latest.applied_lines==expected.exposure_lines && native.latest.applied_gain==expected.analog_gain_q8);
+  assert(native.latest.eligible==111 && native.latest.commit_valid && !native.latest.uncertain);
+  publish(116);retire(116,1,0);native_worker();
+  assert(native.algorithm.ae_results==2 && native.algorithm.held==3 && !submissions);
+  assert(native.algorithm.input_lines==expected.exposure_lines && native.algorithm.input_gain==expected.analog_gain_q8);
+ }
+ /* Both a mapping rejection and an AEC target failure must not reuse a
+  * previous successful proposal or its attempted flag/cumulative count. */
+ for(unsigned target=0;target<2;++target) {
+  deadlock_fixture(80);
+  publish(108);retire(108,1,0);native_worker();
+  assert(native.algorithm.ae_results==1 && native.sensor_attempted);
+  if(target) {
+   isp_tuning_t *q=&native.algorithm.package.tuning;
+   q->ae_target_luma=49;q->aec_extended.startup_luma_target=49;
+   for(unsigned i=0;i<q->aec_extended.lux_target_region_count;++i)
+    q->aec_extended.lux_target_regions[i].luma_target=49;
+  } else a.global.sum++; /* inconsistent zone/global sums */
+  unsigned words=sensor_bus.words;
+  publish(116);retire(116,1,0);native_worker();
+  assert(native.algorithm.held==(target?2u:1u) && native.algorithm.ae_results==1);
+  assert(sensor_bus.words==words && !submissions && !native.sensor_attempted);
+  assert(!native.latest.attempted && native.latest.status==SENSOR_NOT_ATTEMPTED);
+ }
+ /* AWB hold and IIC failure coexist: retain held=3, repair the complete
+  * group without new AEC, then feed the repaired commit after the delay. */
+ for(unsigned timeout=0;timeout<2;++timeout) {
+  deadlock_fixture(80);
+  sensor_controls_t old=native.sensor.committed;
+  sensor_bus.fail_at=sensor_bus.transactions+3;sensor_bus.failure=timeout?0:2;
+  publish(108);retire(108,1,0);native_worker();
+  assert(native.algorithm.held==3 && native.algorithm.ae_results==1);
+  assert(!submissions && !native.pending && native.sensor.uncertain);
+  assert(!memcmp(&old,&native.sensor.committed,sizeof(old)));
+  assert(native.latest.held==3 && native.latest.attempted && native.latest.uncertain);
+  assert(native.latest.status==(timeout?SENSOR_ERR_TIMEOUT:SENSOR_ERR_NACK));
+  unsigned first=sensor_bus.transactions;
+  publish(116);retire(116,1,0);native_worker();
+  assert_sensor_group(first);
+  assert(native.algorithm.ae_results==1 && !submissions && !native.sensor.uncertain);
+  assert(native.latest.retry && native.latest.attempted && native.latest.status==SENSOR_OK);
+  assert(native.sensor.eligible_frame==119);
+  sensor_controls_t repaired=native.sensor.committed;
+  publish(124);retire(124,1,0);native_worker();
+  assert(native.algorithm.ae_results==2 && native.algorithm.held==3 && !submissions);
+  assert(native.algorithm.input_lines==repaired.exposure_lines && native.algorithm.input_gain==repaired.analog_gain_q8);
+ }
+ assert(text_calls==output_before); /* log off never emits UART text */
+ puts("PASS AEC/AWB deadlock: dark/bright AWB hold still writes REGHOLD/SHR/PGC; failed AEC never writes; AWB hold + NACK/timeout repairs and feeds delayed controls");
+}
+int main(int argc,char **argv)
+{
+ (void)argv;
  const neon_isp_session_backend_t fake={.read_stats=read_fake,.apply=apply_fake};ops=&fake;
  fpga_profile(&work.profile);assert(native_init(&native.algorithm,&work.profile));
+ sensor_mock_init(&sensor_bus);sensor_bus.hook=reentrant_service;
+ sensor_io_t sensor_io=sensor_mock_io(&sensor_bus);assert(native_sensor_boot(&sensor_io));
+ assert(native.sensor.status==SENSOR_OK && native.sensor.writes_ok==1 && !native.algorithm.feedback_valid);
+ native.log_head=native.log_tail=0;
  work.config=(neon_isp_session_config_t){.width=WIDTH,.height=HEIGHT,.source=NEON_ISP_SOURCE_STREAM,.input_policy=NEON_ISP_INPUT_PAD,.raw_depth=10,.bayer_pattern=0,.y_stride=DMA_STRIDE,.uv_stride=DMA_STRIDE,.stats_capture_mask=7};
  native.next_id=1;logging=true;sample();publish(100);assert(!native.have_ae);
  publish(108);assert(native.have_ae && !native.algorithm.calls); /* drain never computes */
@@ -103,9 +213,50 @@ int main(void)
  unsigned submitted_before=submissions;
  publish(220);retire(220,1,0);native_worker();
  assert(submissions==submitted_before && !native.pending && native.algorithm.held==4);
+ assert(native.latest.attempted && (native.latest.status==SENSOR_OK || native.latest.status==SENSOR_SKIPPED_UNCHANGED));
  *nr=saved_block;
  publish(228);retire(228,1,0);native_worker();
  assert(submissions==submitted_before+1 && native.pending);
+ /* Delay gate uses NEXT_FRAME at write completion, not old stats identity. */
+ o.applied_id=native.pending_id;native_observe(&o);
+ native.processing=true;sensor_bus.frame=237;
+ assert(sensor_apply(&native.sensor,600,512)==SENSOR_OK);native.processing=false;
+ assert(native.sensor.eligible_frame==239);
+ unsigned aec_before=native.algorithm.calls,words_before=sensor_bus.words,output_before=text_calls;
+ publish(236);retire(236,1,0);native_worker();
+ assert(native.algorithm.calls==aec_before && sensor_bus.words==words_before && native.algorithm.held==10);
+ publish(244);retire(244,1,0);native_worker();
+ assert(native.algorithm.input_lines==600 || native.algorithm.input_lines==598);
+ assert(native.algorithm.input_gain==512 && native.algorithm.calls==aec_before+1 && text_calls==output_before);
+ assert(native.latest.input_gain==512 && native.latest.shr==native.sensor.requested.shr && native.latest.pgc==native.sensor.requested.pgc);
+ sensor_controls_t previous=native.sensor.committed;
+ words_before=sensor_bus.words;native_dump_begin();publish(252);retire(252,1,0);native_worker();
+ assert(sensor_bus.words==words_before);native_dump_end();
+ o.applied_id=native.pending_id;native_observe(&o);
+ /* Dark frame forces a new request. Failed group leaves the old commit and
+  * produces an owned log even with log off; the next cycle repairs it. */
+ sample();a.global.sum=(uint64_t)WIDTH*HEIGHT*80u;
+ for(unsigned z=0;z<256;++z)a.zones[z].sum=a.zones[z].count*80u;
+ memset(a.histogram,0,sizeof(a.histogram));a.histogram[1]=WIDTH*HEIGHT;
+ sensor_bus.fail_at=sensor_bus.transactions+3;sensor_bus.failure=2;logging=false;
+ publish(260);retire(260,1,0);native_worker();
+ assert(native.sensor.status==SENSOR_ERR_NACK && native.sensor.uncertain && !native.pending);
+ assert(!memcmp(&previous,&native.sensor.committed,sizeof(previous)) && native.latest.status==SENSOR_ERR_NACK);
+ assert(native.latest.applied_lines==previous.exposure_lines && native.latest.applied_gain==previous.analog_gain_q8);
+ assert(native.latest.hw==native.sensor.requested.exp_lines_hw && native.latest.uncertain);
+ aec_before=native.algorithm.calls;unsigned before_retry=submissions;
+ publish(268);retire(268,1,0);native_worker();
+ assert(native.sensor.status==SENSOR_OK && !native.sensor.uncertain && native.latest.retry);
+ assert(native.algorithm.calls==aec_before && submissions==before_retry);
+ sensor_controls_t retried=native.sensor.committed;
+ publish(276);retire(276,1,0);native_worker();
+ assert(native.algorithm.input_lines==retried.exposure_lines && native.algorithm.input_gain==retried.analog_gain_q8);
+ assert(native.algorithm.calls==aec_before+1 && submissions==before_retry+1);
+ output_before=text_calls;native_emit_log();assert(text_calls==output_before);
+ assert(native.sensor.writes_err==1 && native.sensor.writes_ok>=3);
+ if(argc>1) {emit_example=true;native_log_t example=native.latest;native_print_record(&example);emit_example=false;}
+ deadlock_tests();
+ puts("PASS closed-loop owner: ACKed quantized controls feed next AEC/IQ, completion+2 frame gate, no reentrant AEC or dump writes, error log/hold release/retry and feedback recovery");
  puts("PASS owner: stats drain only, retired same-frame/profile gate, framing/fatal holds, immutable pending payload, armed vs confirmed applied, no catch-up");
  return 0;
 }

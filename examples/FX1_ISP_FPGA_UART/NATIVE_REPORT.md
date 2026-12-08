@@ -1,4 +1,8 @@
-# Native ASSUMED/TEST — kết quả triển khai ngày 2026-12-07
+# Native ISP UART — AEC sensor feedback và lịch sử triển khai
+
+Bản hiện tại đã có AXI IIC exposure/gain feedback; xem mục cuối
+"IMX274 sensor closed-loop handoff" và README. Các mục ASSUMED/TEST phía dưới
+là lịch sử trước khi nối actuator, không mô tả đường điều khiển hiện tại.
 
 Đã tạo firmware native riêng; chưa nạp hoặc chạy FPGA. Commit nền
 `fc1a0430e96120d85b92b9c0b7dad634300749fe`; repo sạch lúc bắt đầu, chưa tạo commit mới.
@@ -412,3 +416,92 @@ Final artifact: 106156 bytes; `.workspace` 490912 bytes; entry `0xc0000000`; RV3
 SHA256 `deebb6a8f0a31ba79a25d6b35c1d2b056d775bec986a5990fc275203c4ab0c12`.
 Tests/log: `build/native_extended_iq_test.log`, `build/native_extended_iq_python.log`;
 structured report: `build/native-200k/extended_iq_report.json`.
+
+## IMX274 sensor closed-loop handoff
+
+Implemented `imx274_control.c/h` as a write-only sensor actuator using the resident
+AXI IIC dynamic FIFO sequence, ISR toggle semantics and bounded 5 ms waits. Init
+only enables CR on an idle bus; errors request STOP/clear MSMS where appropriate
+and soft-reset the IIC only after idle. No GPIO, CSI/PHY, sensor reset/start/standby
+or sensor-register reads are added. References read locally: `pg090-axi-iic.pdf`
+(register table/dynamic flow/error handling), IMX274 datasheet (REGHOLD and register
+reflection timing), resident camera_live_probe.c/imx274_1080p30.h, sensor XML delayInfo.
+
+Default mode 0: HMAX=1080, VMAX=2220, SVR=0, SHR_MIN=8 and 72 MHz timing clock.
+Mode 1: HMAX=260, VMAX=9231. Sensor timing is compile-time and must match the PDI;
+SDK exposure units are separately obtained from the decoded package line length
+and pixel clock. Reduced integer rational conversion, nearest rounding, hardware
+clamps, PGC quantization and inverse conversion are tested. Startup forces sensor
+digital gain register 3012 to zero, then writes native initial exposure/gain in a
+REGHOLD transaction. This happens after ingress startup/counter recovery, so the
+completion-frame fence cannot be invalidated by the initial ISP takeover reset.
+
+Native feedback no longer reloads fixed initial controls each call: owner supplies
+the last fully ACKed quantized commit, gated by stats frame >= NEXT_FRAME captured
+after the last transaction/service + 2 frames. IQ uses that input feedback gain,
+not the newly proposed future gain. Target 50/startup EI200 remain intentional.
+A write error retains diagnostic commit but invalidates feedback because partial
+shadow writes may latch after hold release. Owner retries the complete last request
+on a later cadence and waits through its new fence. No IIC error turns into an
+infinite loop or implicit sensor/GPIO/ISP reset. Initial write failures stay visible
+and retryable; invalid timing prevents init. Pending candidate immutability,
+framing quarantine, fast stats leases and output ownership are preserved.
+
+Worker never emits text. It enqueues complete AEC/sensor records and keeps a latest
+copy even with log off. Only startup/explicit status/command-loop emission prints;
+all image dumps and dump meta guard sensor activity. The reentrant pump callback
+is protected by native.processing. Startup, AEC input, proposal, converted SHR/PGC,
+write status, commit, uncertainty, eligible frame and retry/attempt flags are distinct.
+`effective_confirmed=0` remains explicit: IIC ACK + delay model is not readback proof.
+
+Verification: two timing variants of sensor MMIO tests cover conversion/clamps/
+quantization inverse, exact 3012+REGHOLD sequence, unchanged skip, IRQ semantics,
+NACK/ARB/timeout/FIFO-full/busy, master STOP/reset, failed hold release, retained
+commit/uncertainty, retry and frame wrap. Pure numerical and owner tests verify
+eligible exposure/gain feed the next AEC and all gain IQ blocks, no writes while
+dumping, no AEC reentry during IIC service, full log records with log off and error
+recovery. Both timing native builds, real-backend bank switching/readbacks, capture
+and memory tests pass. Fixed regression and 15 Python tests pass.
+
+No FPGA run was performed. Board verification must confirm actual HMAX/VMAX/clock,
+ACK/latch behavior, delay interpretation under sensor/ISP pipeline timing and AEC
+convergence. GPIO/power/CSI/stream initialization and board ownership remain resident
+responsibilities. Stuck external bus lines cannot be repaired by the permitted
+write-only IIC recovery. Sensor controls persist on app exit unless rewritten.
+
+Default artifact: 110116 bytes; workspace 540336 bytes; entry 0xc0000000; soft-float RVC ILP32.
+SHA256 `210f48c1f4ac219c808d909091057dab4b2cc6183b70a8bb31c8102ea216abd8`.
+Mode 1 artifact: 110116 bytes; SHA256 `1a625a8d63cc66d974a697e877a1608b048c6cefdfb0e0bb6ccfecf63b3e0e91`.
+
+Host-generated UART example (not a board log):
+
+```text
+SENSOR_FEEDBACK=IIC_ACKED_DELAY_MODEL; effective_confirmed=0 (no sensor readback)
+STATS_FRAME=0x00000114
+STATS_PROFILE=0x00000001
+AEC_INPUT_LINES=0x00000868
+AEC_INPUT_GAIN_Q8=0x00000100
+AEC_TARGET=0x00000032
+AEC_LUMA=0x00000005
+AEC_PROPOSED_LINES=0x00000ad1
+AEC_PROPOSED_GAIN_Q8=0x00000166
+AEC_LUX_Q16=0x012eed42
+NATIVE_DEBUG_VALID=0x0000000f
+AWB_MEASURED_CCT=0x00001388
+AWB_RED_Q8=0x0000019d
+AWB_BLUE_Q8=0x000001d1
+NATIVE_HELD_REASON=0x00000000
+SENSOR_EXP_LINES_HW=0x0000029b
+SENSOR_SHR=0x00000611
+SENSOR_PGC=0x00000248
+SENSOR_WRITE_STATUS=0x00000000
+SENSOR_WRITE_STATUS_NAME=OK
+SENSOR_WRITE_ATTEMPTED=0x00000001
+SENSOR_RELEASE_STATUS=0x00000000
+SENSOR_APPLIED_LINES=0x00000ad3
+SENSOR_APPLIED_GAIN_Q8=0x00000166
+SENSOR_ELIGIBLE_FRAME=0x00000117
+SENSOR_COMMIT_VALID=0x00000001
+SENSOR_UNCERTAIN=0x00000000
+SENSOR_RETRY=0x00000000
+```

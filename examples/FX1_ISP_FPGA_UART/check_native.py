@@ -39,9 +39,9 @@ h=run('readelf','-h',elf)
 assert re.search(r'Entry point address:\s+0xc0000000\b',h), 'entry'
 assert not run('nm','-u',elf).strip(), 'undefined symbols'
 syms=run('nm',elf)
-for name in ('isp_ae_update_for_mode_stateful','isp_awb_update_for_lux_stateful_debug','isp_iq_frame_setting_with_triggers','isp_package_decode'):
+for name in ('isp_ae_update_for_mode_stateful','isp_awb_update_for_lux_stateful_debug','isp_iq_frame_setting_with_triggers','isp_package_decode','sensor_apply','sensor_quantize','sensor_write_register'):
     assert re.search(r'\bT '+name+r'$',syms,re.M),name
-for name in ('neon_csi','neon_phy','sensor_start','i2c'):
+for name in ('neon_csi','neon_phy','sensor_start_stream','reset_sensor','sensor_read'):
     assert name not in syms,name
 size=binary.stat().st_size
 assert 0<size<=((size+127)//128*128)<=200*1024, '200 KiB image'
@@ -59,6 +59,12 @@ report['binary']={'bytes':size,'sha256':hashlib.sha256(binary.read_bytes()).hexd
 report['memory']={n:hex(addr[n]) for n in ('__bss_end','__stack_top','__work_start','__work_end')}
 report['memory']['workspace_bytes']=addr['__work_end']-addr['__work_start']
 report['embedded_packages_match']=True
+mode=int((b/'sensor_config').read_text().strip().split('=')[1])
+assert mode in (0,1)
+report['sensor_control']={'iic_base':'0x08101000','address_7bit':'0x1a','timing_mode':mode,
+ 'hmax':1080 if mode==0 else 260,'vmax':2220 if mode==0 else 9231,'svr':0,
+ 'timing_clock_hz':72000000,'delay_frames':2,'timeout_ms':5,'readback_confirmed':False}
+
 (b/'audit.json').write_text(json.dumps(report,indent=2)+'\n')
 print('PASS native/component archive ABI+ISA+instruction audit, source hashes, link symbols, 200 KiB image, workspace/stack')
 print(json.dumps(report['binary']))

@@ -3,9 +3,14 @@
 #define NATIVE_LOG_CAPACITY 1024u
 typedef struct {
  uint32_t frame,profile,input_lines,input_gain,target,luma,lines,gain,lux,valid,cct,held,red,blue;
+ uint32_t hw,shr,pgc,status,release_status,applied_lines,applied_gain,eligible,commit_valid,uncertain,retry,attempted;
 } native_log_t;
 static struct {
  native_state_t algorithm;
+ sensor_state_t sensor;
+ uint32_t sensor_request_lines,sensor_request_gain;
+ native_log_t latest;
+ bool have_latest,sensor_attempted;
  neon_isp_stats_sample_t pair[2]; /* caller-owned, selected payloads only */
  fx1_isp_profile_t candidate;
  neon_isp_frame_identity_t retired[16];
@@ -91,16 +96,44 @@ static native_log_t native_log_snapshot(void)
   .lines=n->proposed.exposure_lines,.gain=n->proposed.analog_gain_q8,
   .lux=(uint32_t)n->debug.lux_index_q16_16,.valid=n->debug.valid_mask,
   .cct=(n->debug.valid_mask&ISP_3A_DEBUG_VALID_CCT)?n->debug.cct_kelvin:0,.held=n->held,
-  .red=n->proposed.wb_red_q8,.blue=n->proposed.wb_blue_q8};
+  .red=n->proposed.wb_red_q8,.blue=n->proposed.wb_blue_q8,
+  .hw=native.sensor.requested.exp_lines_hw,.shr=native.sensor.requested.shr,.pgc=native.sensor.requested.pgc,
+  .attempted=native.sensor_attempted,.status=native.sensor_attempted?native.sensor.status:SENSOR_NOT_ATTEMPTED,.release_status=native.sensor.release_status,
+  .applied_lines=native.sensor.committed.exposure_lines,.applied_gain=native.sensor.committed.analog_gain_q8,
+  .eligible=native.sensor.eligible_frame,.commit_valid=native.sensor.have_commit,.uncertain=native.sensor.uncertain};
 }
 static void native_print_record(const native_log_t *r)
 {
- text("ASSUMED/TEST REPEATED_CONTROLS; Lux depends on assumed controls; effective_confirmed=0\r\n");
- log_hex("TEST_STATS_FRAME",r->frame);log_hex("TEST_STATS_PROFILE",r->profile);
- log_hex("TEST_INPUT_LINES",r->input_lines);log_hex("TEST_INPUT_GAIN_Q8",r->input_gain);log_hex("TEST_TARGET",r->target);
+ text("SENSOR_FEEDBACK=IIC_ACKED_DELAY_MODEL; effective_confirmed=0 (no sensor readback)\r\n");
+ log_hex("STATS_FRAME",r->frame);log_hex("STATS_PROFILE",r->profile);
+ log_hex("AEC_INPUT_LINES",r->input_lines);log_hex("AEC_INPUT_GAIN_Q8",r->input_gain);log_hex("AEC_TARGET",r->target);
  log_hex("AEC_LUMA",r->luma);log_hex("AEC_PROPOSED_LINES",r->lines);log_hex("AEC_PROPOSED_GAIN_Q8",r->gain);
- log_hex("AEC_TEST_LUX_Q16",r->lux);log_hex("NATIVE_DEBUG_VALID",r->valid);log_hex("AWB_MEASURED_CCT",r->cct);
+ log_hex("AEC_LUX_Q16",r->lux);log_hex("NATIVE_DEBUG_VALID",r->valid);log_hex("AWB_MEASURED_CCT",r->cct);
  log_hex("AWB_RED_Q8",r->red);log_hex("AWB_BLUE_Q8",r->blue);log_hex("NATIVE_HELD_REASON",r->held);
+ log_hex("SENSOR_EXP_LINES_HW",r->hw);log_hex("SENSOR_SHR",r->shr);log_hex("SENSOR_PGC",r->pgc);
+ log_hex("SENSOR_WRITE_STATUS",r->status);text("SENSOR_WRITE_STATUS_NAME=");text(sensor_status_name((sensor_result_t)r->status));text("\r\n");
+ log_hex("SENSOR_WRITE_ATTEMPTED",r->attempted);log_hex("SENSOR_RELEASE_STATUS",r->release_status);log_hex("SENSOR_APPLIED_LINES",r->applied_lines);
+ log_hex("SENSOR_APPLIED_GAIN_Q8",r->applied_gain);log_hex("SENSOR_ELIGIBLE_FRAME",r->eligible);
+ log_hex("SENSOR_COMMIT_VALID",r->commit_valid);log_hex("SENSOR_UNCERTAIN",r->uncertain);log_hex("SENSOR_RETRY",r->retry);
+}
+static void native_record(bool retry)
+{
+ native.latest=native_log_snapshot();native.latest.retry=retry;native.have_latest=true;
+ if(retry) {native.latest.frame=native.pair[0].data.aec.identity.frame;native.latest.profile=native.pair[0].data.aec.identity.profile;}
+ if(native.log_head-native.log_tail<NATIVE_LOG_CAPACITY)native.log[native.log_head++%NATIVE_LOG_CAPACITY]=native.latest;
+ else ++native.log_dropped;
+}
+static bool native_sensor_boot(const sensor_io_t *io)
+{
+ const isp_sensor_mode_t *m=&native.algorithm.package.sensor_mode;
+ if(!sensor_configure(&native.sensor,io,m->line_length_pck,m->pixel_clock_hz))return false;
+ native.sensor_request_lines=native.algorithm.initial.exposure_lines;
+ native.sensor_request_gain=native.algorithm.initial.analog_gain_q8;
+ native.processing=true;native.sensor_attempted=true;
+ native.algorithm.feedback_valid=false;
+ (void)sensor_apply(&native.sensor,native.sensor_request_lines,native.sensor_request_gain);
+ native_record(false);native.processing=false;
+ return true; /* IIC failures remain visible/retryable, never fabricate feedback. */
 }
 static void native_emit_log(void)
 {
@@ -111,7 +144,7 @@ static void native_emit_log(void)
 }
 static void native_worker(void)
 {
- if(!started || returning || fault || native.dumping || work.backend.stopping || !native.have_ae || !native.have_awb)return;
+ if(!started || returning || fault || !native.sensor.configured || native.processing || native.dumping || work.backend.stopping || !native.have_ae || !native.have_awb)return;
  if(native.pair[0].data.aec.identity.frame!=native.pair[1].data.awb.identity.frame || native.pair[0].data.aec.identity.profile!=native.pair[1].data.awb.identity.profile) {
   if((uint32_t)(native.pair[1].data.awb.identity.frame-native.pair[0].data.aec.identity.frame)<0x80000000u) {
    native.have_ae=false;++native.pair_miss;
@@ -126,6 +159,7 @@ static void native_worker(void)
  }
  if(!retired)return; /* Algorithm requires independently retired same-frame evidence. */
  native.have_ae=false;
+ native.sensor_attempted=false;
  if(!native_frame_after_guard(native.pair[0].data.aec.identity.frame) ||
     (!native.framing_guard_valid && ((retired->stream_errors|last_errors)&0x1fu))) {
   native.algorithm.held=5;++native.invalid;++native.framing_held;return;
@@ -134,9 +168,44 @@ static void native_worker(void)
   * schedule while pending; no numerical work is replayed to catch up later. */
  if(native.pending) {++native.skipped;return;}
  native.processing=true;
+ sensor_controls_t feedback;
+ if(!sensor_feedback(&native.sensor,native.pair[0].data.aec.identity.frame,&feedback)) {
+  native.algorithm.held=10;
+  if(!native.sensor.have_commit || native.sensor.uncertain) {
+   /* Partial writes may have latched mixed values: repair the whole group
+    * before another AEC call, without treating the old commit as effective. */
+   native.sensor_attempted=true;native.algorithm.feedback_valid=false;
+   (void)sensor_apply(&native.sensor,native.sensor_request_lines,native.sensor_request_gain);
+   native_record(true);
+  }
+  native.processing=false;return;
+ }
+ native.algorithm.feedback=native.algorithm.initial;
+ native.algorithm.feedback.exposure_lines=feedback.exposure_lines;
+ native.algorithm.feedback.analog_gain_q8=feedback.analog_gain_q8;
+ native.algorithm.feedback_valid=true;
  native.candidate=work.profile;
+ uint32_t ae_before=native.algorithm.ae_results;
  bool result=native_process(&native.algorithm,&native.pair[0].data.aec,&native.pair[1].data.awb,&native.candidate);
- if(result && fx1_isp_iq_valid(&native.candidate) && fx1_isp_iq_geometry(&native.candidate,&work.config)) {
+ /* AEC completes before AWB/IQ. A missing CCT must not prevent exposure
+  * recovery; only this call's successful AEC may supply a new request. */
+ bool ae_updated=native.algorithm.ae_results!=ae_before;
+ sensor_result_t written=SENSOR_NOT_ATTEMPTED;
+ if(ae_updated) {
+  native.sensor_request_lines=native.algorithm.proposed.exposure_lines;
+  native.sensor_request_gain=native.algorithm.proposed.analog_gain_q8;
+  native.sensor_attempted=true;native.algorithm.feedback_valid=false;
+  written=sensor_apply(&native.sensor,native.sensor_request_lines,native.sensor_request_gain);
+  if(written!=SENSOR_OK && written!=SENSOR_SKIPPED_UNCHANGED) {
+   if(result)native.algorithm.held=11;
+   native_record(false);native.processing=false;return;
+  }
+ }
+ if(result && ae_updated && (written==SENSOR_OK || written==SENSOR_SKIPPED_UNCHANGED) &&
+    fx1_isp_iq_valid(&native.candidate) && fx1_isp_iq_geometry(&native.candidate,&work.config)) {
+  if(fault || work.backend.stopping || returning) {
+   native.algorithm.held=7;native_record(false);native.processing=false;return;
+  }
   neon_isp_session_transaction_t tx={.profile={&native.candidate,sizeof(native.candidate),++native.next_id},.mode=NEON_ISP_APPLY_NEXT};
   neon_camera_result_t r=ops->apply(&work.backend,&tx);
   if(r==NEON_CAMERA_OK || r==NEON_CAMERA_PENDING) {
@@ -144,14 +213,12 @@ static void native_worker(void)
   } else if(r==NEON_CAMERA_BUSY) {++native.skipped;native.algorithm.held=6;}
   else {fault=0xFB00u+(uint32_t)r;}
  } else if(result) {native.algorithm.held=7;++native.invalid;}
- if(logging) {
-  if(native.log_head-native.log_tail<NATIVE_LOG_CAPACITY)native.log[native.log_head++%NATIVE_LOG_CAPACITY]=native_log_snapshot();
-  else ++native.log_dropped;
- }
+ native_record(false);
  native.processing=false;
 }
 static void native_status(void)
 {
+ native_log_t latest=native.have_latest?native.latest:native_log_snapshot();
  log_hex("STATS_AEC_FAST_DISCARD",native.fast_discard[0]);
  log_hex("STATS_AWB_FAST_DISCARD",native.fast_discard[1]);log_hex("STATS_AF_FAST_DISCARD",native.fast_discard[2]);
  log_hex("FRAMING_ERROR_OBSERVATIONS",native.framing_observations);
@@ -164,5 +231,7 @@ static void native_status(void)
  log_hex("PROFILE_QUEUED",native.queued);log_hex("PROFILE_ARMED",native.armed);log_hex("PROFILE_APPLIED",native.applied);
  log_hex("PROFILE_CONFIRMED_ID",native.applied_id);log_hex("PROFILE_CONFIRMED_FRAME",native.applied_frame);
  log_hex("NATIVE_LOG_DROPPED",native.log_dropped);
- native_log_t r=native_log_snapshot();native_print_record(&r);
+ log_hex("SENSOR_WRITES_OK",native.sensor.writes_ok);log_hex("SENSOR_WRITES_SKIPPED",native.sensor.writes_skipped);
+ log_hex("SENSOR_WRITES_ERR",native.sensor.writes_err);log_hex("SENSOR_LAST_SR",native.sensor.last_sr);log_hex("SENSOR_LAST_ISR",native.sensor.last_isr);
+ native_print_record(&latest);
 }
