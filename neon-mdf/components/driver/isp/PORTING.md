@@ -1,3 +1,5 @@
+> Import provenance/history. Production orchestration đã chuyển sang camera session ABI 2; xem `guide/FX1_CAMERA_RUNTIME_PROGRESS.md` ở gốc SDK. Các target/service cũ trong phần lịch sử không còn build.
+
 > Cập nhật 24/11/2026: source hiện theo CSR 626/886 và MAS mới; bảng hash bên dưới
 > ghi lại nguồn port trước cập nhật, không phải hash của source hiện tại.
 > Xem `guide/FX1_NEON_ISP_RUN.md` tại gốc SDK cho contract, tái sinh và kiểm chứng.

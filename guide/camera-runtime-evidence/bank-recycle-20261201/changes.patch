@@ -1,0 +1,539 @@
+--- entry/guide/FX1_CAMERA_RUNTIME_PROGRESS.md
++++ updated/guide/FX1_CAMERA_RUNTIME_PROGRESS.md
+@@ -1,6 +1,27 @@
+ # Camera runtime implementation — 30/11/2026
+ 
+ **Đã thay đổi code, nhưng chưa hoàn thành nghiệm thu toàn bộ M0–M7.**
++
++## Sửa recycle bank và công bố APPLY progress — 01/12/2026
++
++Đã sửa SDK precheck/FSM theo MAS v1.07: sealed-only inactive bank được UNSEAL,
++kiểm tra lại active/pending/referenced/CHECK_BUSY trước mutation; chỉ bỏ pin bank
++sau readback UNSEAL thành công. Startup giữ pins tới recovery/mode-exit xác nhận.
++API vẫn trả PENDING khi nhận yêu cầu; status phân biệt PREPARING → ARMED →
++APPLIED với serial/ID/frame, qua owner/service đồng bộ. Hai DDR probes chờ ARMED
++trước SOF tiếp theo. Không đổi STREAM thành replay tuần tự; giữ identity thực tế.
++
++**3937 checks / 5 suite host PASS**, backend/service **3067 checks ASan+UBSan**
++PASS (LSan không chạy); package audit năm hash và RV32 cross-build PASS.
++VP A 5 frame đã PASS profile 7→11, statistics identity, native recycle hai bank
++không còn hook UNSEAL, bốn API ARMED, DMA không lỗi/outstanding và STOP drained.
++Năm PNG mới tại `image/A_bank_recycle_20261201/`. Vẫn dùng hook resident 1/2
++riêng probe để tránh lỗi VP resident-0; allocator production vẫn cho resident 0.
++Đây là **SDK recycle acceptance có giới hạn VP**, chưa phải production/FPGA PASS,
++không đóng toàn bộ M0–M7. Evidence và inventory/diff riêng lượt sửa:
++[Bank recycle / APPLY progress](camera-runtime-evidence/bank-recycle-20261201/README.md).
++
++Phần A replay bên dưới giữ nguyên như lịch sử trước bản sửa precheck này.
+ 
+ ## A replay 5 frame với AE/AWB + IQ — 01/12/2026
+ 
+--- entry/neon-mdf/components/driver/isp/neon_isp_session.h
++++ updated/neon-mdf/components/driver/isp/neon_isp_session.h
+@@ -106,6 +106,8 @@
+ #define NEON_ISP_OBS_OUTPUT (1u << 1)
+ #define NEON_ISP_OBS_DRAINED (1u << 2)
+ #define NEON_ISP_OBS_FAULT (1u << 3)
++/* Owner observed hardware acceptance, distinct from API queue acceptance. */
++#define NEON_ISP_OBS_APPLY_ARMED (1u << 4)
+ typedef struct {
+     uint32_t flags, applied_id, applied_frame;
+     uint32_t output_count;
+@@ -141,6 +143,8 @@
+  * at most four requests per call, one W1S VALID after metadata/cache prepare.
+  * apply: accepted transaction is immutable; payload stays alive until observed
+  * APPLIED or authoritative drain. Busy must leave existing transaction intact.
++ * poll emits APPLY_ARMED after CSR acceptance, then APPLIED with actual ID/frame.
++ * SOF may be needed between these events; STREAM continues using frame tokens.
+  * stop: block ingress, resolve pending APPLY and begin safe drain. Timeout never
+  * constitutes drain. No reset escalation is inferred by this interface.
+  * release: called only after DRAINED and all consumer/ready outputs returned
+--- entry/neon-mdf/components/driver/isp/platform/fx1/fx1_isp_backend.c
++++ updated/neon-mdf/components/driver/isp/platform/fx1/fx1_isp_backend.c
+@@ -100,7 +100,6 @@
+     b->setup_sequence = rd(b, R(COMMON_RECOVERY_SEQUENCE));
+     wr(b, R(COMMON_CTRL), 0);
+     wr(b, R(DMA_CTRL), M(DMA_CTRL_SOFT_RESET)); barrier(b);
+-    b->bank_resident_valid[0]=b->bank_resident_valid[1]=false;
+     b->phase = FX1_SETUP_RECOVERY;
+     return NEON_CAMERA_PENDING;
+ }
+@@ -123,6 +122,8 @@
+         if (lsc) wr(b, R(LSC_ERROR), lsc);
+         if (ee) wr(b, R(EE_STATUS), ee);
+         wr(b, R(DMA_CTRL), 0); wr(b, R(TUNE_MODE), 0); barrier(b);
++        if (rd(b, R(TUNE_ERROR)) || rd(b, R(TUNE_STATUS))) return NEON_CAMERA_HW_ERROR;
++        b->bank_resident_valid[0]=b->bank_resident_valid[1]=false;
+         /* Recovery proved quiescence and mode exit released sealed pins.
+          * Disable live table consumers before INIT snapshots configuration;
+          * no stale resident selection may participate in a new load. */
+--- entry/neon-mdf/components/driver/isp/platform/fx1/fx1_isp_profile_txn.c
++++ updated/neon-mdf/components/driver/isp/platform/fx1/fx1_isp_profile_txn.c
+@@ -7,6 +7,27 @@
+ static uint32_t rd(fx1_isp_backend_t *b, uint32_t r) { return b->port.io.read(b->port.io.user, r); }
+ static void wr(fx1_isp_backend_t *b, uint32_t r, uint32_t v) { b->port.io.write(b->port.io.user, r, v); }
+ static void barrier(fx1_isp_backend_t *b) { b->port.io.barrier(b->port.io.user); }
++/* BUSY includes the seal itself. Only a sealed, otherwise unowned bank
++ * may bypass BUSY for UNSEAL; unexplained BUSY remains protected. */
++static bool protected_bank(uint32_t s, unsigned bank)
++{
++    uint32_t valid = bank ? M(TUNE_STATUS_BANK1_VALID) : M(TUNE_STATUS_BANK0_VALID);
++    uint32_t busy = bank ? M(TUNE_STATUS_BANK1_BUSY) : M(TUNE_STATUS_BANK0_BUSY);
++    uint32_t pins = bank ? M(TUNE_STATUS_BANK1_PENDING) | M(TUNE_STATUS_BANK1_REFERENCED)
++                         : M(TUNE_STATUS_BANK0_PENDING) | M(TUNE_STATUS_BANK0_REFERENCED);
++    return (s & (M(TUNE_STATUS_PENDING) | M(TUNE_STATUS_CHECK_BUSY) | pins)) ||
++        ((s & M(TUNE_STATUS_ACTIVE_VALID)) && (s & M(TUNE_STATUS_ACTIVE_BANK)) == bank) ||
++        ((s & busy) && !(s & valid));
++}
++static neon_camera_result_t init_load(fx1_isp_backend_t *b)
++{
++    wr(b, R(TUNE_CMD), M(TUNE_CMD_INIT)); barrier(b);
++    if (rd(b, R(TUNE_ERROR))) return NEON_CAMERA_HW_ERROR;
++    b->phase = FX1_PROFILE_SCALARS;
++    neon_camera_result_t r = fx1_isp_iq_load(b);
++    if (r == NEON_CAMERA_OK) b->phase = FX1_PROFILE_TABLES;
++    return r == NEON_CAMERA_OK ? NEON_CAMERA_PENDING : r;
++}
+ bool fx1_isp_profile_valid(const neon_isp_session_profile_t *p)
+ {
+     if (!p || !p->data || p->bytes != sizeof(fx1_isp_profile_t) ||
+@@ -28,9 +49,7 @@
+             return NEON_CAMERA_INVALID;
+     }
+     b->bank = (uint8_t)((s & M(TUNE_STATUS_ACTIVE_VALID)) ? (s & 1u) ^ 1u : 0u);
+-    uint32_t busy = b->bank ? M(TUNE_STATUS_BANK1_BUSY) | M(TUNE_STATUS_BANK1_PENDING) | M(TUNE_STATUS_BANK1_REFERENCED)
+-                            : M(TUNE_STATUS_BANK0_BUSY) | M(TUNE_STATUS_BANK0_PENDING) | M(TUNE_STATUS_BANK0_REFERENCED);
+-    if (s & busy) return NEON_CAMERA_BUSY;
++    if (protected_bank(s, b->bank)) return NEON_CAMERA_BUSY;
+     b->transaction = *t;
+     b->phase = FX1_PROFILE_LOAD;
+     return NEON_CAMERA_PENDING;
+@@ -43,18 +62,35 @@
+     switch (b->phase) {
+     case FX1_PROFILE_IDLE: return NEON_CAMERA_NO_DATA;
+     case FX1_PROFILE_LOAD:
++        /* Recheck at mutation time; queue acceptance is not an unlock. */
++        if (protected_bank(s, b->bank)) return NEON_CAMERA_BUSY;
+         wr(b, R(TUNE_BANK), b->bank);
+         if (s & (b->bank ? M(TUNE_STATUS_BANK1_VALID) : M(TUNE_STATUS_BANK0_VALID))) {
+             wr(b, R(TUNE_CMD), M(TUNE_CMD_UNSEAL)); barrier(b);
+-            if (rd(b, R(TUNE_ERROR))) return NEON_CAMERA_HW_ERROR;
++            b->phase = FX1_PROFILE_UNSEAL;
++            return NEON_CAMERA_PENDING;
+         }
+-        wr(b, R(TUNE_CMD), M(TUNE_CMD_INIT)); barrier(b);
+-        if (rd(b, R(TUNE_ERROR))) return NEON_CAMERA_HW_ERROR;
++        /* Editable status proves there is no seal or frame/pending owner.
++         * This releases this bank's software pin only, never another bank's.
++         * Hardware live references are still enforced by the resident loaders. */
+         b->bank_resident_valid[b->bank] = false;
+-        neon_camera_result_t loaded=fx1_isp_iq_load(b);
+-        if(loaded!=NEON_CAMERA_OK) return loaded;
+-        b->phase=FX1_PROFILE_TABLES;
++        return init_load(b);
++    case FX1_PROFILE_UNSEAL:
++        /* CHECK_BUSY/error were checked above. A rejected or ineffective
++         * command must preserve the bank's resident ownership. */
++        if (protected_bank(s, b->bank) ||
++            (s & (b->bank ? M(TUNE_STATUS_BANK1_VALID) | M(TUNE_STATUS_BANK1_BUSY)
++                         : M(TUNE_STATUS_BANK0_VALID) | M(TUNE_STATUS_BANK0_BUSY))))
++            return NEON_CAMERA_HW_ERROR;
++        b->bank_resident_valid[b->bank] = false;
++        wr(b, R(TUNE_BANK), b->bank);
++        return init_load(b);
++    case FX1_PROFILE_SCALARS: {
++        neon_camera_result_t loaded = fx1_isp_iq_load(b);
++        if (loaded != NEON_CAMERA_OK) return loaded;
++        b->phase = FX1_PROFILE_TABLES;
+         return NEON_CAMERA_PENDING;
++    }
+     case FX1_PROFILE_TABLES: {
+         neon_camera_result_t tables=fx1_isp_iq_tables(b);
+         if(tables!=NEON_CAMERA_OK) return tables;
+@@ -83,6 +119,13 @@
+         wr(b, R(TUNE_BANK), b->bank);
+         wr(b, R(TUNE_CMD), cmd); barrier(b);
+         if (rd(b, R(TUNE_ERROR))) return NEON_CAMERA_HW_ERROR;
++        s = rd(b, R(TUNE_STATUS));
++        /* Admission can win before readback. Either PENDING or the matching
++         * activation proves the command was accepted; an empty status does not. */
++        if (!(s & M(TUNE_STATUS_PENDING)) &&
++            (!(s & M(TUNE_STATUS_ACTIVE_VALID)) || (s & M(TUNE_STATUS_ACTIVE_BANK)) != b->bank ||
++             rd(b, R(TUNE_ACTIVE_ID)) != b->transaction.profile.id)) return NEON_CAMERA_HW_ERROR;
++        o->flags |= NEON_ISP_OBS_APPLY_ARMED;
+         b->phase = FX1_PROFILE_WAIT;
+         return NEON_CAMERA_PENDING;
+     }
+--- entry/neon-mdf/components/driver/isp/platform/fx1/fx1_isp_profile_txn.h
++++ updated/neon-mdf/components/driver/isp/platform/fx1/fx1_isp_profile_txn.h
+@@ -2,7 +2,7 @@
+ #define FX1_ISP_PROFILE_TXN_H
+ #include "fx1_isp_backend.h"
+ enum { FX1_PROFILE_IDLE, FX1_SETUP_RECOVERY, FX1_SETUP_WIDTH, FX1_SETUP_HEIGHT, FX1_SETUP_BAYER, FX1_SETUP_FORMAT, FX1_SETUP_MESH, FX1_SETUP_REST,
+-       FX1_PROFILE_LOAD, FX1_PROFILE_TABLES, FX1_PROFILE_SEAL, FX1_PROFILE_APPLY, FX1_PROFILE_WAIT };
++       FX1_PROFILE_LOAD, FX1_PROFILE_TABLES, FX1_PROFILE_SEAL, FX1_PROFILE_APPLY, FX1_PROFILE_WAIT, FX1_PROFILE_UNSEAL, FX1_PROFILE_SCALARS };
+ bool fx1_isp_profile_valid(const neon_isp_session_profile_t *);
+ neon_camera_result_t fx1_isp_profile_queue(fx1_isp_backend_t *, const neon_isp_session_transaction_t *);
+ neon_camera_result_t fx1_isp_profile_progress(fx1_isp_backend_t *, neon_isp_session_observation_t *);
+--- entry/neon-mdf/components/neon_camera_runtime/include/neon_camera_status.h
++++ updated/neon-mdf/components/neon_camera_runtime/include/neon_camera_status.h
+@@ -6,6 +6,15 @@
+     NEON_CAMERA_UNINITIALIZED, NEON_CAMERA_CONFIGURED, NEON_CAMERA_STARTING,
+     NEON_CAMERA_RUNNING, NEON_CAMERA_STOPPING, NEON_CAMERA_DRAINING, NEON_CAMERA_FAULTED
+ } neon_camera_state_t;
++/* Latest accepted transaction in this generation. PREPARING includes load and
++ * SEAL; ARMED proves hardware APPLY acceptance and may still need ingress SOF.
++ * APPLIED carries actual activation frame. DRAINED ends an unresolved borrow,
++ * without asserting activation/cancellation. Fault/timeout retains last evidence;
++ * consult last_error/state. Read via owner API or service's synchronized copy. */
++typedef enum {
++    NEON_CAMERA_PROFILE_NONE, NEON_CAMERA_PROFILE_PREPARING,
++    NEON_CAMERA_PROFILE_ARMED, NEON_CAMERA_PROFILE_APPLIED, NEON_CAMERA_PROFILE_DRAINED
++} neon_camera_profile_progress_t;
+ typedef struct {
+     neon_camera_state_t state;
+     neon_camera_result_t last_error;
+@@ -13,6 +22,9 @@
+     uint32_t submitted, retired;
+     uint8_t consumer_held, ready;
+     bool claimed, drained, profile_pending;
++    neon_camera_profile_progress_t profile_progress;
++    uint64_t profile_serial;
++    uint32_t profile_id, profile_applied_frame; /* frame meaningful only at APPLIED */
+     bool pipeline_configured, compute_pending, capture_quarantined;
+     uint32_t stats_copied, stats_lost, proposals_ready;
+     uint32_t feedback_queued,feedback_unchanged,feedback_discarded,sensor_blocked,sensor_observed;
+--- entry/neon-mdf/components/neon_camera_runtime/src/camera_events.c
++++ updated/neon-mdf/components/neon_camera_runtime/src/camera_events.c
+@@ -2,6 +2,10 @@
+ neon_camera_result_t camera_observe(neon_camera_session_t *s, const neon_isp_session_observation_t *o)
+ {
+     neon_camera_result_t result = (o->flags & NEON_ISP_OBS_FAULT) ? NEON_CAMERA_HW_ERROR : NEON_CAMERA_OK;
++    if (o->flags & NEON_ISP_OBS_APPLY_ARMED) {
++        if (!s->status.profile_pending) return NEON_CAMERA_HW_ERROR;
++        s->status.profile_progress = NEON_CAMERA_PROFILE_ARMED;
++    }
+     if (o->flags & NEON_ISP_OBS_APPLIED) {
+         if (!s->status.profile_pending || o->applied_id != s->pending.profile.id ||
+             (s->pending.mode == NEON_ISP_APPLY_EXACT && o->applied_frame != s->pending.target_frame))
+@@ -20,6 +24,8 @@
+             s->profiles.slots[slot].exact = s->pending.mode == NEON_ISP_APPLY_EXACT;
+             s->pending.profile.data = NULL;
+             s->status.profile_pending = false;
++            s->status.profile_progress = NEON_CAMERA_PROFILE_APPLIED;
++            s->status.profile_applied_frame = o->applied_frame;
+             if (s->status.state == NEON_CAMERA_STARTING) s->status.state = NEON_CAMERA_RUNNING;
+         }
+         /* Applied frame belongs to this transaction, never to a guessed sensor latency. */
+@@ -77,6 +83,7 @@
+     if (o->flags & NEON_ISP_OBS_DRAINED) {
+         if (!s->stop_requested) return NEON_CAMERA_HW_ERROR;
+         s->status.drained = true;
++        if (s->status.profile_pending) s->status.profile_progress = NEON_CAMERA_PROFILE_DRAINED;
+         camera_pending_release(s);
+         if (s->active_payload_live) {
+             (void)neon_camera_profile_release(&s->profiles, s->active_payload); s->active_payload_live = false;
+--- entry/neon-mdf/components/neon_camera_runtime/src/camera_runtime.c
++++ updated/neon-mdf/components/neon_camera_runtime/src/camera_runtime.c
+@@ -16,6 +16,10 @@
+     s->status.claimed = true;
+     s->status.drained = false;
+     s->status.profile_pending = true;
++    s->status.profile_progress = NEON_CAMERA_PROFILE_PREPARING;
++    s->status.profile_serial = s->pending_payload.serial;
++    s->status.profile_id = s->config.baseline.id;
++    s->status.profile_applied_frame = 0;
+     s->status.hardware = (neon_isp_hw_snapshot_t){0};
+     s->status.submitted = s->status.retired = 0;
+     s->status.state = NEON_CAMERA_STARTING;
+@@ -31,6 +35,7 @@
+         for (unsigned i=0;i<NEON_ISP_SESSION_SLOTS;++i) s->buffers[i]=NEON_CAMERA_BUFFER_FREE;
+         s->status.claimed = s->status.profile_pending = false;
+         s->status.state = NEON_CAMERA_CONFIGURED;
++        s->status.profile_progress = NEON_CAMERA_PROFILE_NONE;
+     } else if (r != NEON_CAMERA_OK && r != NEON_CAMERA_PENDING) return camera_fail(s, r);
+     s->status.last_error = r == NEON_CAMERA_UNSUPPORTED ? r : NEON_CAMERA_OK;
+     return r == NEON_CAMERA_OK ? NEON_CAMERA_PENDING : r;
+--- entry/neon-mdf/components/neon_camera_runtime/src/camera_scheduler.c
++++ updated/neon-mdf/components/neon_camera_runtime/src/camera_scheduler.c
+@@ -20,6 +20,9 @@
+     r=s->config.backend->apply(s->config.device,&copied);
+     if(r==NEON_CAMERA_OK || r==NEON_CAMERA_PENDING || r==NEON_CAMERA_HW_ERROR || r==NEON_CAMERA_TIMEOUT) {
+         s->pending=copied;s->pending_payload=lease;s->pending_payload_live=true;s->status.profile_pending=true;
++        s->status.profile_progress=NEON_CAMERA_PROFILE_PREPARING;
++        s->status.profile_serial=lease.serial;s->status.profile_id=copied.profile.id;
++        s->status.profile_applied_frame=0;
+         return (r==NEON_CAMERA_OK || r==NEON_CAMERA_PENDING)?NEON_CAMERA_PENDING:camera_fail(s,r);
+     }
+     return r;
+--- entry/neon-mdf/tests/camera_hal/fx1_a_algorithm_replay.c
++++ updated/neon-mdf/tests/camera_hal/fx1_a_algorithm_replay.c
+@@ -25,32 +25,6 @@
+ static void (*real_write)(void *,uint32_t,uint32_t);
+ 
+ static void check(bool ok,unsigned code) { if(!ok) fx1_fail(code); }
+-/* Diagnostic only: retire a seal on a genuinely free inactive bank before
+- * asking the unchanged backend to queue it. Some VP builds report a sealed
+- * bank as BUSY, so the backend precheck cannot reach its own UNSEAL stage.
+- * Never clear an active/pending/referenced bank or fabricate status bits. */
+-static neon_camera_result_t probe_apply(void *device,const neon_isp_session_transaction_t *t)
+-{
+-    fx1_isp_backend_t *b=device;
+-    uint32_t s=b->port.io.read(b->port.io.user,FX1_ISP_TUNE_STATUS_OFFSET);
+-    fx1_log_hex("A_QUEUE_TUNE_STATUS",s);
+-    if(!b->phase && (s&FX1_ISP_TUNE_STATUS_ACTIVE_VALID_MASK) &&
+-       !(s&(FX1_ISP_TUNE_STATUS_PENDING_MASK|FX1_ISP_TUNE_STATUS_CHECK_BUSY_MASK))) {
+-        unsigned bank=(s&1u)^1u;
+-        uint32_t pins=bank?(FX1_ISP_TUNE_STATUS_BANK1_PENDING_MASK|FX1_ISP_TUNE_STATUS_BANK1_REFERENCED_MASK):
+-                           (FX1_ISP_TUNE_STATUS_BANK0_PENDING_MASK|FX1_ISP_TUNE_STATUS_BANK0_REFERENCED_MASK);
+-        uint32_t valid=bank?FX1_ISP_TUNE_STATUS_BANK1_VALID_MASK:FX1_ISP_TUNE_STATUS_BANK0_VALID_MASK;
+-        if((s&valid) && !(s&pins)) {
+-            real_write(b->port.io.user,FX1_ISP_TUNE_BANK_OFFSET,bank);
+-            real_write(b->port.io.user,FX1_ISP_TUNE_CMD_OFFSET,FX1_ISP_TUNE_CMD_UNSEAL_MASK);
+-            b->port.io.barrier(b->port.io.user);
+-            fx1_log_hex("A_PROBE_UNSEALED_BANK",bank);
+-            fx1_log_hex("A_UNSEAL_TUNE_STATUS",b->port.io.read(b->port.io.user,FX1_ISP_TUNE_STATUS_OFFSET));
+-            check(!b->port.io.read(b->port.io.user,FX1_ISP_TUNE_ERROR_OFFSET),0xca05);
+-        }
+-    }
+-    return fx1_isp_backend_ops()->apply(device,t);
+-}
+ /* Owner-only wrapper delegates the complete lease/read/release unchanged.
+  * No capture evidence is queued to the service compute worker in this probe.
+  * After notification the application owns these copies until its next SUBMIT. */
+@@ -189,15 +163,15 @@
+             } while(r.result==NEON_CAMERA_BUSY);
+             fx1_log_hex("A_APPLY_BUSY_RETRIES",busy);fx1_log_hex("A_APPLY_RESULT",r.result);
+             check(r.result==NEON_CAMERA_PENDING,0xca38);
+-            /* API PENDING includes asynchronous table loading. Hardware NEXT
+-             * applies at an admitted SOF only after the APPLY CSR is accepted.
+-             * Wait for that pending bit, not APPLIED (which needs the next SOF). */
++            /* PENDING accepts the request; owner-published ARMED proves CSR
++             * acceptance. Do not wait for APPLIED before supplying its SOF. */
+             TickType_t queued=xTaskGetTickCount();
+             do {
+                 vTaskDelay(1);
+                 r=command((neon_camera_command_t){.kind=NEON_CAMERA_CMD_STATUS,.generation=generation});
+                 check(xTaskGetTickCount()-queued<pdMS_TO_TICKS(10000),0xca3b);
+-            } while(!(r.status.hardware.tune_status&FX1_ISP_TUNE_STATUS_PENDING_MASK));
++            } while(r.status.profile_progress!=NEON_CAMERA_PROFILE_ARMED);
++            check(r.status.profile_id==8+i && r.status.profile_pending,0xca3d);
+             fx1_log_hex("A_APPLY_ARMED_FOR_FRAME",i+2);
+         }
+     }
+@@ -238,7 +212,7 @@
+     statistics_ready=xQueueCreate(1,sizeof(uint32_t));check(statistics_ready!=NULL,0xca45);
+     check(neon_camera_freertos_create(&camera,&c)==NEON_CAMERA_OK,0xca46);
+     real_write=camera.backend.port.io.write;camera.backend.port.io.write=probe_write;
+-    probe_ops=*fx1_isp_backend_ops();probe_ops.read_stats=probe_read_stats;probe_ops.apply=probe_apply;camera.session.config.backend=&probe_ops;
++    probe_ops=*fx1_isp_backend_ops();probe_ops.read_stats=probe_read_stats;camera.session.config.backend=&probe_ops;
+     check(xTaskCreate(application,"A algorithm replay",4096,NULL,1,NULL)==pdPASS,0xca47);
+     vTaskStartScheduler();fx1_fail(0xcaff);
+ }
+--- entry/neon-mdf/tests/camera_hal/fx1_iq_loader_probe.c
++++ updated/neon-mdf/tests/camera_hal/fx1_iq_loader_probe.c
+@@ -77,8 +77,17 @@
+         r=command((neon_camera_command_t){.kind=NEON_CAMERA_CMD_COLLECT_REQUEST,.generation=generation});configASSERT(r.result==NEON_CAMERA_OK);
+         if(i+1u<FX1_IQ_PROBE_FRAMES) {
+             r=command((neon_camera_command_t){.kind=NEON_CAMERA_CMD_APPLY,.generation=generation,
+-                .transaction={.profile={&profile,sizeof(profile),8},.mode=NEON_ISP_APPLY_NEXT}});
++                .transaction={.profile={&profile,sizeof(profile),8+i},.mode=NEON_ISP_APPLY_NEXT}});
+             configASSERT(r.result==NEON_CAMERA_PENDING);
++            /* DDR must supply the activating SOF after hardware acceptance.
++             * APPLIED cannot occur until that SOF; API PENDING may still load. */
++            TickType_t queued=xTaskGetTickCount();
++            do {
++                vTaskDelay(1);
++                r=command((neon_camera_command_t){.kind=NEON_CAMERA_CMD_STATUS,.generation=generation});
++                configASSERT(xTaskGetTickCount()-queued<pdMS_TO_TICKS(10000));
++            } while(r.status.profile_progress!=NEON_CAMERA_PROFILE_ARMED);
++            configASSERT(r.status.profile_id==8+i);
+         }
+     }
+     configASSERT(neon_camera_freertos_stop(&camera,generation)==NEON_CAMERA_PENDING);
+--- entry/neon-mdf/tests/camera_hal/host/isp_runtime_mmio.h
++++ updated/neon-mdf/tests/camera_hal/host/isp_runtime_mmio.h
+@@ -16,7 +16,8 @@
+     bool attach_fail, unstable_sequence, stuck_irq;
+     uint16_t gamma[2][256],nr[2][17],gtm[2][65],ee[3][4][64];
+     uint32_t bpc[2][1024],lsc_count;
+-    bool corrupt_table_read;
++    bool corrupt_table_read, reject_unseal, ignore_unseal;
++    unsigned unseals[2], inits[2];
+     const void *owner;
+ } isp_mmio_t;
+ static uint32_t mmio_read(void *user, uint32_t offset)
+@@ -81,10 +82,22 @@
+     if (offset == R(COMMON_FRAME_HEIGHT)) m->reg[R(RESIZER_OUT_H) / 4] = value;
+     if (offset == R(TUNE_MODE) && !value) m->reg[R(TUNE_STATUS) / 4] = 0;
+     if (offset == R(TUNE_CMD)) {
+-        if (value & M(TUNE_CMD_UNSEAL)) m->reg[R(TUNE_STATUS) / 4] &= ~(bank ? M(TUNE_STATUS_BANK1_VALID) : M(TUNE_STATUS_BANK0_VALID));
+-        if (value & M(TUNE_CMD_SEAL)) m->reg[R(TUNE_STATUS) / 4] |= bank ? M(TUNE_STATUS_BANK1_VALID) : M(TUNE_STATUS_BANK0_VALID);
+-        if (value & M(TUNE_CMD_APPLY)) m->reg[R(TUNE_STATUS) / 4] |= M(TUNE_STATUS_PENDING);
+-        if (value & M(TUNE_CMD_CANCEL)) m->reg[R(TUNE_STATUS) / 4] &= ~M(TUNE_STATUS_PENDING);
++        uint32_t valid=bank?M(TUNE_STATUS_BANK1_VALID):M(TUNE_STATUS_BANK0_VALID);
++        uint32_t busy=bank?M(TUNE_STATUS_BANK1_BUSY):M(TUNE_STATUS_BANK0_BUSY);
++        uint32_t pending=bank?M(TUNE_STATUS_BANK1_PENDING):M(TUNE_STATUS_BANK0_PENDING);
++        uint32_t refs=bank?M(TUNE_STATUS_BANK1_REFERENCED):M(TUNE_STATUS_BANK0_REFERENCED);
++        uint32_t status=m->reg[R(TUNE_STATUS)/4];
++        if (value & M(TUNE_CMD_INIT)) ++m->inits[bank];
++        if (value & M(TUNE_CMD_UNSEAL)) {
++            ++m->unseals[bank];
++            if (m->reject_unseal || (status&(pending|refs)) ||
++                ((status&M(TUNE_STATUS_ACTIVE_VALID)) && (status&1u)==bank))
++                m->reg[R(TUNE_ERROR)/4]|=M(TUNE_ERROR_LOCKED);
++            else if (!m->ignore_unseal) m->reg[R(TUNE_STATUS)/4]&=~(valid|busy);
++        }
++        if (value & M(TUNE_CMD_SEAL)) m->reg[R(TUNE_STATUS)/4]|=valid|busy;
++        if (value & M(TUNE_CMD_APPLY)) m->reg[R(TUNE_STATUS)/4]|=M(TUNE_STATUS_PENDING)|pending|busy;
++        if (value & M(TUNE_CMD_CANCEL)) m->reg[R(TUNE_STATUS)/4]&=~(M(TUNE_STATUS_PENDING)|M(TUNE_STATUS_BANK0_PENDING)|M(TUNE_STATUS_BANK1_PENDING));
+     }
+     if (offset == R(DMA_CTRL) && (value & M(DMA_CTRL_SOFT_RESET))) {
+         ++m->reset_requests;
+@@ -130,7 +143,7 @@
+ {
+     uint32_t frame = m->reg[R(TUNE_NEXT_FRAME) / 4]++;
+     if (m->reg[R(TUNE_STATUS) / 4] & M(TUNE_STATUS_PENDING)) {
+-        m->reg[R(TUNE_STATUS) / 4] &= ~(M(TUNE_STATUS_PENDING) | M(TUNE_STATUS_ACTIVE_BANK));
++        m->reg[R(TUNE_STATUS) / 4] &= ~(M(TUNE_STATUS_PENDING) | M(TUNE_STATUS_BANK0_PENDING) | M(TUNE_STATUS_BANK1_PENDING) | M(TUNE_STATUS_ACTIVE_BANK));
+         m->reg[R(TUNE_STATUS) / 4] |= M(TUNE_STATUS_ACTIVE_VALID) | m->reg[R(TUNE_BANK) / 4];
+         m->reg[R(TUNE_ACTIVE_ID) / 4] = m->reg[R(TUNE_PROFILE_ID) / 4];
+         m->reg[R(TUNE_ACTIVE_FRAME) / 4] = frame;
+--- entry/neon-mdf/tests/camera_hal/test_camera_freertos.c
++++ updated/neon-mdf/tests/camera_hal/test_camera_freertos.c
+@@ -351,11 +351,17 @@
+     CHECK(f.isp_history[1].source.measured_valid);CHECK_EQ(f.isp_history[1].source.measured_frame,1);
+     CHECK_EQ(f.isp_history[1].source.gain_q8,256);CHECK_EQ(f.isp_history[1].source.source_sequence,101);
+     CHECK(s.session.status.profile_pending); /* No next accepted SOF, not applied. */
++    reply=command(&s,(neon_camera_command_t){.kind=NEON_CAMERA_CMD_STATUS,.generation=1});
++    CHECK_EQ(reply.status.profile_progress,NEON_CAMERA_PROFILE_ARMED);
++    CHECK_EQ(reply.status.profile_id,8);CHECK(reply.status.profile_pending);
+     reply=command(&s,(neon_camera_command_t){.kind=NEON_CAMERA_CMD_ACQUIRE,.generation=1});CHECK_EQ(reply.result,NEON_CAMERA_OK);
+     neon_camera_frame_t frame=reply.frame;
+     reply=command(&s,(neon_camera_command_t){.kind=NEON_CAMERA_CMD_RETURN,.generation=1,.frame=frame});CHECK_EQ(reply.result,NEON_CAMERA_OK);
+     reply=command(&s,(neon_camera_command_t){.kind=NEON_CAMERA_CMD_SUBMIT,.generation=1,.input={.slot=1,.tag=43}});
+     CHECK_EQ(reply.result,NEON_CAMERA_OK);mmio_admit(&hw);(void)worker_turn(&s);mmio_retire(&hw,1,2,8);(void)worker_turn(&s);
++    reply=command(&s,(neon_camera_command_t){.kind=NEON_CAMERA_CMD_STATUS,.generation=1});
++    CHECK_EQ(reply.status.profile_progress,NEON_CAMERA_PROFILE_APPLIED);
++    CHECK_EQ(reply.status.profile_id,8);CHECK_EQ(reply.status.profile_applied_frame,2);
+     key.frame=2;key.profile=8;key.context[0]=key.context[1]=8;
+     CHECK_EQ(neon_camera_stats_begin(&p.pool,&key,&lease,&snapshot),NEON_CAMERA_OK);
+     snapshot->aec.identity=(neon_isp_stats_identity_t){.valid=true,.frame=2,.profile=8,.context=8,.width=64,.height=48};
+--- entry/neon-mdf/tests/camera_hal/test_fx1_camera_irq.c
++++ updated/neon-mdf/tests/camera_hal/test_fx1_camera_irq.c
+@@ -466,8 +466,115 @@
+     scalar.iq.cnf.enabled=1;CHECK(!fx1_isp_profile_valid(&c.baseline));
+     scalar=(fx1_isp_profile_t)FX1_ISP_PROFILE_INITIALIZER;
+ }
++/* Real backend FSM, with CSR ownership represented by the host fixture. */
++static void recycle_bank_and_apply_progress(void)
++{
++    neon_camera_session_t s={0};fx1_isp_backend_t b;isp_mmio_t m;
++    setup(&s,&b,&m);
++    CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_ARMED);
++    mmio_admit(&m);(void)neon_camera_session_poll(&s);
++    CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_APPLIED);
++    CHECK_EQ(s.status.profile_id,7);CHECK_EQ(s.status.profile_applied_frame,1);
++    uint64_t serial=s.status.profile_serial;
++    /* Four replacements recycle both sealed banks. No probe UNSEAL. */
++    for(unsigned n=0;n<4;++n) {
++        neon_isp_session_transaction_t t={{&scalar,sizeof(scalar),8+n},NEON_ISP_APPLY_NEXT,0};
++        unsigned bank=(m.reg[R(TUNE_STATUS)/4]&1u)^1u;
++        unsigned unseals=m.unseals[bank];
++        bool sealed=(m.reg[R(TUNE_STATUS)/4]&(bank?M(TUNE_STATUS_BANK1_VALID):M(TUNE_STATUS_BANK0_VALID)))!=0;
++        CHECK_EQ(neon_camera_session_apply(&s,&t,2+n),NEON_CAMERA_PENDING);
++        CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_PREPARING);
++        CHECK(s.status.profile_serial>serial);serial=s.status.profile_serial;
++        CHECK_EQ(s.status.profile_id,8+n);
++        for(unsigned k=0;k<16 && s.status.profile_progress!=NEON_CAMERA_PROFILE_ARMED;++k)
++            (void)neon_camera_session_poll(&s);
++        CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_ARMED);
++        CHECK_EQ(m.unseals[bank],unseals+(sealed?1u:0u));
++        CHECK(s.pending_payload_live);CHECK(s.status.profile_pending);
++        mmio_admit(&m);(void)neon_camera_session_poll(&s);
++        CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_APPLIED);
++        CHECK_EQ(s.status.profile_applied_frame,2+n);CHECK_EQ(s.status.profile_id,8+n);
++    }
++    CHECK_EQ(m.unseals[0],2);CHECK_EQ(m.unseals[1],1);
++    shutdown_session(&s,&m);
++}
++static void recycle_protection_and_failed_unseal(void)
++{
++    /* Both target banks; recheck pins arriving after queue acceptance, without
++     * relying on BUSY alone. Failure must retain software resident ownership. */
++    const uint32_t blocks[]={M(TUNE_STATUS_PENDING),M(TUNE_STATUS_CHECK_BUSY),
++        M(TUNE_STATUS_BANK0_PENDING),M(TUNE_STATUS_BANK0_REFERENCED),
++        M(TUNE_STATUS_BANK0_BUSY)};
++    for(unsigned bank=0;bank<2;++bank) {
++        isp_mmio_t m;mmio_init(&m);fx1_isp_backend_t b;
++        fx1_isp_backend_port_t p=mmio_port(&m);CHECK_EQ(fx1_isp_backend_init(&b,&p),NEON_CAMERA_OK);
++        b.config=configuration(&b).stream;
++        neon_isp_session_transaction_t t={{&scalar,sizeof(scalar),99},NEON_ISP_APPLY_NEXT,0};
++        uint32_t base=M(TUNE_STATUS_ACTIVE_VALID)|(bank^1u);
++        uint32_t valid=bank?M(TUNE_STATUS_BANK1_VALID):M(TUNE_STATUS_BANK0_VALID);
++        uint32_t busy=bank?M(TUNE_STATUS_BANK1_BUSY):M(TUNE_STATUS_BANK0_BUSY);
++        for(unsigned k=0;k<sizeof(blocks)/sizeof(blocks[0]);++k) {
++            uint32_t block=blocks[k];
++            if(bank && k>=2) block<<=1;
++            m.reg[R(TUNE_STATUS)/4]=base|block;
++            CHECK_EQ(fx1_isp_profile_queue(&b,&t),NEON_CAMERA_BUSY);
++            CHECK_EQ(m.writes,0);
++        }
++        m.reg[R(TUNE_STATUS)/4]=base|valid|busy;
++        CHECK_EQ(fx1_isp_profile_queue(&b,&t),NEON_CAMERA_PENDING);
++        b.bank_resident[bank]=2;b.bank_resident_valid[bank]=true;
++        b.bank_resident[bank^1u]=0;b.bank_resident_valid[bank^1u]=true;
++        neon_isp_session_observation_t o={0};
++        uint32_t refs=bank?M(TUNE_STATUS_BANK1_REFERENCED):M(TUNE_STATUS_BANK0_REFERENCED);
++        m.reg[R(TUNE_STATUS)/4]|=refs;
++        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_BUSY);CHECK_EQ(m.writes,0);
++        m.reg[R(TUNE_STATUS)/4]=M(TUNE_STATUS_ACTIVE_VALID)|bank|valid|busy;
++        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_BUSY);CHECK_EQ(m.writes,0);
++        m.reg[R(TUNE_STATUS)/4]=base|valid|busy;m.reject_unseal=true;
++        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_PENDING);
++        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_HW_ERROR);
++        CHECK(b.bank_resident_valid[bank]);CHECK_EQ(b.bank_resident[bank],2);CHECK_EQ(m.inits[bank],0);
++        /* Even without an error bit, unchanged sealed readback is not proof. */
++        m.reg[R(TUNE_ERROR)/4]=0;m.reject_unseal=false;m.ignore_unseal=true;b.phase=FX1_PROFILE_LOAD;
++        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_PENDING);
++        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_HW_ERROR);
++        CHECK(b.bank_resident_valid[bank]);CHECK_EQ(m.inits[bank],0);
++        m.ignore_unseal=false;b.phase=FX1_PROFILE_LOAD;
++        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_PENDING);
++        /* Keep the pin while CHECK_BUSY prevents interpreting completion. */
++        m.reg[R(TUNE_STATUS)/4]|=M(TUNE_STATUS_CHECK_BUSY);
++        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_PENDING);CHECK(b.bank_resident_valid[bank]);
++        m.reg[R(TUNE_STATUS)/4]&=~M(TUNE_STATUS_CHECK_BUSY);
++        CHECK_EQ(fx1_isp_profile_progress(&b,&o),NEON_CAMERA_PENDING);
++        CHECK(!b.bank_resident_valid[bank]);CHECK_EQ(m.inits[bank],1);
++        CHECK(b.bank_resident_valid[bank^1u]);CHECK_EQ(b.resident,1);
++    }
++}
++static void exact_target_passed_during_preparation(void)
++{
++    neon_camera_session_t s={0};fx1_isp_backend_t b;isp_mmio_t m;
++    setup(&s,&b,&m);mmio_admit(&m);(void)neon_camera_session_poll(&s);
++    neon_isp_session_transaction_t t={{&scalar,sizeof(scalar),8},NEON_ISP_APPLY_EXACT,2};
++    CHECK_EQ(neon_camera_session_apply(&s,&t,2),NEON_CAMERA_PENDING);
++    CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_PREPARING);
++    /* STREAM may admit an old-profile SOF while SDK prepares; EXACT must not
++     * silently become NEXT once its requested target has passed. */
++    mmio_admit(&m);CHECK_EQ(m.reg[R(TUNE_ACTIVE_ID)/4],7);
++    for(unsigned k=0;k<8 && s.status.last_error==NEON_CAMERA_OK;++k)
++        (void)neon_camera_session_poll(&s);
++    CHECK_EQ(s.status.last_error,NEON_CAMERA_HW_ERROR);
++    CHECK(!(m.reg[R(TUNE_STATUS)/4]&M(TUNE_STATUS_PENDING)));
++    CHECK(s.pending_payload_live);CHECK(s.status.profile_pending);CHECK(s.status.claimed);
++    CHECK_EQ(neon_camera_session_timeout(&s),NEON_CAMERA_TIMEOUT);
++    CHECK(s.pending_payload_live);CHECK(s.status.claimed);
++    shutdown_session(&s,&m);
++    CHECK(!s.pending_payload_live);CHECK_EQ(s.status.profile_progress,NEON_CAMERA_PROFILE_DRAINED);
++}
+ int main(void)
+ {
++    RUN(exact_target_passed_during_preparation);
++    RUN(recycle_bank_and_apply_progress);
++    RUN(recycle_protection_and_failed_unseal);
+     RUN(native_iq_tables_and_readback);
+     RUN(unexpected_empty_recovery_quarantines);
+     RUN(statistics_capture_not_discarded);

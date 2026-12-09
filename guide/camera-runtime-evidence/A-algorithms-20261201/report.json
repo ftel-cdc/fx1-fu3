@@ -1,0 +1,376 @@
+{
+  "input": "CC/A_raw_2688x1520_5376.raw",
+  "awb_sidecar": "CC/awb_ue_oe.json",
+  "external_geometry": [
+    2688,
+    1520
+  ],
+  "active_geometry": [
+    2686,
+    1518
+  ],
+  "external_cfa": "BGGR",
+  "normalized_cfa": "RGGB",
+  "input_policy": "DDR CROP",
+  "range": "BT601 full",
+  "frames": [
+    {
+      "frame": 1,
+      "profile": 7,
+      "resident": 1,
+      "awb_valid_rois": 196,
+      "cct_proposed": 3277,
+      "wb_proposed_q8": [
+        372,
+        256,
+        657
+      ],
+      "wb_applied_q8": [
+        425,
+        256,
+        420
+      ],
+      "png": "image/A_algorithms_20261201/frame_01.png",
+      "png_sha256": "6f5937f23a06449ef7910fb91d14566f9b802ab5533b9bc2b1b37da9620e83a2",
+      "raw_planes_sha256": "261500e8138522bb43dc1e2c5ccfc388e4e6ffd68751d4c95db664bd52347616",
+      "y_minmax": [
+        0,
+        255
+      ]
+    },
+    {
+      "frame": 2,
+      "profile": 8,
+      "resident": 2,
+      "awb_valid_rois": 196,
+      "cct_proposed": 3276,
+      "wb_proposed_q8": [
+        372,
+        256,
+        657
+      ],
+      "wb_applied_q8": [
+        372,
+        256,
+        657
+      ],
+      "png": "image/A_algorithms_20261201/frame_02.png",
+      "png_sha256": "1e9cf84b5e137a80d94ae82868cc44b660f697bc75d99d20b8c4cb55cdc4e41e",
+      "raw_planes_sha256": "0a50c70c54d146cde5efdea9f0c2b6f11ae9b0f2c75c793c12a8450a3be525e0",
+      "y_minmax": [
+        0,
+        255
+      ]
+    },
+    {
+      "frame": 3,
+      "profile": 9,
+      "resident": 1,
+      "awb_valid_rois": 196,
+      "cct_proposed": 3276,
+      "wb_proposed_q8": [
+        372,
+        256,
+        657
+      ],
+      "wb_applied_q8": [
+        372,
+        256,
+        657
+      ],
+      "png": "image/A_algorithms_20261201/frame_03.png",
+      "png_sha256": "1e9cf84b5e137a80d94ae82868cc44b660f697bc75d99d20b8c4cb55cdc4e41e",
+      "raw_planes_sha256": "0a50c70c54d146cde5efdea9f0c2b6f11ae9b0f2c75c793c12a8450a3be525e0",
+      "y_minmax": [
+        0,
+        255
+      ]
+    },
+    {
+      "frame": 4,
+      "profile": 10,
+      "resident": 2,
+      "awb_valid_rois": 196,
+      "cct_proposed": 3276,
+      "wb_proposed_q8": [
+        372,
+        256,
+        657
+      ],
+      "wb_applied_q8": [
+        372,
+        256,
+        657
+      ],
+      "png": "image/A_algorithms_20261201/frame_04.png",
+      "png_sha256": "1e9cf84b5e137a80d94ae82868cc44b660f697bc75d99d20b8c4cb55cdc4e41e",
+      "raw_planes_sha256": "0a50c70c54d146cde5efdea9f0c2b6f11ae9b0f2c75c793c12a8450a3be525e0",
+      "y_minmax": [
+        0,
+        255
+      ]
+    },
+    {
+      "frame": 5,
+      "profile": 11,
+      "resident": 1,
+      "awb_valid_rois": 196,
+      "cct_proposed": 3276,
+      "wb_proposed_q8": [
+        372,
+        256,
+        657
+      ],
+      "wb_applied_q8": [
+        372,
+        256,
+        657
+      ],
+      "png": "image/A_algorithms_20261201/frame_05.png",
+      "png_sha256": "1e9cf84b5e137a80d94ae82868cc44b660f697bc75d99d20b8c4cb55cdc4e41e",
+      "raw_planes_sha256": "0a50c70c54d146cde5efdea9f0c2b6f11ae9b0f2c75c793c12a8450a3be525e0",
+      "y_minmax": [
+        0,
+        255
+      ]
+    }
+  ],
+  "checks": {
+    "A_PACKAGE_WIDTH": [
+      2686
+    ],
+    "A_PACKAGE_HEIGHT": [
+      1518
+    ],
+    "A_PACKAGE_DEPTH": [
+      12
+    ],
+    "A_PACKAGE_CFA": [
+      0
+    ],
+    "A_IQ_INIT_STATUS": [
+      0
+    ],
+    "A_LOAD_RESIDENT": [
+      1,
+      2,
+      1,
+      2,
+      1
+    ],
+    "A_ACQUIRE_RESULT": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "A_ACQUIRE_FRAME": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "A_ACQUIRE_PROFILE": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "A_OUTPUT_FRAME": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "A_OUTPUT_PROFILE": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "A_FRAME_LSC_STATUS": [
+      210,
+      230,
+      214,
+      230,
+      214
+    ],
+    "A_HW_SCALAR_UE": [
+      1098682,
+      1098682,
+      1098682,
+      1098682,
+      1098682
+    ],
+    "A_JSON_SCALAR_UE": [
+      1098682,
+      1098682,
+      1098682,
+      1098682,
+      1098682
+    ],
+    "A_HW_SCALAR_OE": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "A_JSON_SCALAR_OE": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "A_STATS_FRAME": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "A_STATS_PROFILE": [
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "A_AWB_POPULATIONS_VALID": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "A_3A_FLAGS": [
+      25,
+      25,
+      25,
+      25,
+      25
+    ],
+    "A_LUMA": [
+      30,
+      30,
+      30,
+      30,
+      30
+    ],
+    "A_LUX_Q16": [
+      14236893,
+      14052024,
+      14052024,
+      14052024,
+      14052024
+    ],
+    "A_CCT": [
+      3277,
+      3276,
+      3276,
+      3276,
+      3276
+    ],
+    "A_AWB_VALID_ROIS": [
+      196,
+      196,
+      196,
+      196,
+      196
+    ],
+    "A_WB_R": [
+      372,
+      372,
+      372,
+      372,
+      372
+    ],
+    "A_WB_B": [
+      657,
+      657,
+      657,
+      657,
+      657
+    ],
+    "A_PROPOSED_EXPOSURE_REFERENCE_ONLY": [
+      759,
+      785,
+      794,
+      800,
+      804
+    ],
+    "A_PROPOSED_GAIN_REFERENCE_ONLY": [
+      256,
+      256,
+      256,
+      256,
+      256
+    ],
+    "A_IQ_CCM_RR": [
+      967,
+      967,
+      967,
+      967,
+      967
+    ],
+    "A_QUEUE_TUNE_STATUS": [
+      42,
+      123,
+      122,
+      123
+    ],
+    "A_APPLY_BUSY_RETRIES": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "A_APPLY_RESULT": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "A_APPLY_ARMED_FOR_FRAME": [
+      2,
+      3,
+      4,
+      5
+    ],
+    "A_PROBE_UNSEALED_BANK": [
+      0,
+      1,
+      0
+    ],
+    "A_UNSEAL_TUNE_STATUS": [
+      83,
+      42,
+      83
+    ]
+  },
+  "test_only_hooks": [
+    "LSC/EE resident allocation restricted to 1/2",
+    "UNSEAL free inactive bank before backend queue precheck",
+    "copy leased statistics in the existing owner for replay app; automatic compute worker receives no jobs"
+  ],
+  "acceptance": "Sequential VP replay only; production component unchanged; no AF, sensor actuation or FPGA timing acceptance",
+  "sha256": {
+    "CC/A_raw_2688x1520_5376.raw": "4eb01957681981c57bef6527c4db192198b19699c074610485676b2f4c78903a",
+    "CC/awb_ue_oe.json": "2ce8d89aec5152035226e37a57f3df9da4b66122c7ea9db4c4de9def51951a20",
+    "sensor.bin": "d78c431f81533efe4c42d45851443870d95125f466b5583dcd22497cf9699401",
+    "tuning.bin": "38e9c9a302ebfac709ecf19eed6e954fb0ef61db495ee0482753678f6de63031",
+    "input.isp16": "5294dcd7db8c92a147daa32e45e67ca5c074ace3462297985bac44ae3f702118",
+    "firmware.elf": "4dcc1fa3760bf49f57aef14851287dd2afa4dda02f92e081040aea7d2013652b",
+    "fx1-fu3/neon-mdf/components/neon_camera_runtime/algorithms/isp_3a/lib/fx1/libisp_3a.a": "682591bb353d39c9d981ad99584804e2af9e404351cbf2635882c16e25b83738",
+    "fx1-fu3/neon-mdf/components/neon_camera_runtime/algorithms/isp_3a/include/fpt_3a.h": "50ab29439f6e0890725c01f846888bf4a6fc75e56de0e39009cfaa836c6050e3",
+    "fx1-fu3/neon-mdf/components/neon_camera_runtime/algorithms/isp_3a/include/fpt_iq.h": "b59aac73fd00391ea09bb59f372f7047713cb1c42dde2d715e00d180e2719d50"
+  },
+  "component_files_unchanged": true,
+  "component_files_checked": 352
+}

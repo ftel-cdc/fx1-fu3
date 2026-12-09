@@ -1,0 +1,42 @@
+Modified relative to task entry (repository paths):
+guide/FX1_CAMERA_RUNTIME_PROGRESS.md
+neon-mdf/components/driver/isp/neon_isp_session.h
+neon-mdf/components/driver/isp/platform/fx1/fx1_isp_backend.c
+neon-mdf/components/driver/isp/platform/fx1/fx1_isp_profile_txn.c
+neon-mdf/components/driver/isp/platform/fx1/fx1_isp_profile_txn.h
+neon-mdf/components/neon_camera_runtime/include/neon_camera_status.h
+neon-mdf/components/neon_camera_runtime/src/camera_events.c
+neon-mdf/components/neon_camera_runtime/src/camera_runtime.c
+neon-mdf/components/neon_camera_runtime/src/camera_scheduler.c
+neon-mdf/tests/camera_hal/fx1_a_algorithm_replay.c
+neon-mdf/tests/camera_hal/fx1_iq_loader_probe.c
+neon-mdf/tests/camera_hal/host/isp_runtime_mmio.h
+neon-mdf/tests/camera_hal/test_camera_freertos.c
+neon-mdf/tests/camera_hal/test_fx1_camera_irq.c
+
+Added evidence files (repository paths):
+guide/camera-runtime-evidence/bank-recycle-20261201/README.md
+guide/camera-runtime-evidence/bank-recycle-20261201/changes.patch
+guide/camera-runtime-evidence/bank-recycle-20261201/command.json
+guide/camera-runtime-evidence/bank-recycle-20261201/cross-build.log
+guide/camera-runtime-evidence/bank-recycle-20261201/cross-callers.log
+guide/camera-runtime-evidence/bank-recycle-20261201/export_results.py
+guide/camera-runtime-evidence/bank-recycle-20261201/fixture-hashes.json
+guide/camera-runtime-evidence/bank-recycle-20261201/host.log
+guide/camera-runtime-evidence/bank-recycle-20261201/package-audit.log
+guide/camera-runtime-evidence/bank-recycle-20261201/prepare.log
+guide/camera-runtime-evidence/bank-recycle-20261201/report.json
+guide/camera-runtime-evidence/bank-recycle-20261201/sanitizers.log
+guide/camera-runtime-evidence/bank-recycle-20261201/traffic.txt
+guide/camera-runtime-evidence/bank-recycle-20261201/vp-exit.json
+guide/camera-runtime-evidence/bank-recycle-20261201/vp.log
+guide/camera-runtime-evidence/bank-recycle-20261201/changed-files.txt
+
+Added PNGs (workspace paths):
+image/A_bank_recycle_20261201/frame_01.png
+image/A_bank_recycle_20261201/frame_02.png
+image/A_bank_recycle_20261201/frame_03.png
+image/A_bank_recycle_20261201/frame_04.png
+image/A_bank_recycle_20261201/frame_05.png
+
+Deleted/moved files: none. Existing changes preserved; no commit/push.
