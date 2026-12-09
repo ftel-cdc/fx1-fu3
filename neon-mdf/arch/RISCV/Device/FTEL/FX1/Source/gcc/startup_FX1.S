@@ -22,7 +22,8 @@
  * registers and trap CSRs, runs main() on the image's own stack and
  * fx1_fpga_return(code) (fx1_fw.c: fx1_pass/fx1_fail/default trap) restores
  * them and returns the code to the monitor, which prints "FX1 APP EXIT".
- * .text/.rodata/.data are loaded in place (ISRAM, no copy); .bss is cleared.
+ * .text/.rodata/.data are loaded in place (SYSRAM window, no copy); .fast is
+ * copied into the ISRAM, .bss is cleared.
  */
 #define CTX_RA      0
 #define CTX_SP      4
@@ -69,6 +70,18 @@ _start:
     la      sp, __stack_end
     la      t1, fx1_trap_entry
     csrw    mtvec, t1
+    /* Hot code (.fast) from the image into the ISRAM (fx1_fpga_fast.ld.inc). */
+    la      a0, __fast_lma
+    la      a1, __fast_start
+    la      a2, __fast_end
+3:  bgeu    a1, a2, 4f
+    lw      t1, 0(a0)
+    sw      t1, 0(a1)
+    addi    a0, a0, 4
+    addi    a1, a1, 4
+    j       3b
+4:  fence   iorw, iorw
+    fence.i
     la      a0, __bss_start
     la      a1, __bss_end
 1:  bgeu    a0, a1, 2f

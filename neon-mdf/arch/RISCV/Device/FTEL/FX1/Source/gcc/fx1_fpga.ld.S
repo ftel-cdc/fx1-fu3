@@ -3,15 +3,17 @@
  * Preprocessed with -DFX1_LINKER_SCRIPT -DFX1_PLATFORM_FPGA; the memories come
  * from fx1/fx1_platform_fpga.h.
  *
- * The UART monitor loads one flat binary (objcopy -O binary) at
- * FX1_FPGA_APP_BASE, 48 KiB at most, and calls it. Only the ISRAM executes, so
- * everything the binary carries (.text, .rodata, .data) is linked in place in
- * that window. .bss, the Ethernet DMA memory (the MAC reaches only the shared
- * SYSRAM) and the stack are NOLOAD: .bss and DMA in SYSRAM, the stack in the
- * application's DSRAM window. The monitor's own ISRAM/DSRAM areas are never
- * touched, so the application can return to its prompt.
+ * The UART monitor loads one flat binary (objcopy -O binary, or the ELF's
+ * PT_LOAD contents) at FX1_FPGA_APP_BASE, at most FX1_FPGA_APP_SIZE, and calls
+ * its first byte. That window is the part of the SYSRAM the CVA6 executes, so
+ * everything the binary carries (.text, .rodata, .data) is linked in place
+ * there. .bss, the Ethernet DMA memory and the FreeRTOS heap (in .bss) follow
+ * in the rest of the SYSRAM, the stack is the application's DSRAM window. The
+ * monitor's own ISRAM/DSRAM areas are never touched, so the application can
+ * return to its prompt.
  */
 #include "fx1/fx1_memory_map.h"
+#include "fx1_fpga_fast.ld.inc"
 
 OUTPUT_ARCH("riscv")
 ENTRY(_start)
@@ -20,14 +22,17 @@ MEMORY
 {
     IMAGE (rwx) : ORIGIN = FX1_FPGA_APP_BASE, LENGTH = FX1_FPGA_APP_SIZE
     DSRAM (rw)  : ORIGIN = FX1_FPGA_APP_DATA_BASE, LENGTH = FX1_FPGA_APP_DATA_SIZE
-    SYSRAM (rw) : ORIGIN = FX1_FPGA_SYSRAM_BASE, LENGTH = FX1_FPGA_SYSRAM_SIZE - FX1_FPGA_SYSRAM_RESERVED
+    FAST (rwx)  : ORIGIN = FX1_FPGA_FAST_BASE, LENGTH = FX1_FPGA_FAST_SIZE
+    SYSRAM (rw) : ORIGIN = FX1_FPGA_APP_BASE + FX1_FPGA_APP_SIZE,
+                  LENGTH = FX1_FPGA_SYSRAM_BASE + FX1_FPGA_SYSRAM_SIZE - FX1_FPGA_SYSRAM_RESERVED
+                           - (FX1_FPGA_APP_BASE + FX1_FPGA_APP_SIZE)
 }
 
 SECTIONS
 {
     .text : {
         KEEP(*(.text.init))
-        *(.text .text.*)
+        EXCLUDE_FILE(FX1_FPGA_FAST_FILES) *(.text .text.*)
     } > IMAGE
 
     .rodata : ALIGN(4) {
@@ -39,10 +44,13 @@ SECTIONS
         __global_pointer$ = . + 0x800;
         *(.sdata .sdata.*)
         . = ALIGN(4);
-        __image_end = .;
     } > IMAGE
 
-    .bss (NOLOAD) : ALIGN(8) {
+    /* Hot code in the ISRAM (fx1_fpga_fast.ld.inc), carried after .data. */
+    FX1_FPGA_FAST_SECTION(IMAGE)
+    __image_end = __fast_lma + SIZEOF(.fast);
+
+    .bss (NOLOAD) : ALIGN(16) {
         __bss_start = .;
         *(.sbss .sbss.* .bss .bss.* COMMON)
         . = ALIGN(4);
@@ -58,18 +66,24 @@ SECTIONS
         __eth_dma_end = .;
     } > SYSRAM
 
-    /* The whole application DSRAM window is stack (sole section there). */
-    .stack (NOLOAD) : {
+    /* The whole application DSRAM window is stack (sole section there): main,
+     * then the FreeRTOS interrupt stack (configISR_STACK_SIZE_WORDS in .bss
+     * otherwise). */
+    .stack (NOLOAD) : ALIGN(16) {
         __stack_base = .;
         . += FX1_FPGA_APP_DATA_SIZE;
         __stack_end = .;
     } > DSRAM
+    /* FreeRTOS (no configISR_STACK_SIZE_WORDS): interrupts run on the main
+     * stack, idle once the scheduler started. */
+    __freertos_irq_stack_top = __stack_end;
 
     /DISCARD/ : { *(.note* .comment .riscv.attributes .eh_frame*) }
 }
 
 ASSERT(_start == FX1_FPGA_APP_BASE, "fx1 fpga: the monitor calls the image at FX1_FPGA_APP_BASE")
-ASSERT(__image_end - FX1_FPGA_APP_BASE <= FX1_FPGA_APP_SIZE, "fx1 fpga: the image exceeds the monitor's 48 KiB window")
+ASSERT(__image_end - FX1_FPGA_APP_BASE <= FX1_FPGA_APP_SIZE,
+       "fx1 fpga: the image exceeds the monitor's 200 KiB executable window (target FX1_FPGA_SYSRAM)")
 ASSERT(__stack_end - __stack_base >= 8192, "fx1 fpga: less than 8 KiB of stack")
 ASSERT(__eth_dma_start >= FX1_FPGA_SYSRAM_BASE &&
        __eth_dma_end <= FX1_FPGA_SYSRAM_BASE + FX1_FPGA_SYSRAM_SIZE - FX1_FPGA_SYSRAM_RESERVED,

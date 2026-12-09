@@ -3,11 +3,20 @@
 
 #include "fx1/fx1_memory_map.h"
 
+#if FX1_HAS_TICK_TIMER
+/* FPGA: không có CLINT; tick là timer FU3 (rtos/port/fx1/neon_freertos_fx1.c),
+ * ngắt dùng stack main ở DSRAM (__freertos_irq_stack_top của linker). */
+#define configMTIME_BASE_ADDRESS 0
+#define configMTIMECMP_BASE_ADDRESS 0
+#define configCPU_CLOCK_HZ ((unsigned long)FX1_TICK_TIMER_HZ)
+#else
 /* Port RISC-V tính increment mtimecmp từ configCPU_CLOCK_HZ: dùng tần số
  * mtime 20 MHz, không dùng tần số thực thi lệnh của CPU. */
 #define configMTIME_BASE_ADDRESS (FX1_CLINT_BASE + FX1_CLINT_MTIME_OFF)
 #define configMTIMECMP_BASE_ADDRESS (FX1_CLINT_BASE + FX1_CLINT_MTIMECMP_OFF)
 #define configCPU_CLOCK_HZ ((unsigned long)FX1_MTIME_HZ)
+#define configISR_STACK_SIZE_WORDS 1024
+#endif
 #define configTICK_RATE_HZ ((TickType_t)1000)
 #define configUSE_PREEMPTION 1
 #define configUSE_TIME_SLICING 1
@@ -19,7 +28,6 @@
 #define configUSE_TICK_HOOK 1
 #define configMAX_PRIORITIES 5
 #define configMINIMAL_STACK_SIZE ((unsigned short)256)
-#define configISR_STACK_SIZE_WORDS 1024
 #define configTOTAL_HEAP_SIZE ((size_t)(128 * 1024))
 #define configMAX_TASK_NAME_LEN 16
 #define configUSE_16_BIT_TICKS 0

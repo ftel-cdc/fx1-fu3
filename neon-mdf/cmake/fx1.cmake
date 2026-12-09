@@ -15,17 +15,17 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${NEON_MDF_PATH}/mcu-description/tools/backends/riscv/gen_fx1_bsp.py"
   "${NEON_MDF_PATH}/mcu-description/tools/backends/riscv/gen_fx1_registers.py")
 # Targets FX1_FPGA and FX1_FPGA_SYSRAM: same BSP for the fx1_v2_fpga Ethernet
-# bring-up image (fx1/fx1_platform_fpga.h): RV32IMC without FPU/atomics, no
-# interrupts, mcycle time base. FX1_FPGA: image in the CVA6 ISRAM window loaded
-# by the UART monitor (48 KiB). FX1_FPGA_SYSRAM: image in the shared SYSRAM
-# (1 MiB) loaded by the stage-2 loader below; needs an FPGA image whose CPU
-# executes from the SYSRAM.
+# bring-up image (fx1/fx1_platform_fpga.h): RV32IMC without FPU/atomics, FU3
+# PLIC + FU3 timer interrupts, mcycle time base. FX1_FPGA: one image in the
+# executable SYSRAM window (200 KiB) loaded by the UART monitor.
+# FX1_FPGA_SYSRAM: .text in that window, .rodata/.data above it, loaded by the
+# stage-2 loader below.
 if(NEON_MDF_TARGET STREQUAL "FX1_FPGA")
   set(_fx1_platform_defs FX1_PLATFORM_FPGA)
   set(_fx1_linker_source "${_fx1_root}/Source/gcc/fx1_fpga.ld.S")
   set(_fx1_march rv32imc_zicsr_zifencei)
   set(_fx1_mabi ilp32)
-  # Code size first: the image must fit the monitor's 48 KiB ISRAM window. Shared prologue/epilogue
+  # Code size first: the image must fit the monitor's 200 KiB window. Shared prologue/epilogue
   # routines of libgcc instead of inline register saves.
   set(_fx1_extra_flags -msave-restore)
 elseif(NEON_MDF_TARGET STREQUAL "FX1_FPGA_SYSRAM")
@@ -33,7 +33,8 @@ elseif(NEON_MDF_TARGET STREQUAL "FX1_FPGA_SYSRAM")
   set(_fx1_linker_source "${_fx1_root}/Source/gcc/fx1_fpga_sysram.ld.S")
   set(_fx1_march rv32imc_zicsr_zifencei)
   set(_fx1_mabi ilp32)
-  set(_fx1_extra_flags)
+  # .text alone must still fit the 200 KiB executable window.
+  set(_fx1_extra_flags -msave-restore)
 else()
   set(_fx1_extra_flags)
   set(_fx1_platform_defs)
@@ -51,7 +52,7 @@ if(NOT _fx1_result EQUAL 0)
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${_fx1_linker_source}" "${_fx1_root}/Include/fx1/fx1_memory_map.h"
-  "${_fx1_root}/Include/fx1/fx1_platform_fpga.h")
+  "${_fx1_root}/Include/fx1/fx1_platform_fpga.h" "${_fx1_root}/Source/gcc/fx1_fpga_fast.ld.inc")
 add_library(neon_mdf_device_FX1 STATIC
   "${_fx1_root}/Source/gcc/startup_FX1.S"
   "${_fx1_root}/Source/fx1_fw.c" "${_fx1_root}/Source/fx1_libc.c"

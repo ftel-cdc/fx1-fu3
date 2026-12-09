@@ -49,6 +49,12 @@ void neon_net_port_printf(const char *format, ...);
 #define MBEDTLS_CHACHAPOLY_C
 #define MBEDTLS_CIPHER_C
 #define MBEDTLS_MD_C
+/* SHA-1 only so that X.509 parsing accepts trust anchors self-signed with sha1WithRSAEncryption, such
+ * as DigiCert Global Root CA (the CA EMQX publishes for broker.emqx.io): without it the parse fails
+ * with MBEDTLS_ERR_X509_UNKNOWN_SIG_ALG. A root's own signature is never verified, and the default
+ * verification profile (mbedtls_x509_crt_profile_default) still rejects SHA-1 in the chain; no TLS
+ * 1.2 suite of this configuration uses SHA-1. */
+#define MBEDTLS_SHA1_C
 #define MBEDTLS_SHA224_C
 #define MBEDTLS_SHA256_C
 #define MBEDTLS_SHA384_C

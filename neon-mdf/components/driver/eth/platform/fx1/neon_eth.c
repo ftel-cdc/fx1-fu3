@@ -434,11 +434,11 @@ static neon_status_t eth_status(int result) {
 
 static uint32_t eth_mask_irq(void) {
 #if !FX1_HAS_INTERRUPTS
-    /* No PLIC (FPGA image): the owner polls; nothing to mask or restore. */
+    /* No PLIC: the owner polls; nothing to mask or restore. */
     return 0U;
 #endif
     uint32_t saved = SDK_IRQ_EnterCritical();
-    uint32_t enabled = fx1_read32(FX1_PLIC_BASE + FX1_PLIC_ENABLE_OFF) & (1UL << FX1_IRQ_ETH);
+    uint32_t enabled = (uint32_t)fx1_plic_is_enabled(FX1_PLIC_CONTEXT_HART_M(0), FX1_IRQ_ETH);
     SDK_IRQ_Disable((int32_t)FX1_IRQ_ETH);
     SDK_IRQ_ExitCritical(saved);
     return enabled;

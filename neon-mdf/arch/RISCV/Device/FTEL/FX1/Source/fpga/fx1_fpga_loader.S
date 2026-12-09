@@ -2,7 +2,7 @@
  * FX1 FPGA stage-2 loader: entry and hand-over (see fx1_fpga_loader.c).
  *
  * The fx1_v2_fpga UART monitor calls the loader at FX1_FPGA_APP_BASE like any
- * application. _start keeps the monitor's callee-saved registers and trap
+ * application; fx1_loader_stub moves it to FX1_FPGA_LOADER_BASE. _start keeps the monitor's callee-saved registers and trap
  * CSRs, so that fx1_loader_start_image() can give them back before it jumps to
  * the loaded image: the image then runs exactly as if the monitor had called
  * it, and returns to the monitor itself. fx1_loader_return() returns an error
@@ -21,6 +21,26 @@
 #define CTX_MSTATUS 68
 #define CTX_MIE     72
 #define CTX_BYTES   76
+
+    /* Runs at FX1_FPGA_APP_BASE, where the monitor put the loader: copy the
+     * loader's code and data to FX1_FPGA_LOADER_BASE (ISRAM) and continue
+     * there. Only t0..t3: ra/sp/s0..s11 still belong to the monitor. */
+    .section .text.stub, "ax"
+    .globl  fx1_loader_stub
+fx1_loader_stub:
+    la      t0, __loader_lma
+    la      t1, __loader_vma
+    la      t2, __loader_vma_end
+1:  bgeu    t1, t2, 2f
+    lw      t3, 0(t0)
+    sw      t3, 0(t1)
+    addi    t0, t0, 4
+    addi    t1, t1, 4
+    j       1b
+2:  fence   iorw, iorw
+    fence.i
+    la      t0, _start
+    jr      t0
 
     .section .text.init, "ax"
     .globl  _start

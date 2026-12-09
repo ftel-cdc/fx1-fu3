@@ -17,26 +17,25 @@ target_link_libraries(neon_mdf_mbedtls PRIVATE neon_mdf::net)
 # Upstream code is compiled as released.
 target_compile_options(neon_mdf_mbedtls PRIVATE -w)
 
-if(CONFIG_NEON_MDF_NET_NO_SYS)
-  # Bare metal: no socket API. lwIP's altcp TLS layer (lwip/altcp_tls.h), ported to mbedTLS 3.6,
-  # serves raw API users (lwIP MQTT/HTTP clients). Its allocator helpers are used unmodified.
-  set(_lwip_apps ${NEON_MDF_PATH}/components/neon_net/third_party/lwip/src/apps/altcp_tls)
-  add_library(neon_mdf_tls STATIC
-    port/neon_tls_port.c
-    port/altcp_tls_mbedtls3.c
-    ${_lwip_apps}/altcp_tls_mbedtls_mem.c
-  )
-  target_include_directories(neon_mdf_tls PRIVATE ${_lwip_apps})
-  set_source_files_properties(port/altcp_tls_mbedtls3.c ${_lwip_apps}/altcp_tls_mbedtls_mem.c
-                              PROPERTIES COMPILE_OPTIONS "-w")
-  # lwipopts.h (LWIP_ALTCP_TLS) and the apps of neon_net reach mbedTLS through this library.
-  target_link_libraries(neon_mdf_lwip PUBLIC neon_mdf_tls)
-else()
-  add_library(neon_mdf_tls STATIC
-    src/neon_tls.c
-    port/neon_tls_port.c
-  )
+# lwIP's altcp TLS layer (lwip/altcp_tls.h), ported to mbedTLS 3.6, serves raw API users (lwIP
+# MQTT/HTTP clients) in both modes: bare metal, or FreeRTOS inside the tcpip thread / under
+# LOCK_TCPIP_CORE(). Its allocator helpers are used unmodified. FreeRTOS adds the socket sessions of
+# neon_tls.h.
+set(_lwip_apps ${NEON_MDF_PATH}/components/neon_net/third_party/lwip/src/apps/altcp_tls)
+set(_neon_tls_sources
+  port/neon_tls_port.c
+  port/altcp_tls_mbedtls3.c
+  ${_lwip_apps}/altcp_tls_mbedtls_mem.c
+)
+if(NOT CONFIG_NEON_MDF_NET_NO_SYS)
+  list(APPEND _neon_tls_sources src/neon_tls.c)
 endif()
+add_library(neon_mdf_tls STATIC ${_neon_tls_sources})
+target_include_directories(neon_mdf_tls PRIVATE ${_lwip_apps})
+set_source_files_properties(port/altcp_tls_mbedtls3.c ${_lwip_apps}/altcp_tls_mbedtls_mem.c
+                            PROPERTIES COMPILE_OPTIONS "-w")
+# lwipopts.h (LWIP_ALTCP_TLS) and the apps of neon_net reach mbedTLS through this library.
+target_link_libraries(neon_mdf_lwip PUBLIC neon_mdf_tls)
 add_library(neon_mdf::tls ALIAS neon_mdf_tls)
 target_include_directories(neon_mdf_tls PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 target_link_libraries(neon_mdf_tls PUBLIC neon_mdf_mbedtls neon_mdf::net)

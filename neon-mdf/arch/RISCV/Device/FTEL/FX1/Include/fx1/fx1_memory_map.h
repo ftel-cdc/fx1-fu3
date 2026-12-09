@@ -254,9 +254,13 @@ FX1_MAP_ASSERT(FX1_MAP_DISJOINT(FX1_SIM_CTRL_BASE, FX1_APB_SLOT_SIZE, FX1_I2C0_B
  * The values above describe the VP. NEON-MDF target FX1_FPGA (fx1.cmake)
  * defines FX1_PLATFORM_FPGA: fx1/fx1_platform_fpga.h then replaces the values
  * the FPGA bring-up image implements differently. Capabilities of the VP: */
-#define FX1_HAS_INTERRUPTS      1 /* CLINT timer/software IRQ and the PLIC */
-#define FX1_HAS_SIM_CTRL        1 /* fx1_pass/fx1_fail end the simulation */
-#define FX1_HAS_ATOMICS         1 /* A extension (LR/SC, AMO)             */
+#define FX1_HAS_INTERRUPTS      1 /* CPU interrupt inputs wired (timer, PLIC) */
+#define FX1_HAS_CLINT           1 /* SiFive CLINT: mtime/mtimecmp tick, MSIP  */
+#define FX1_HAS_TIME_CSR        1 /* rdtime reads mtime                       */
+#define FX1_HAS_PLIC_FU3        0 /* 0: PLIC in the SiFive layout above       */
+#define FX1_HAS_TICK_TIMER      0 /* 1: tick from a separate timer on MTIP    */
+#define FX1_HAS_SIM_CTRL        1 /* fx1_pass/fx1_fail end the simulation     */
+#define FX1_HAS_ATOMICS         1 /* A extension (LR/SC, AMO)                 */
 #if defined(FX1_PLATFORM_FPGA)
 #include "fx1/fx1_platform_fpga.h"
 #endif

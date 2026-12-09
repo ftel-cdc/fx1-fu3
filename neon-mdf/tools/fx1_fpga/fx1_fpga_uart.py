@@ -2,24 +2,32 @@
 """Load and run a NEON-MDF FX1 FPGA image through the fx1_v2_fpga UART monitor.
 
 The board image (fx1_v2_fpga scripts/eth, PDI with the `eth>` console) loads an application over
-XMODEM-CRC (128-byte blocks) at 0x00014000 (48 KiB at most) with `load` and calls it with `run app`.
+XMODEM-CRC (128-byte blocks) with `load` and calls it with `run app`: since fx1_v2_fpga ec6f44d
+(PDI eth_irq_timer_0912) at 0xC0000000 in the shared SYSRAM, 200 KiB at most (the CVA6 executes
+0xC0000000..0xC0031FFF). Older PDIs loaded 48 KiB at 0x00014000: use --app-base 0x14000 --app-max 49152.
 A NEON-MDF FX1_FPGA application returns to the monitor when it ends, which prints
 "FX1 APP EXIT <verdict>" (0x00005555 pass, (code << 16) | 0x3333 fail).
 
-An image linked elsewhere (target FX1_FPGA_SYSRAM: SYSRAM 0xC0000000) goes through the stage-2
-loader (arch/.../FX1/Source/fpga/fx1_fpga_loader.c, built as fx1_fpga_loader.elf): the monitor
-loads and runs the loader, the loader receives the image (1 KiB chunks, CRC32), checks that the
-memory executes and calls the image, which returns to the monitor itself.
+An image that is not one flat block of at most 200 KiB at the window (target FX1_FPGA_SYSRAM:
+.text in the window, .rodata/.data above it) goes through the stage-2 loader
+(arch/.../FX1/Source/fpga/fx1_fpga_loader.c, built as fx1_fpga_loader.elf): the monitor loads and
+runs the loader, the loader receives the image (1 KiB chunks, CRC32), checks that the memory
+executes and calls the image, which returns to the monitor itself.
 
-  fx1_fpga_uart.py --port /dev/ttyUSB0 info                      # monitor prompt and `info`
-  fx1_fpga_uart.py --port /dev/ttyUSB0 run app.elf.bin            # flat binary for 0x00014000
-  fx1_fpga_uart.py --port /dev/ttyUSB0 run app.elf --log out.log  # ELF: the window decides the path
-  fx1_fpga_uart.py --port /dev/ttyUSB0 run app.elf --loader fx1_fpga_loader.elf   # SYSRAM image
+  fx1_fpga_uart.py info                                  # monitor prompt and `info`
+  fx1_fpga_uart.py run app.elf.bin                       # flat binary for the window
+  fx1_fpga_uart.py run app.elf --log out.log             # ELF: the window decides the path
+  fx1_fpga_uart.py run app.elf --loader fx1_fpga_loader.elf   # image beyond the window
+
+The port defaults to $FX1_FPGA_UART, else the board's CP2102N under /dev/serial/by-id, else
+/dev/ttyUSB0.
 
 Exit status of `run`: 0 when the application returned the pass verdict, 1 on a fail verdict or a
 timeout, 2 when the monitor did not answer, 3 when the upload failed. Needs pyserial only.
 """
 import argparse
+import glob
+import os
 import pathlib
 import re
 import struct
@@ -31,8 +39,8 @@ import serial
 
 SOH, EOT, ACK, NAK, CAN, CRC_MODE = 0x01, 0x04, 0x06, 0x15, 0x18, ord('C')
 BLOCK_BYTES = 128
-APP_BASE = 0x00014000
-APP_MAX_BYTES = 0xC000
+APP_BASE = 0xC0000000      # monitor window, fx1_v2_fpga ec6f44d+ (scripts/eth/run_eth_bus_timing.sh)
+APP_MAX_BYTES = 200 * 1024  # APP_MAX of that monitor
 PASS_VERDICT = 0x5555
 LOADER_MAGIC = b'FX1L'
 LOADER_CHUNK_BYTES = 1024
@@ -46,6 +54,13 @@ def crc16_xmodem(data):
             crc = ((crc << 1) ^ 0x1021) if crc & 0x8000 else (crc << 1)
             crc &= 0xFFFF
     return crc
+
+
+def default_port():
+    if os.environ.get('FX1_FPGA_UART'):
+        return os.environ['FX1_FPGA_UART']
+    ports = sorted(glob.glob('/dev/serial/by-id/*CP2102N*'))
+    return ports[0] if ports else '/dev/ttyUSB0'
 
 
 def load_image(path):
@@ -249,14 +264,19 @@ def run(console, args):
 
 
 def main():
+    global APP_BASE, APP_MAX_BYTES
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--port', default='/dev/ttyUSB0', help='UART0 of the board')
+    parser.add_argument('--port', default=default_port(), help='UART0 of the board (default: %(default)s)')
+    parser.add_argument('--app-base', type=lambda text: int(text, 0), default=APP_BASE,
+                        help='monitor load address (default 0x%(default)x)')
+    parser.add_argument('--app-max', type=lambda text: int(text, 0), default=APP_MAX_BYTES,
+                        help='largest image the monitor takes (default %(default)d)')
     parser.add_argument('--baud', type=int, default=115200)
     parser.add_argument('--log', help='append the console output to this file')
     parser.add_argument('--quiet', action='store_true', help='do not echo the console')
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('info', help='show the monitor prompt and `info`')
-    run_parser = sub.add_parser('run', help='load an image (ELF, or objcopy -O binary for 0x00014000) and run it')
+    run_parser = sub.add_parser('run', help='load an image (ELF, or objcopy -O binary for the window) and run it')
     run_parser.add_argument('image')
     run_parser.add_argument('--loader', help='stage-2 loader (fx1_fpga_loader.elf) for an image outside the '
                                              'monitor window')
@@ -264,6 +284,7 @@ def main():
     run_parser.add_argument('--timeout-s', type=float, default=600.0)
     run_parser.add_argument('--log', default=argparse.SUPPRESS, help='same as the global --log')
     args = parser.parse_args()
+    APP_BASE, APP_MAX_BYTES = args.app_base, args.app_max
     log = None
     if args.log:
         pathlib.Path(args.log).parent.mkdir(parents=True, exist_ok=True)

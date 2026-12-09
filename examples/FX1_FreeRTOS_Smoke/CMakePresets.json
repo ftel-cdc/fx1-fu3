@@ -1,5 +1,6 @@
 {
   "version": 6,
+  "include": ["../../neon-mdf/cmake/presets/targets.json"],
   "configurePresets": [
     {
       "name": "FX1_VP",

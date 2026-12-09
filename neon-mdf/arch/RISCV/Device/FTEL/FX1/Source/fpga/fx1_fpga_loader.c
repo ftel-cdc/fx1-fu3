@@ -1,29 +1,29 @@
 /*
  * FX1 FPGA stage-2 loader (targets FX1_FPGA, FX1_FPGA_SYSRAM).
  *
- * The fx1_v2_fpga UART monitor loads at most 48 KiB, into its ISRAM window.
- * An image linked elsewhere (target FX1_FPGA_SYSRAM: SYSRAM 0xC0000000) is
+ * The fx1_v2_fpga UART monitor loads one flat block of at most 200 KiB at
+ * 0xC0000000, the executable window of the SYSRAM. An image beyond that
+ * (target FX1_FPGA_SYSRAM: .text in the window, .rodata/.data above it) is
  * loaded in two steps: the monitor loads and runs this loader (XMODEM, `run
- * app`), the loader receives the image over the same UART into SYSRAM or
- * DDR4, checks it, and calls it with the monitor's registers
- * (fx1_fpga_loader.S), so the image returns to the monitor itself.
+ * app`), which moves itself into the free ISRAM above the monitor
+ * (fx1_fpga_loader.S), receives the image over the same UART into SYSRAM,
+ * DDR4 or ISRAM, checks it, and calls it with the monitor's registers, so the
+ * image returns to the monitor itself.
  * Host side: neon-mdf/tools/fx1_fpga/fx1_fpga_uart.py (`run <image.elf>
  * --loader <loader.elf>`).
  *
- * Memories: SYSRAM and DDR4, and the ISRAM above the loader's 16 KiB.
+ * Memories: SYSRAM and DDR4, and the ISRAM above the loader.
  *
  * Protocol (115200 8N1, set by the monitor; all words little endian):
  *   loader -> host  "FX1 LOADER READY\r\n"
  *   host -> loader  "FX1L" address size entry crc32       (crc32: IEEE, zlib)
- *   loader -> host  "OK\r\n" | "ERR range\r\n"
+ *   loader -> host  "OK\r\n" | "ERR range\r\n" | "ERR exec mcause=<cause> at
+ *                   <entry>\r\n" (a two-instruction routine placed at the
+ *                   entry is called first: the memory must execute)
  *   host -> loader  the image in 1024-byte chunks; the loader answers '.'
  *                   after each chunk (flow control)
  *   loader -> host  "CRC OK\r\n" | "ERR crc <crc>\r\n"
- *   loader -> host  "GO <entry>\r\n" and jumps, or "ERR exec mcause=<cause>
- *                   at <address>\r\n" when the memory does not execute (a
- *                   two-instruction routine is placed right after the image
- *                   and called first: on PDI eth_0122_0212 the CVA6 execute
- *                   regions cover the ISRAM only, mcause 1).
+ *   loader -> host  "GO <entry>\r\n" and jumps.
  * On an error the loader returns (code << 16) | 0x3333 to the monitor.
  */
 #include <stdint.h>
@@ -55,12 +55,13 @@ extern uint32_t fx1_loader_try_call(uint32_t address);
 extern volatile uint32_t fx1_loader_trap_cause;
 uint32_t fx1_loader_main(void);
 
-/* Memories an image may be loaded into: SYSRAM and DDR4 (data only on PDI
- * eth_0122_0212), and the ISRAM above the loader (small images, loader test). */
+/* Memories an image may be loaded into: SYSRAM (executable window at its
+ * start) and DDR4 (data only), and the ISRAM above the loader (executable). */
 static const struct loader_region s_regions[] = {
     {FX1_FPGA_SYSRAM_BASE, FX1_FPGA_SYSRAM_SIZE - FX1_FPGA_SYSRAM_RESERVED},
     {FX1_FPGA_DDR4_BASE, FX1_FPGA_DDR4_SIZE},
-    {FX1_FPGA_APP_BASE + FX1_FPGA_LOADER_SIZE, FX1_FPGA_APP_SIZE - FX1_FPGA_LOADER_SIZE},
+    {FX1_FPGA_LOADER_BASE + FX1_FPGA_LOADER_SIZE,
+     FX1_FPGA_ISRAM_BASE + FX1_FPGA_ISRAM_SIZE - (FX1_FPGA_LOADER_BASE + FX1_FPGA_LOADER_SIZE)},
 };
 
 /* li a0, 42; ret */
@@ -168,23 +169,18 @@ static uint32_t fail(enum loader_error error, const char* text)
     return LOADER_VERDICT_FAIL(error);
 }
 
-/* Calls a two-instruction routine placed right after the image. */
-static uint32_t check_exec(const struct loader_region* region, uint32_t image_end, uint32_t* probe)
+/* Calls a two-instruction routine placed at the (word-aligned) entry, before
+ * the image overwrites it: 0 when it returned, else the trap cause. */
+static uint32_t check_exec(uint32_t entry)
 {
-    uint32_t address = (image_end + 15u) & ~15u;
-    if (address - region->base > region->size - sizeof(s_probe_code)) {
-        *probe = 0u;
-        return 0u; /* no room after the image: let the image run */
-    }
-    volatile uint32_t* code = (volatile uint32_t*)(uintptr_t)address;
+    volatile uint32_t* code = (volatile uint32_t*)(uintptr_t)(entry & ~3u);
     code[0] = s_probe_code[0];
     code[1] = s_probe_code[1];
     __asm__ volatile("fence iorw, iorw\n\tfence.i" ::: "memory");
     fx1_loader_trap_cause = 0u;
-    uint32_t result = fx1_loader_try_call(address);
+    uint32_t result = fx1_loader_try_call((uint32_t)(uintptr_t)code);
     code[0] = 0u;
     code[1] = 0u;
-    *probe = address;
     return result == LOADER_PROBE_RESULT ? 0u : (fx1_loader_trap_cause != 0u ? fx1_loader_trap_cause : 0xFFFFFFFFu);
 }
 
@@ -215,8 +211,18 @@ uint32_t fx1_loader_main(void)
         return fail(LOADER_ERR_TIMEOUT, "timeout");
     }
     const struct loader_region* region = find_region(address, size);
-    if (size == 0u || region == 0 || entry - address >= size) {
+    if (size == 0u || region == 0 || entry - address >= size || entry - address > size - sizeof(s_probe_code)) {
         return fail(LOADER_ERR_RANGE, "range");
+    }
+    uint32_t cause = check_exec(entry);
+    if (cause != 0u) {
+        put_text("ERR exec mcause=");
+        put_hex(cause);
+        put_text(" at ");
+        put_hex(entry);
+        put_text(" (the CPU does not execute from this memory on this FPGA image)\r\n");
+        wait_tx_empty();
+        return LOADER_VERDICT_FAIL(LOADER_ERR_EXEC);
     }
     put_text("OK\r\n");
 
@@ -244,18 +250,6 @@ uint32_t fx1_loader_main(void)
         return LOADER_VERDICT_FAIL(LOADER_ERR_CRC);
     }
     put_text("CRC OK\r\n");
-
-    uint32_t probe = 0u;
-    uint32_t cause = check_exec(region, address + size, &probe);
-    if (cause != 0u) {
-        put_text("ERR exec mcause=");
-        put_hex(cause);
-        put_text(" at ");
-        put_hex(probe);
-        put_text(" (the CPU does not execute from this memory on this FPGA image)\r\n");
-        wait_tx_empty();
-        return LOADER_VERDICT_FAIL(LOADER_ERR_EXEC);
-    }
 
     put_text("GO ");
     put_hex(entry);

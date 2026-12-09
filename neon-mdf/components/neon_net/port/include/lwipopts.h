@@ -250,8 +250,9 @@
 /*==================================================================================================
 *                                    ALTCP TLS, MQTT, HTTP CLIENT
 ==================================================================================================*/
-#if defined(CONFIG_NEON_MDF_TLS) && defined(CONFIG_NEON_MDF_NET_NO_SYS)
-/* Bare metal: Neon TLS provides lwIP's altcp TLS layer on mbedTLS 3.6 (components/neon_tls). */
+#if defined(CONFIG_NEON_MDF_TLS)
+/* Neon TLS provides lwIP's altcp TLS layer on mbedTLS 3.6 (components/neon_tls), for raw API users
+ * (bare metal, or FreeRTOS in the tcpip thread / under LOCK_TCPIP_CORE()). */
 #define LWIP_ALTCP 1
 #define LWIP_ALTCP_TLS 1
 #define LWIP_ALTCP_TLS_MBEDTLS 1

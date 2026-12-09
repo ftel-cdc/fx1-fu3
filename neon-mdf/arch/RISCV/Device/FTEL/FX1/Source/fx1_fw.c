@@ -187,6 +187,11 @@ static void __attribute__((noreturn)) finish(uint32_t verdict)
     fx1_write32(FX1_SIM_CTRL_BASE + FX1_SIM_CTRL_FINISH_OFF, verdict);
     for (;;) fx1_wfi();
 #else
+    /* Leave no interrupt source armed behind the monitor (it runs with MIE
+     * off but polls nothing else): tick timer off, PLIC sources disabled. */
+    fx1_tick_timer_stop();
+    for (uint32_t source = 1; source < FX1_PLIC_NUM_SOURCES; ++source)
+        fx1_plic_enable(FX1_PLIC_CONTEXT_HART_M(0), source, 0);
     /* The monitor prints "FX1 APP EXIT <verdict>": 0x5555 pass, (code << 16) | 0x3333 fail. */
     fx1_fpga_return(verdict);
 #endif
@@ -221,9 +226,9 @@ void fx1_check(int condition, uint32_t code, const char* what)
     fx1_fail(code);
 }
 
-#if !FX1_HAS_INTERRUPTS
-/* No CLINT and no time CSR on the FPGA image: the cycle counter at the system
- * clock (FX1_MTIME_HZ) is the time base. */
+#if !FX1_HAS_CLINT || !FX1_HAS_TIME_CSR
+/* No CLINT or no time CSR (FPGA image): the cycle counter at the system clock
+ * (FX1_MTIME_HZ) is the time base. */
 static uint64_t cycle64(void)
 {
     uint32_t hi, lo, hi2;
@@ -238,7 +243,7 @@ static uint64_t cycle64(void)
 
 uint64_t fx1_mtime(void)
 {
-#if !FX1_HAS_INTERRUPTS
+#if !FX1_HAS_CLINT
     return cycle64();
 #else
     const uintptr_t base = FX1_CLINT_BASE + FX1_CLINT_MTIME_OFF;
@@ -253,7 +258,7 @@ uint64_t fx1_mtime(void)
 
 uint64_t fx1_rdtime(void)
 {
-#if !FX1_HAS_INTERRUPTS
+#if !FX1_HAS_TIME_CSR
     return cycle64();
 #else
     uint32_t hi, lo, hi2;
@@ -266,25 +271,44 @@ uint64_t fx1_rdtime(void)
 #endif
 }
 
-/* Without interrupt hardware (FPGA image) the CLINT, PLIC and sim-control
- * accessors below do nothing and read 0: those addresses would fault. */
-#if !FX1_HAS_INTERRUPTS
+/* ---- CLINT: nothing to do without one (its addresses would fault) -------- */
 void fx1_set_mtimecmp(uint32_t hart, uint64_t value)
 {
+#if FX1_HAS_CLINT
+    /* Raise the high word first so no intermediate value lies in the past. */
+    const uintptr_t reg = FX1_CLINT_BASE + FX1_CLINT_MTIMECMP_OFF + 8u * hart;
+    fx1_write32(reg + 4, 0xFFFFFFFFu);
+    fx1_write32(reg, (uint32_t)value);
+    fx1_write32(reg + 4, (uint32_t)(value >> 32));
+#else
     (void)hart;
     (void)value;
+#endif
 }
 
 void fx1_set_msip(uint32_t hart, uint32_t value)
 {
+#if FX1_HAS_CLINT
+    fx1_write32(FX1_CLINT_BASE + FX1_CLINT_MSIP_OFF + 4u * hart, value & 1u);
+#else
     (void)hart;
     (void)value;
+#endif
 }
 
+/* ---- PLIC ----------------------------------------------------------------- */
+#if !FX1_HAS_INTERRUPTS
+/* No interrupt hardware: the PLIC calls do nothing and read 0. */
 void fx1_plic_set_priority(uint32_t source, uint32_t priority)
 {
     (void)source;
     (void)priority;
+}
+
+uint32_t fx1_plic_get_priority(uint32_t source)
+{
+    (void)source;
+    return 0;
 }
 
 void fx1_plic_enable(uint32_t context, uint32_t source, int on)
@@ -292,6 +316,13 @@ void fx1_plic_enable(uint32_t context, uint32_t source, int on)
     (void)context;
     (void)source;
     (void)on;
+}
+
+int fx1_plic_is_enabled(uint32_t context, uint32_t source)
+{
+    (void)context;
+    (void)source;
+    return 0;
 }
 
 void fx1_plic_set_threshold(uint32_t context, uint32_t threshold)
@@ -316,31 +347,72 @@ void fx1_plic_complete(uint32_t context, uint32_t source)
     (void)context;
     (void)source;
 }
-
-void fx1_sim_irq_set(uint32_t mask)
+#elif FX1_HAS_PLIC_FU3
+/* FU3 PLIC (fx1/fx1_platform_fpga.h): one context, source n on bit n - 1. */
+static uint32_t plic_bit(uint32_t source)
 {
-    (void)mask;
+    return (source != 0u && source < FX1_PLIC_NUM_SOURCES) ? 1u << (source - 1u) : 0u;
 }
 
-uint32_t fx1_sim_irq_get(void)
+void fx1_plic_set_priority(uint32_t source, uint32_t priority)
 {
-    return 0;
+    if (plic_bit(source) == 0u) return;
+    fx1_write32(FX1_PLIC_BASE + FX1_PLIC_FU3_PRIORITY_OFF + 4u * source, priority);
+}
+
+uint32_t fx1_plic_get_priority(uint32_t source)
+{
+    if (plic_bit(source) == 0u) return 0;
+    return fx1_read32(FX1_PLIC_BASE + FX1_PLIC_FU3_PRIORITY_OFF + 4u * source);
+}
+
+void fx1_plic_enable(uint32_t context, uint32_t source, int on)
+{
+    const uint32_t bit = plic_bit(source);
+    if (context != 0u || bit == 0u) return;
+    const uintptr_t reg = FX1_PLIC_BASE + FX1_PLIC_FU3_ENABLE_OFF;
+    uint32_t bits = fx1_read32(reg);
+    if (on) {
+        /* Level sources (every input of this image): clear the edge bit first. */
+        const uintptr_t trigger = FX1_PLIC_BASE + FX1_PLIC_FU3_TRIGGER_OFF;
+        fx1_write32(trigger, fx1_read32(trigger) & ~bit);
+        bits |= bit;
+    } else {
+        bits &= ~bit;
+    }
+    fx1_write32(reg, bits);
+}
+
+int fx1_plic_is_enabled(uint32_t context, uint32_t source)
+{
+    if (context != 0u) return 0;
+    return (fx1_read32(FX1_PLIC_BASE + FX1_PLIC_FU3_ENABLE_OFF) & plic_bit(source)) != 0u;
+}
+
+void fx1_plic_set_threshold(uint32_t context, uint32_t threshold)
+{
+    if (context != 0u) return;
+    fx1_write32(FX1_PLIC_BASE + FX1_PLIC_FU3_THRESHOLD_OFF, threshold);
+}
+
+uint32_t fx1_plic_pending(void)
+{
+    /* Bit n - 1 in hardware; the API reports bit n like the SiFive layout. */
+    return fx1_read32(FX1_PLIC_BASE + FX1_PLIC_FU3_PENDING_OFF) << 1;
+}
+
+uint32_t fx1_plic_claim(uint32_t context)
+{
+    if (context != 0u) return 0;
+    return fx1_read32(FX1_PLIC_BASE + FX1_PLIC_FU3_CLAIM_OFF);
+}
+
+void fx1_plic_complete(uint32_t context, uint32_t source)
+{
+    if (context != 0u) return;
+    fx1_write32(FX1_PLIC_BASE + FX1_PLIC_FU3_CLAIM_OFF, source);
 }
 #else
-void fx1_set_mtimecmp(uint32_t hart, uint64_t value)
-{
-    /* Raise the high word first so no intermediate value lies in the past. */
-    const uintptr_t reg = FX1_CLINT_BASE + FX1_CLINT_MTIMECMP_OFF + 8u * hart;
-    fx1_write32(reg + 4, 0xFFFFFFFFu);
-    fx1_write32(reg, (uint32_t)value);
-    fx1_write32(reg + 4, (uint32_t)(value >> 32));
-}
-
-void fx1_set_msip(uint32_t hart, uint32_t value)
-{
-    fx1_write32(FX1_CLINT_BASE + FX1_CLINT_MSIP_OFF + 4u * hart, value & 1u);
-}
-
 static uintptr_t plic_context(uint32_t context)
 {
     return FX1_PLIC_BASE + FX1_PLIC_CONTEXT_OFF + FX1_PLIC_CONTEXT_STRIDE * context;
@@ -351,14 +423,28 @@ void fx1_plic_set_priority(uint32_t source, uint32_t priority)
     fx1_write32(FX1_PLIC_BASE + FX1_PLIC_PRIORITY_OFF + 4u * source, priority);
 }
 
+uint32_t fx1_plic_get_priority(uint32_t source)
+{
+    return fx1_read32(FX1_PLIC_BASE + FX1_PLIC_PRIORITY_OFF + 4u * source);
+}
+
+static uintptr_t plic_enable_reg(uint32_t context, uint32_t source)
+{
+    return FX1_PLIC_BASE + FX1_PLIC_ENABLE_OFF + FX1_PLIC_ENABLE_STRIDE * context + 4u * (source / 32);
+}
+
 void fx1_plic_enable(uint32_t context, uint32_t source, int on)
 {
-    const uintptr_t reg =
-        FX1_PLIC_BASE + FX1_PLIC_ENABLE_OFF + FX1_PLIC_ENABLE_STRIDE * context + 4u * (source / 32);
+    const uintptr_t reg = plic_enable_reg(context, source);
     uint32_t bits = fx1_read32(reg);
     if (on) bits |= 1u << (source % 32);
     else bits &= ~(1u << (source % 32));
     fx1_write32(reg, bits);
+}
+
+int fx1_plic_is_enabled(uint32_t context, uint32_t source)
+{
+    return (fx1_read32(plic_enable_reg(context, source)) & (1u << (source % 32))) != 0u;
 }
 
 void fx1_plic_set_threshold(uint32_t context, uint32_t threshold)
@@ -380,7 +466,64 @@ void fx1_plic_complete(uint32_t context, uint32_t source)
 {
     fx1_write32(plic_context(context) + 4, source);
 }
+#endif /* PLIC */
 
+/* ---- tick timer ------------------------------------------------------------ */
+#if FX1_HAS_TICK_TIMER
+#define TIMER_REG(off) (FX1_TICK_TIMER_BASE + (off))
+
+int fx1_tick_timer_start(uint32_t rate_hz)
+{
+    if (rate_hz == 0u || rate_hz > FX1_TICK_TIMER_HZ) return 0;
+    fx1_write32(TIMER_REG(FX1_TIMER_CTRL_OFF), 0u);
+    fx1_write32(TIMER_REG(FX1_TIMER_IER_OFF), 0u);
+    fx1_write32(TIMER_REG(FX1_TIMER_PSC_OFF), 0u);
+    fx1_write32(TIMER_REG(FX1_TIMER_LOAD_OFF), FX1_TICK_TIMER_HZ / rate_hz - 1u);
+    /* Disabling keeps the counter: restart it, or a count above LOAD runs to 2^32 first. */
+    fx1_write32(TIMER_REG(FX1_TIMER_CNT_OFF), 0u);
+    fx1_write32(TIMER_REG(FX1_TIMER_STATUS_OFF), 0xFFFFFFFFu);
+    fx1_write32(TIMER_REG(FX1_TIMER_IER_OFF), FX1_TIMER_IER_OVF);
+    fx1_write32(TIMER_REG(FX1_TIMER_CTRL_OFF), FX1_TIMER_CTRL_EN | FX1_TIMER_CTRL_MODE);
+    return 1;
+}
+
+uint32_t fx1_tick_timer_ack(void)
+{
+    const uintptr_t status = TIMER_REG(FX1_TIMER_STATUS_OFF);
+    if ((fx1_read32(status) & FX1_TIMER_STATUS_OVF) == 0u) return 0;
+    fx1_write32(status, FX1_TIMER_STATUS_OVF);
+    /* The level line follows STATUS: wait (bounded) until the write landed, so
+     * that MTIP is low when the handler returns. */
+    for (uint32_t i = 0; i < 64u && (fx1_read32(status) & FX1_TIMER_STATUS_OVF) != 0u; ++i) {
+    }
+    return 1;
+}
+
+void fx1_tick_timer_stop(void)
+{
+    fx1_write32(TIMER_REG(FX1_TIMER_CTRL_OFF), 0u);
+    fx1_write32(TIMER_REG(FX1_TIMER_IER_OFF), 0u);
+    fx1_write32(TIMER_REG(FX1_TIMER_STATUS_OFF), 0xFFFFFFFFu);
+}
+#else
+int fx1_tick_timer_start(uint32_t rate_hz)
+{
+    (void)rate_hz;
+    return 0;
+}
+
+uint32_t fx1_tick_timer_ack(void)
+{
+    return 0;
+}
+
+void fx1_tick_timer_stop(void)
+{
+}
+#endif /* FX1_HAS_TICK_TIMER */
+
+/* ---- VP sim-control test lines -------------------------------------------- */
+#if FX1_HAS_SIM_CTRL
 void fx1_sim_irq_set(uint32_t mask)
 {
     fx1_write32(FX1_SIM_CTRL_BASE + FX1_SIM_CTRL_IRQ_OFF, mask);
@@ -390,7 +533,17 @@ uint32_t fx1_sim_irq_get(void)
 {
     return fx1_read32(FX1_SIM_CTRL_BASE + FX1_SIM_CTRL_IRQ_OFF);
 }
-#endif /* FX1_HAS_INTERRUPTS */
+#else
+void fx1_sim_irq_set(uint32_t mask)
+{
+    (void)mask;
+}
+
+uint32_t fx1_sim_irq_get(void)
+{
+    return 0;
+}
+#endif
 
 void fx1_release_secondaries(void)
 {

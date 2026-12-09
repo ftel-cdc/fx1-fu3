@@ -1,8 +1,10 @@
 /**
  * @file    main.c
- * @brief   Phase 1C LAN example: ICMP, UDP and TCP over neon_net (lwIP 2.2.1 bare metal) and neon_eth.
- * @details One main loop owns the network (CONFIG_NEON_MDF_NET_NO_SYS): it calls neon_net_poll() and
- *          the lwIP raw API only. Services on the interface address:
+ * @brief   Phase 1C LAN example: ICMP, UDP and TCP over neon_net (lwIP 2.2.1) and neon_eth.
+ * @details FreeRTOS (default): neon_net's tcpip thread owns the driver, woken by the Ethernet
+ *          interrupt (PLIC source 6); the example's task drives the test and calls the lwIP raw API
+ *          under LOCK_TCPIP_CORE(). Bare metal (CONFIG_NEON_MDF_NET_NO_SYS): one main loop owns the
+ *          network and calls neon_net_poll(). Services on the interface address:
  *          - ICMP echo (lwIP), UDP echo :7, TCP echo :7, TCP discard :9 (receive rate), TCP chargen
  *            :19 (send rate), UDP control :5000 ("stats", "ping a.b.c.d [n]", "quit").
  *          FX1 (VP, `--eth-peer loopback`): the frames to the own address come back from the line, so
@@ -28,6 +30,12 @@
 #include "lwip/sys.h"
 #include "lwip/tcp.h"
 #include "lwip/udp.h"
+#if !defined(CONFIG_NEON_MDF_NET_NO_SYS)
+#include "FreeRTOS.h"
+#include "task.h"
+#include "neon_freertos_fx1.h"
+#include "lwip/tcpip.h"
+#endif
 #include <stddef.h>
 #include <string.h>
 
@@ -48,6 +56,18 @@
 #define LAN_SELF_TCP_BYTES 16384U
 #define LAN_SELF_UDP_MAX_BYTES 8000U
 #define LAN_FAIL_BASE 0xC100U
+
+#if defined(CONFIG_NEON_MDF_NET_NO_SYS)
+/* One context: the main loop is the owner of lwIP. */
+#define LAN_LOCK() do { } while (0)
+#define LAN_UNLOCK() do { } while (0)
+#else
+/* Raw API calls from the example's task run under the lwIP core lock (callbacks already hold it). */
+#define LAN_LOCK() LOCK_TCPIP_CORE()
+#define LAN_UNLOCK() UNLOCK_TCPIP_CORE()
+#define LAN_TASK_STACK_WORDS 2048U
+#define LAN_TASK_PRIORITY 2U
+#endif
 
 /*==================================================================================================
 *                                  STRUCTURES AND OTHER TYPEDEFS
@@ -102,6 +122,12 @@ static volatile uint32_t ping_answered;
 static uint64_t ping_sent_at;
 static uint32_t ping_rtt_us;
 static struct udp_pcb *control_pcb;
+#if !defined(CONFIG_NEON_MDF_NET_NO_SYS)
+/* "ping a.b.c.d [n]" from the control port: the callback runs in the tcpip thread, which must keep
+ * running while the ping waits, so the example's task carries it out. */
+static volatile uint32_t ping_request_count;
+static ip_addr_t ping_request_target;
+#endif
 static uint8_t chargen_data[LAN_CHARGEN_CHUNK_BYTES];
 #if !defined(FX1_PLATFORM_FPGA)
 static uint8_t scratch[LAN_SELF_UDP_MAX_BYTES];
@@ -121,7 +147,9 @@ static void lan_log_value(const char *text, uint32_t value, const char *unit);
 static void lan_log_ip(const char *text, const uint8_t ip[4]);
 static void lan_check(int ok, const char *name);
 static uint8_t lan_pattern(uint32_t offset);
+static int lan_service(void);
 static int lan_wait(volatile uint32_t *flag, uint32_t timeout_ms);
+static int lan_run(void);
 static int lan_parse_ip(const char *text, uint8_t out[4]);
 static neon_status_t lan_bring_up(void);
 static void lan_print_stats(void);
@@ -159,14 +187,51 @@ static void lan_self_test(const ip_addr_t *own);
 /*==================================================================================================
 *                                         GLOBAL FUNCTIONS
 ==================================================================================================*/
+#if defined(CONFIG_NEON_MDF_NET_NO_SYS)
 /**
- * @brief Bring the interface up, run the platform's test and stop.
+ * @brief Bare metal: the main loop runs the test.
  * @return 0 when every check passed (fx1_exit: PASS), otherwise the first failing check code.
  */
 int main(void) {
+    return lan_run();
+}
+#else
+/** @brief The example's task: the whole test, then the verdict back to the monitor. */
+static void lan_task(void *argument) {
+    (void)argument;
+    fx1_exit(lan_run());
+}
+
+/**
+ * @brief FreeRTOS: start the scheduler with the example's task (neon_net starts the tcpip thread).
+ * @return Does not return.
+ */
+int main(void) {
+    NEON_FX1_FreeRTOS_Init();
+    if (xTaskCreate(lan_task, "net_lan", LAN_TASK_STACK_WORDS, NULL, LAN_TASK_PRIORITY, NULL) != pdPASS) {
+        return (int)LAN_FAIL_BASE;
+    }
+    vTaskStartScheduler();
+    return (int)LAN_FAIL_BASE;
+}
+#endif
+
+/*==================================================================================================
+*                                        PRIVATE FUNCTIONS
+==================================================================================================*/
+/**
+ * @brief Bring the interface up, run the platform's test and stop.
+ * @return 0 when every check passed, otherwise LAN_FAIL_BASE + the number of failed checks.
+ */
+static int lan_run(void) {
     lan_log("NET_LAN start, platform "
 #if defined(FX1_PLATFORM_FPGA)
             FX1_PLATFORM_NAME
+#if defined(CONFIG_NEON_MDF_NET_NO_SYS)
+            ", bare metal (polled)"
+#else
+            ", FreeRTOS (Ethernet IRQ)"
+#endif
 #else
             "VP (eth-peer loopback self test)"
 #endif
@@ -190,13 +255,16 @@ int main(void) {
     lan_log_ip("IPv4 address", info.ipv4_address);
     lan_log_ip("netmask", info.ipv4_netmask);
     lan_log_ip("gateway", info.ipv4_gateway);
-    lan_check(lan_start_services(), "services: UDP/TCP echo 7, discard 9, chargen 19, control 5000");
+    LAN_LOCK();
+    const int services = lan_start_services();
 #if defined(CONFIG_NET_LAN_SNIFF_FRAMES) && CONFIG_NET_LAN_SNIFF_FRAMES > 0
     /* Bring-up aid: print who talks on the segment (the interface is neon_net's default netif). */
     sniff_left = CONFIG_NET_LAN_SNIFF_FRAMES;
     sniff_next = netif_default->input;
     netif_default->input = lan_sniff_input;
 #endif
+    LAN_UNLOCK();
+    lan_check(services, "services: UDP/TCP echo 7, discard 9, chargen 19, control 5000");
 
     ip_addr_t own;
     IP_ADDR4(&own, info.ipv4_address[0], info.ipv4_address[1], info.ipv4_address[2], info.ipv4_address[3]);
@@ -218,12 +286,20 @@ int main(void) {
     const uint32_t serve_start = sys_now();
     uint32_t last_report = serve_start;
     while (quit_requested == 0U && sys_now() - serve_start < CONFIG_NET_LAN_SERVE_SECONDS * 1000U) {
-        if (neon_net_poll(net) != NEON_OK) {
+        if (!lan_service()) {
             lan_check(0, "network service (driver faulted)");
             break;
         }
+#if !defined(CONFIG_NEON_MDF_NET_NO_SYS)
+        if (ping_request_count != 0U) {
+            const uint32_t count = ping_request_count;
+            (void)lan_ping(&ping_request_target, count);
+            ping_request_count = 0U;
+        }
+#endif
         if (fx1_getc() == 'q') {
             lan_log("'q' on the console");
+            quit_requested = 1U;
             break;
         }
         if (sys_now() - last_report >= 30000U) {
@@ -236,7 +312,9 @@ int main(void) {
     lan_self_test(&own);
 #endif
     lan_print_stats();
+    LAN_LOCK();
     lan_stop_services();
+    LAN_UNLOCK();
     lan_check(neon_net_stop(net) == NEON_OK, "neon_net_stop (MAC/DMA quiescent)");
     lan_check(neon_net_deinit(net) == NEON_OK, "neon_net_deinit");
     lan_log_value("SUMMARY checks", checks, "");
@@ -244,9 +322,6 @@ int main(void) {
     return failures == 0U ? 0 : (int)(LAN_FAIL_BASE + failures);
 }
 
-/*==================================================================================================
-*                                        PRIVATE FUNCTIONS
-==================================================================================================*/
 static void lan_log(const char *text) {
     fx1_puts("[NET_LAN] ");
     fx1_puts(text);
@@ -292,11 +367,21 @@ static uint8_t lan_pattern(uint32_t offset) {
     return (uint8_t)(offset * 31U + (offset >> 8) + 7U);
 }
 
-/* Run the network until *flag is set or the timeout ends. */
+/* Bare metal: run the network once. FreeRTOS: the tcpip thread runs it; sleep one tick. 0: faulted. */
+static int lan_service(void) {
+#if defined(CONFIG_NEON_MDF_NET_NO_SYS)
+    return neon_net_poll(net) == NEON_OK;
+#else
+    vTaskDelay(1);
+    return neon_net_get_state(net) != NEON_NET_STATE_FAULTED;
+#endif
+}
+
+/* Run the network until *flag is set or the timeout ends (called without the core lock). */
 static int lan_wait(volatile uint32_t *flag, uint32_t timeout_ms) {
     const uint32_t start = sys_now();
     while (*flag == 0U) {
-        if (sys_now() - start >= timeout_ms || neon_net_poll(net) != NEON_OK) {
+        if (sys_now() - start >= timeout_ms || !lan_service()) {
             return 0;
         }
     }
@@ -611,7 +696,14 @@ static void lan_control(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip
                 (void)udp_sendto(pcb, reply, addr, port);
                 (void)pbuf_free(reply);
             }
+#if defined(CONFIG_NEON_MDF_NET_NO_SYS)
             (void)lan_ping(&target, count);
+#else
+            if (ping_request_count == 0U) {
+                ip_addr_copy(ping_request_target, target);
+                ping_request_count = count;
+            }
+#endif
             return;
         }
     }
@@ -649,7 +741,9 @@ static int lan_ping(const ip_addr_t *target, uint32_t count) {
     int answered = 0;
     ip_addr_copy(ping_target, *target);
     for (uint32_t i = 0U; i < count; ++i) {
+        LAN_LOCK();
         struct pbuf *p = pbuf_alloc(PBUF_IP, (u16_t)(sizeof(struct icmp_echo_hdr) + LAN_PING_DATA_BYTES), PBUF_RAM);
+        LAN_UNLOCK();
         if (p == NULL) {
             break;
         }
@@ -667,8 +761,10 @@ static int lan_ping(const ip_addr_t *target, uint32_t count) {
         echo->chksum = inet_chksum(p->payload, p->len);
         ping_answered = 0U;
         ping_sent_at = fx1_mtime();
+        LAN_LOCK();
         const err_t err = raw_sendto(ping_pcb, p, target);
         (void)pbuf_free(p);
+        LAN_UNLOCK();
         fx1_puts("[NET_LAN] ping ");
         fx1_puts(ipaddr_ntoa(target));
         fx1_puts(" seq=");

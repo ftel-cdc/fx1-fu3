@@ -1,36 +1,49 @@
 /*
- * FX1 FPGA platform: the fx1_v2_fpga Ethernet bring-up image (target FX1_FPGA).
+ * FX1 FPGA platform: the fx1_v2_fpga Ethernet bring-up image (targets
+ * FX1_FPGA, FX1_FPGA_SYSRAM).
  *
  * Included at the end of fx1/fx1_memory_map.h when FX1_PLATFORM_FPGA is
- * defined. It replaces the few VP map values the FPGA image implements
- * differently and describes the memories the image really has. Sources, all
- * in fx1_v2_fpga (commit a721f4b, PDI eth_0122_0212/fx1_eth_ddr4.pdi):
- *   scripts/eth/README.md, scripts/eth/eth_console.c (ETH CSR, UART, loader),
- *   scripts/ddr4/README.md (shared SRAM and PL DDR4 map),
- *   camera_bringup/rtl/m_fpt_fx1_camera_bus.sv (ISRAM/DSRAM, DMA path),
- *   camera_bringup/rtl/m_fpt_fx1_camera_fpga_top.sv (CVA6 IRQ inputs tied 0),
- *   fw/linker/npu_uart_app.ld, fw/npu/uart_app_loader.h (UART app window).
+ * defined. It replaces the VP map values the FPGA image implements
+ * differently and describes what the image really has. The image is a
+ * temporary bring-up SoC that will keep changing: every PDI-specific value
+ * lives here and in the two linker scripts.
  *
- * Probed on the board (2026-11-30, 2026-12-02): RV32IMC (misa 0x40001126, no
- * A), no CLINT, PLIC or time CSR (load/rdtime traps). Only the ISRAM is
- * executable: an instruction fetch from DSRAM, SYSRAM, DDR4 or any other
- * address traps with mcause 1 about 23 cycles after the jump, without a bus
- * access (a load that the bus rejects traps with mcause 0x13 after 33-41
- * cycles), i.e. the CVA6 execute regions cover the ISRAM only. SYSRAM 4 MiB and
- * DDR4 256 MiB read/write clean.
+ * Current image: fx1_v2_fpga dev ea67093 (ec6f44d "[ETH] add PLIC + timer +
+ * interrupt"), PDI /home/shared/fx1_fpga/runs/eth_irq_timer_0912/fx1_eth.pdi.
+ * Sources in fx1_v2_fpga:
+ *   docs/interrupt_map.md, docs/address_map.md (PLIC, timer, app windows),
+ *   scripts/eth/m_fpt_fx1_eth_plic.sv (FU3 PLIC + FU3 timer on one APB bridge),
+ *   scripts/eth/README.md, scripts/eth/run_eth_bus_timing.sh (monitor:
+ *   APP_BASE 0xC0000000, APP_MAX 200 KiB),
+ *   camera_bringup/rtl/cv32a6_camera_200k_config_pkg.sv (CVA6: execute
+ *   regions ISRAM + SYSRAM 0xC0000000..0xC0031FFF, no cache, RVA 0, no
+ *   Zicntr), camera_bringup/rtl/m_fpt_fx1_camera_fpga_top.sv (MEIP from the
+ *   PLIC, MTIP from the timer, MSIP tied 0),
+ *   scripts/ddr4/README.md (shared SRAM and PL DDR4).
+ * Timer CTRL fields: FU3 netlist m_ftel_timer_csr (reg_ctrl_* flops).
+ * Board measurements: tools/fx1_fpga/probe (guide/FX1_FPGA.md).
  *
- * What the image lacks, and so this platform does not provide: interrupts
- * (timer, software, external: inputs tied 0, ETH IRQ unconnected), atomics,
- * the VP sim-control block, a second hart, executable memory beyond the ISRAM.
+ * The image has no CLINT (no mtime/mtimecmp, no MSIP), no time CSR, no A
+ * extension, no cache and one hart. Time base: mcycle at 100 MHz. Tick: the
+ * FU3 timer's reload interrupt on MTIP. External interrupts: FU3 PLIC (not the
+ * SiFive layout of the VP), Ethernet MAC on ID 6, every other input tied 0.
  */
 #ifndef FX1_PLATFORM_FPGA_H
 #define FX1_PLATFORM_FPGA_H
 
-#define FX1_PLATFORM_NAME "FX1 FPGA (fx1_v2_fpga ETH bring-up)"
+#define FX1_PLATFORM_NAME "FX1 FPGA (fx1_v2_fpga ETH, FU3 PLIC + timer)"
 
 /* ---- capabilities (the VP defaults are in fx1/fx1_memory_map.h) ---------- */
 #undef FX1_HAS_INTERRUPTS
-#define FX1_HAS_INTERRUPTS 0 /* no CLINT/PLIC; CVA6 IRQ inputs tied 0 */
+#define FX1_HAS_INTERRUPTS 1 /* MEIP (FU3 PLIC) and MTIP (FU3 timer) */
+#undef FX1_HAS_CLINT
+#define FX1_HAS_CLINT 0 /* no mtime/mtimecmp/msip: 0x02000000 faults */
+#undef FX1_HAS_TIME_CSR
+#define FX1_HAS_TIME_CSR 0 /* CVA6 without Zicntr: rdtime traps */
+#undef FX1_HAS_PLIC_FU3
+#define FX1_HAS_PLIC_FU3 1 /* FU3 register layout, see below */
+#undef FX1_HAS_TICK_TIMER
+#define FX1_HAS_TICK_TIMER 1 /* FU3 timer drives MTIP */
 #undef FX1_HAS_SIM_CTRL
 #define FX1_HAS_SIM_CTRL 0 /* the verdict returns to the UART monitor */
 #undef FX1_HAS_ATOMICS
@@ -43,58 +56,113 @@
 #undef FX1_MTIME_HZ
 #define FX1_MTIME_HZ FX1_U32(100000000)
 
+/* ---- FU3 PLIC (APB, behind the CPU's 0x0C000000 decode) ------------------ */
+/* One context (hart 0 M-mode, MEIP). Source ID n uses bit n-1 of the pending,
+ * trigger and enable words; its priority register is at 0x4 + 4 * n. Probed:
+ * registers up to +0x118 decode, the rest of the window answers SLVERR; a level
+ * source stays pending in the gateway until claimed, even if its line fell. */
+#undef FX1_PLIC_SIZE
+#define FX1_PLIC_SIZE FX1_U32(0x00000200)
+#define FX1_PLIC_FU3_PENDING_OFF FX1_U32(0x000)   /* bit n-1: source n pending  */
+#define FX1_PLIC_FU3_TRIGGER_OFF FX1_U32(0x004)   /* bit n-1: 1 edge, 0 level   */
+#define FX1_PLIC_FU3_PRIORITY_OFF FX1_U32(0x004)  /* + 4 * n                    */
+#define FX1_PLIC_FU3_ENABLE_OFF FX1_U32(0x088)    /* bit n-1                    */
+#define FX1_PLIC_FU3_THRESHOLD_OFF FX1_U32(0x08C) /* above threshold interrupts */
+#define FX1_PLIC_FU3_CLAIM_OFF FX1_U32(0x090)     /* read claim, write complete */
+#undef FX1_PLIC_NUM_SOURCES
+#define FX1_PLIC_NUM_SOURCES FX1_U32(33) /* IDs 1..32; 0 = none */
+#undef FX1_PLIC_PRIORITY_MAX
+#define FX1_PLIC_PRIORITY_MAX FX1_U32(31) /* 5-bit priority and threshold (probed) */
+/* Sources wired on this image (docs/interrupt_map.md): only the MAC. */
+#define FX1_FPGA_IRQ_MASK (FX1_U32(1) << FX1_IRQ_ETH)
+
+/* ---- FU3 timer (same APB bridge, right after the PLIC window) ----------- */
+#define FX1_TICK_TIMER_BASE FX1_U32(0x0C000200)
+#define FX1_TICK_TIMER_HZ FX1_U32(100000000)
+/* Measured (tools/fx1_fpga/probe, 2026-12-09): the counter counts up at
+ * clock / (PSC + 1); with MODE = 1 it restarts from 0 after CNT == LOAD and
+ * sets STATUS.OVF, so the period is (PSC + 1) * (LOAD + 1) clocks; MODE = 0
+ * runs free to 2^32. Disabling (EN = 0) and writing LOAD keep CNT: write CNT
+ * (sel 3 of the core's command mailbox) to restart it. Writes reach the core
+ * through a mailbox within one APB access (CMDSTAT.BUSY never seen set).
+ * +0x2C..+0x3C answer SLVERR. ID reads 0x72130200. */
+#define FX1_TIMER_CTRL_OFF FX1_U32(0x00)
+#define FX1_TIMER_PSC_OFF FX1_U32(0x04)     /* 8-bit prescaler: clock / (PSC + 1) */
+#define FX1_TIMER_LOAD_OFF FX1_U32(0x08)    /* reload value (MODE = 1)            */
+#define FX1_TIMER_CNT_OFF FX1_U32(0x0C)     /* counter, writable                  */
+#define FX1_TIMER_CMP_OFF FX1_U32(0x10)
+#define FX1_TIMER_CAP_OFF FX1_U32(0x14)
+#define FX1_TIMER_STATUS_OFF FX1_U32(0x18)  /* W1C: [0] OVF [1] CAP [2] CMP [3] CAP_OVR */
+#define FX1_TIMER_IER_OFF FX1_U32(0x1C)     /* same bits                          */
+#define FX1_TIMER_DMAEN_OFF FX1_U32(0x20)
+#define FX1_TIMER_ID_OFF FX1_U32(0x24)
+#define FX1_TIMER_CMDSTAT_OFF FX1_U32(0x28)
+#define FX1_TIMER_CTRL_EN FX1_U32(0x01)
+#define FX1_TIMER_CTRL_MODE FX1_U32(0x02) /* 1: reload at LOAD (periodic)        */
+#define FX1_TIMER_STATUS_OVF FX1_U32(0x01)
+#define FX1_TIMER_IER_OVF FX1_U32(0x01)
+
 /* ---- peripherals --------------------------------------------------------- */
 /* 16550-compatible UART0, 32-bit register stride, set to 115200 8N1 by the
- * monitor (divisor 54 at 100 MHz). */
+ * monitor (divisor 54 at 100 MHz). Its interrupt is not wired. */
 #undef FX1_UART_BASE
 #define FX1_UART_BASE FX1_U32(0x040E0000)
 #define FX1_UART_16550_THR_OFF FX1_U32(0x00)
+#define FX1_UART_16550_RBR_OFF FX1_U32(0x00)
 #define FX1_UART_16550_LSR_OFF FX1_U32(0x14)
+#define FX1_UART_16550_LSR_DR FX1_U32(0x01)
 #define FX1_UART_16550_LSR_THRE FX1_U32(0x20)
+#define FX1_UART_16550_LSR_TEMT FX1_U32(0x40)
 
 /* FTEL Ethernet MAC CSR (64 KiB aperture of a 1 MiB CFGBUS slot). */
 #undef FX1_ETH_CSR_BASE
 #define FX1_ETH_CSR_BASE FX1_U32(0x08400000)
+#define FX1_ETH_CTRL_OFF FX1_U32(0x0004)
 
 /* ---- memories ------------------------------------------------------------ */
-/* CVA6 ISRAM: 64 KiB of BRAM, the only executable memory. The UART monitor
- * occupies the first 16 KiB and loads an application at 0x14000 (XMODEM). */
+/* CVA6 ISRAM: 64 KiB of BRAM holding the UART monitor (first 16 KiB);
+ * executable. The monitor no longer loads applications there. */
 #define FX1_FPGA_ISRAM_BASE FX1_U32(0x00010000)
 #define FX1_FPGA_ISRAM_SIZE FX1_U32(0x00010000)
-#define FX1_FPGA_APP_BASE FX1_U32(0x00014000)
-#define FX1_FPGA_APP_SIZE FX1_U32(0x0000C000)
+#define FX1_FPGA_MONITOR_SIZE FX1_U32(0x00004000)
 /* DSRAM: 64 KiB. Monitor data below 0x01004000; monitor stack (top
- * 0x0100F000) and LED signature (0x0100FFF0) above 0x0100C000. */
+ * 0x0100F000) and LED signature (0x0100FFF0) above 0x0100C000. The
+ * application's stack takes the window between. */
 #define FX1_FPGA_DSRAM_BASE FX1_U32(0x01000000)
 #define FX1_FPGA_DSRAM_SIZE FX1_U32(0x00010000)
 #define FX1_FPGA_APP_DATA_BASE FX1_U32(0x01004000)
 #define FX1_FPGA_APP_DATA_SIZE FX1_U32(0x00008000)
 /* Shared SYSRAM: 4 MiB of BRAM behind the FX1 ddr2 port, reached by the CPU
- * and by the Ethernet DMA at the same address. Not executable. The monitor's
- * `ramtest` overwrites its last 256 bytes; the top 4 KiB stay unused.
- * (PDI eth_bringup_3011_1440 had 2 MiB: an application that keeps below
- * 2 MiB, as NET_LAN and NET_MQTT do, runs on both images.) */
+ * and by the Ethernet DMA at the same address. The monitor's `ramtest`
+ * overwrites its last 256 bytes; the top 4 KiB stay unused. */
 #define FX1_FPGA_SYSRAM_BASE FX1_U32(0xC0000000)
 #define FX1_FPGA_SYSRAM_SIZE FX1_U32(0x00400000)
 #define FX1_FPGA_SYSRAM_RESERVED FX1_U32(0x00001000)
-/* Target FX1_FPGA_SYSRAM (FX1_FPGA_IMAGE_SYSRAM): the image is linked at the
- * start of the SYSRAM (Source/gcc/fx1_fpga_sysram.ld.S), at most 1 MiB, and is
- * loaded by the stage-2 loader (Source/fpga/fx1_fpga_loader.c) that the monitor
- * runs from its ISRAM window. It needs a PDI whose CVA6 execute regions cover
- * the SYSRAM; on PDI eth_0122_0212 the loader reports the mcause 1 fault of its
- * execute check and does not start the image. */
+/* Executable window of the SYSRAM (CVA6 ExecuteRegion): the monitor loads an
+ * application here (`load`, XMODEM, at most FX1_FPGA_APP_SIZE) and calls its
+ * first byte (`run app`). */
+#define FX1_FPGA_APP_BASE FX1_U32(0xC0000000)
+#define FX1_FPGA_APP_SIZE FX1_U32(0x00032000)
+#define FX1_FPGA_EXEC_BASE FX1_FPGA_APP_BASE
+#define FX1_FPGA_EXEC_SIZE FX1_FPGA_APP_SIZE
+/* Target FX1_FPGA_SYSRAM: .text fills the window, .rodata/.data follow in
+ * the (data only) SYSRAM, the whole image up to FX1_FPGA_SYSRAM_IMAGE_SIZE,
+ * loaded by the stage-2 loader. */
 #define FX1_FPGA_SYSRAM_IMAGE_BASE FX1_FPGA_SYSRAM_BASE
 #define FX1_FPGA_SYSRAM_IMAGE_SIZE FX1_U32(0x00100000)
-/* The loader itself takes the first 16 KiB of the monitor window; the rest of
- * the window (ISRAM, executable) takes small images, e.g. to test the loader. */
-#define FX1_FPGA_LOADER_SIZE FX1_U32(0x00004000)
-/* UART0 receive: LSR data-ready bit, receive buffer at the THR offset. */
-#define FX1_UART_16550_RBR_OFF FX1_U32(0x00)
-#define FX1_UART_16550_LSR_DR FX1_U32(0x01)
-#define FX1_UART_16550_LSR_TEMT FX1_U32(0x40)
+/* ISRAM above the monitor (which ends at 0x11760 on this image, probed):
+ * executable and 2.3 times faster than the SYSRAM window. The application's
+ * hot code (.fast, Source/gcc/fx1_fpga_fast.ld.inc) is copied there at
+ * start-up; the stage-2 loader runs there while it loads an image. */
+#define FX1_FPGA_FAST_BASE (FX1_FPGA_ISRAM_BASE + FX1_FPGA_MONITOR_SIZE)
+#define FX1_FPGA_FAST_SIZE (FX1_FPGA_ISRAM_SIZE - FX1_FPGA_MONITOR_SIZE)
+/* Stage-2 loader (Source/fpga/fx1_fpga_loader.c): the monitor loads it at
+ * FX1_FPGA_APP_BASE; it moves itself into the free ISRAM above the monitor
+ * and runs there, so that an image may take the whole window. */
+#define FX1_FPGA_LOADER_BASE (FX1_FPGA_ISRAM_BASE + FX1_FPGA_MONITOR_SIZE)
+#define FX1_FPGA_LOADER_SIZE FX1_U32(0x00002000)
 /* PL DDR4 (C2 SODIMM), first 256 MiB, same port and same addresses for the
- * CPU and the Ethernet DMA. Data only (not executable). Requests wait for the
- * controller calibration; holes return DECERR (load trap mcause 0x13). */
+ * CPU and the Ethernet DMA. Data only (not executable). */
 #define FX1_FPGA_DDR4_BASE FX1_U32(0xD0000000)
 #define FX1_FPGA_DDR4_SIZE FX1_U32(0x10000000)
 

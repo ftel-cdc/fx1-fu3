@@ -1,17 +1,20 @@
 /**
  * @file    main.c
- * @brief   Phase 1C TLS example: HTTPS GET and MQTTS (one-way TLS, EMQX-style) on bare-metal lwIP.
- * @details One main loop owns the network (CONFIG_NEON_MDF_NET_NO_SYS) and calls neon_net_poll().
- *          TLS is lwIP's altcp TLS layer on mbedTLS 3.6 (components/neon_tls); the clients are the lwIP
- *          HTTP client and MQTT 3.1.1 client. The server chain is verified against the configured CA
+ * @brief   Phase 1C TLS example: HTTPS GET and MQTTS (one-way TLS, EMQX-style) on lwIP.
+ * @details FreeRTOS (default): neon_net's tcpip thread owns the driver (Ethernet interrupt) and runs
+ *          the TLS handshakes; the example's task calls the lwIP raw API under LOCK_TCPIP_CORE() and
+ *          sleeps while it waits. Bare metal (CONFIG_NEON_MDF_NET_NO_SYS): one main loop owns the
+ *          network and calls neon_net_poll(). TLS is lwIP's altcp TLS layer on mbedTLS 3.6
+ *          (components/neon_tls); the clients are the lwIP HTTP client and MQTT 3.1.1 client. The
+ *          server chain is verified against the configured CA
  *          (MBEDTLS_SSL_VERIFY_REQUIRED) and the host name is checked (mbedtls_ssl_set_hostname).
  *          Self test (default, VP `--eth-peer loopback`): the example also runs a minimal HTTPS server
  *          and a minimal MQTT broker over TLS on its own address, with the TEST ONLY PKI
  *          (Src/test_pki.c, server fx1-tls.test); the frames go through the MAC, DMA and PHY.
  *          Remote (CONFIG_NET_TLS_REMOTE): an HTTPS server and an MQTT broker (EMQX) of the LAN,
  *          CA from CONFIG_NET_TLS_CA_FILE embedded at build time.
- *          Without CONFIG_NEON_MDF_TLS (examples/NET_MQTT reuses this file for the 48 KiB FPGA image):
- *          MQTT over plain TCP only, no HTTPS.
+ *          Without CONFIG_NEON_MDF_TLS (examples/NET_MQTT reuses this file): MQTT over plain TCP
+ *          only, no HTTPS.
  */
 
 /*==================================================================================================
@@ -35,6 +38,12 @@
 #if defined(CONFIG_NET_TLS_REMOTE)
 #include "net_tls_ca.h"
 #endif
+#endif
+#if !defined(CONFIG_NEON_MDF_NET_NO_SYS)
+#include "FreeRTOS.h"
+#include "task.h"
+#include "neon_freertos_fx1.h"
+#include "lwip/tcpip.h"
 #endif
 #include <stddef.h>
 #include <string.h>
@@ -67,6 +76,18 @@
 #define TLS_BROKER_BUFFER_BYTES 512U
 #endif
 #define TLS_MQTT_TOPIC_BASE CONFIG_NET_TLS_MQTT_TOPIC
+
+#if defined(CONFIG_NEON_MDF_NET_NO_SYS)
+/* One context: the main loop is the owner of lwIP. */
+#define TLS_LOCK() do { } while (0)
+#define TLS_UNLOCK() do { } while (0)
+#else
+/* Raw API calls from the example's task run under the lwIP core lock (callbacks already hold it). */
+#define TLS_LOCK() LOCK_TCPIP_CORE()
+#define TLS_UNLOCK() UNLOCK_TCPIP_CORE()
+#define TLS_TASK_STACK_WORDS 2048U
+#define TLS_TASK_PRIORITY 2U
+#endif
 
 /*==================================================================================================
 *                                  STRUCTURES AND OTHER TYPEDEFS
@@ -132,7 +153,9 @@ static tls_broker_t broker;
 static void tls_log(const char *text);
 static void tls_log_value(const char *text, uint32_t value);
 static void tls_check(int ok, const char *name);
+static int tls_service(void);
 static int tls_wait(volatile uint32_t *flag, uint32_t timeout_ms);
+static int tls_run(void);
 static int tls_parse_ip(const char *text, uint8_t out[4]);
 static neon_status_t tls_bring_up(void);
 #if defined(CONFIG_NET_TLS_REMOTE)
@@ -165,16 +188,53 @@ static void tls_broker_send(tls_broker_t *b, const uint8_t *data, uint32_t lengt
 /*==================================================================================================
 *                                         GLOBAL FUNCTIONS
 ==================================================================================================*/
+#if defined(CONFIG_NEON_MDF_NET_NO_SYS)
 /**
- * @brief Bring the interface up, run the HTTPS and MQTTS sessions, stop.
+ * @brief Bare metal: the main loop runs the sessions.
  * @return 0 when every check passed (fx1_exit: PASS), otherwise TLS_FAIL_BASE + failures.
  */
 int main(void) {
+    return tls_run();
+}
+#else
+/** @brief The example's task: the whole run, then the verdict back to the monitor. */
+static void tls_task(void *argument) {
+    (void)argument;
+    fx1_exit(tls_run());
+}
+
+/**
+ * @brief FreeRTOS: start the scheduler with the example's task (neon_net starts the tcpip thread).
+ * @return Does not return.
+ */
+int main(void) {
+    NEON_FX1_FreeRTOS_Init();
+    if (xTaskCreate(tls_task, "net_tls", TLS_TASK_STACK_WORDS, NULL, TLS_TASK_PRIORITY, NULL) != pdPASS) {
+        return (int)TLS_FAIL_BASE;
+    }
+    vTaskStartScheduler();
+    return (int)TLS_FAIL_BASE;
+}
+#endif
+
+/*==================================================================================================
+*                                        PRIVATE FUNCTIONS
+==================================================================================================*/
+/**
+ * @brief Bring the interface up, run the HTTPS and MQTTS sessions, stop.
+ * @return 0 when every check passed, otherwise TLS_FAIL_BASE + failures.
+ */
+static int tls_run(void) {
     tls_log("NET_TLS start: "
 #if LWIP_ALTCP_TLS
             "lwIP altcp TLS on mbedTLS 3.6, "
 #else
             "MQTT over plain TCP (no TLS), "
+#endif
+#if defined(CONFIG_NEON_MDF_NET_NO_SYS)
+            "bare metal, "
+#else
+            "FreeRTOS + Ethernet IRQ, "
 #endif
 #if defined(CONFIG_NET_TLS_REMOTE)
             "remote servers"
@@ -191,15 +251,20 @@ int main(void) {
     tls_log(ipaddr_ntoa(&own));
 
 #if LWIP_ALTCP_TLS
+    TLS_LOCK();
 #if defined(CONFIG_NET_TLS_REMOTE)
     client_config = altcp_tls_create_config_client((const u8_t *)net_tls_ca_pem, net_tls_ca_pem_size);
 #else
     client_config = altcp_tls_create_config_client((const u8_t *)test_ca_pem, test_ca_pem_size);
 #endif
+    TLS_UNLOCK();
     tls_check(client_config != NULL, "TLS client configuration (CA parsed, entropy seeded)");
 #endif
 #if !defined(CONFIG_NET_TLS_REMOTE)
-    tls_check(tls_start_servers(), "built-in servers on the own address (HTTPS :443 with TLS, MQTT broker)");
+    TLS_LOCK();
+    const int servers = tls_start_servers();
+    TLS_UNLOCK();
+    tls_check(servers, "built-in servers on the own address (HTTPS :443 with TLS, MQTT broker)");
 #endif
 
 #if LWIP_ALTCP_TLS
@@ -221,7 +286,9 @@ int main(void) {
     if (client_config != NULL) {
         tls_https_get(&https_server);
         tls_mqtt_session(&mqtt_broker);
+        TLS_LOCK();
         altcp_tls_free_config(client_config);
+        TLS_UNLOCK();
     }
 #else
     tls_mqtt_session(&mqtt_broker);
@@ -233,9 +300,6 @@ int main(void) {
     return failures == 0U ? 0 : (int)(TLS_FAIL_BASE + failures);
 }
 
-/*==================================================================================================
-*                                        PRIVATE FUNCTIONS
-==================================================================================================*/
 static void tls_log(const char *text) {
     fx1_puts("[NET_TLS] ");
     fx1_puts(text);
@@ -262,11 +326,21 @@ static void tls_check(int ok, const char *name) {
     }
 }
 
-/* Run the network until *flag is set or the timeout ends. */
+/* Bare metal: run the network once. FreeRTOS: the tcpip thread runs it; sleep one tick. 0: faulted. */
+static int tls_service(void) {
+#if defined(CONFIG_NEON_MDF_NET_NO_SYS)
+    return neon_net_poll(net) == NEON_OK;
+#else
+    vTaskDelay(1);
+    return neon_net_get_state(net) != NEON_NET_STATE_FAULTED;
+#endif
+}
+
+/* Run the network until *flag is set or the timeout ends (called without the core lock). */
 static int tls_wait(volatile uint32_t *flag, uint32_t timeout_ms) {
     const uint32_t start = sys_now();
     while (*flag == 0U) {
-        if (sys_now() - start >= timeout_ms || neon_net_poll(net) != NEON_OK) {
+        if (sys_now() - start >= timeout_ms || !tls_service()) {
             return 0;
         }
     }
@@ -329,7 +403,9 @@ static int tls_resolve(const char *name, ip_addr_t *address) {
         return 1;
     }
     dns_done = 0U;
+    TLS_LOCK();
     const err_t err = dns_gethostbyname(name, &dns_result, tls_dns_found, NULL);
+    TLS_UNLOCK();
     if (err == ERR_OK) {
         ip_addr_copy(*address, dns_result);
         return 1;
@@ -411,8 +487,17 @@ static void tls_https_get(const ip_addr_t *server) {
     fx1_putc('\n');
     const uint32_t start = sys_now();
     httpc_state_t *connection = NULL;
+    TLS_LOCK();
+#if defined(CONFIG_NET_TLS_REMOTE)
+    /* By name: the request's Host header carries it (a CDN answers 403 to a Host that is an address). */
+    (void)server;
+    const err_t err = httpc_get_file_dns(TLS_HTTPS_HOST, TLS_HTTPS_PORT, TLS_HTTPS_PATH, &settings, tls_https_recv,
+                                         NULL, &connection);
+#else
     const err_t err = httpc_get_file(server, TLS_HTTPS_PORT, TLS_HTTPS_PATH, &settings, tls_https_recv, NULL,
                                      &connection);
+#endif
+    TLS_UNLOCK();
     const int finished = err == ERR_OK && tls_wait(&https.done, TLS_STEP_TIMEOUT_MS);
     tls_log_value("HTTPS time ms", sys_now() - start);
     tls_log_value("HTTPS result", (uint32_t)https.result);
@@ -487,7 +572,9 @@ static void tls_mqtt_session(const ip_addr_t *broker_address) {
     client_info.tls_config = client_config;
 #endif
     memset(&mqtt, 0, sizeof(mqtt));
+    TLS_LOCK();
     mqtt_client_t *client = mqtt_client_new();
+    TLS_UNLOCK();
     tls_check(client != NULL, "MQTT client allocated");
     if (client == NULL) {
         return;
@@ -497,31 +584,38 @@ static void tls_mqtt_session(const ip_addr_t *broker_address) {
     fx1_puts(", client id ");
     fx1_puts(client_id);
     fx1_putc('\n');
-    mqtt_set_inpub_callback(client, tls_mqtt_incoming_publish, tls_mqtt_incoming_data, NULL);
     uint32_t start = sys_now();
+    TLS_LOCK();
+    mqtt_set_inpub_callback(client, tls_mqtt_incoming_publish, tls_mqtt_incoming_data, NULL);
     err_t err = mqtt_client_connect(client, broker_address, TLS_MQTT_PORT, tls_mqtt_connection, NULL, &client_info);
 #if LWIP_ALTCP_TLS
-    /* The TCP connect is pending; the handshake starts once it completes. */
+    /* The TCP connect is pending; the handshake starts once it completes (same lock: before it). */
     if (err == ERR_OK && client->conn != NULL &&
         mbedtls_ssl_set_hostname((mbedtls_ssl_context *)altcp_tls_context(client->conn), TLS_MQTT_HOST) != 0) {
         err = ERR_VAL;
     }
 #endif
+    TLS_UNLOCK();
     const uint32_t deadline = sys_now() + TLS_STEP_TIMEOUT_MS;
     while (err == ERR_OK && mqtt.connected == 0U && mqtt.refused == 0U && (int32_t)(deadline - sys_now()) > 0) {
-        (void)neon_net_poll(net);
+        (void)tls_service();
     }
     tls_log_value("MQTT connect ms", sys_now() - start);
     tls_check(mqtt.connected != 0U, LWIP_ALTCP_TLS ? "MQTTS CONNECT accepted (TLS chain + host name verified)"
                                                    : "MQTT CONNECT accepted (plain TCP)");
     if (mqtt.connected == 0U) {
+        TLS_LOCK();
+        mqtt_disconnect(client);
         mqtt_client_free(client);
+        TLS_UNLOCK();
         return;
     }
     fx1_puts("[NET_TLS] MQTT topic ");
     fx1_puts(mqtt_topic);
     fx1_putc('\n');
+    TLS_LOCK();
     err = mqtt_subscribe(client, mqtt_topic, 1U, tls_mqtt_request, (void *)&mqtt.subscribed);
+    TLS_UNLOCK();
     tls_check(err == ERR_OK && tls_wait(&mqtt.subscribed, TLS_STEP_TIMEOUT_MS) && mqtt.subscribed == 1U,
               "MQTT SUBSCRIBE (QoS 1) acknowledged");
     uint32_t round_trips = 0U;
@@ -533,8 +627,10 @@ static void tls_mqtt_session(const ip_addr_t *broker_address) {
         mqtt.received = 0U;
         mqtt.payload_ok = 0U;
         start = sys_now();
+        TLS_LOCK();
         err = mqtt_publish(client, mqtt_topic, mqtt.expected, (u16_t)mqtt.expected_length, 1U, 0U,
                            tls_mqtt_request, (void *)&mqtt.published);
+        TLS_UNLOCK();
         const int acked = err == ERR_OK && tls_wait(&mqtt.published, TLS_STEP_TIMEOUT_MS) && mqtt.published == 1U;
         const int echoed = acked && tls_wait(&mqtt.received, TLS_STEP_TIMEOUT_MS) && mqtt.payload_ok != 0U;
         fx1_puts("[NET_TLS] MQTT publish #");
@@ -546,14 +642,19 @@ static void tls_mqtt_session(const ip_addr_t *broker_address) {
         round_trips += echoed ? 1U : 0U;
     }
     tls_check(round_trips == TLS_MQTT_MESSAGES, "MQTT PUBLISH QoS 1 x3: acknowledged and delivered back");
+    TLS_LOCK();
     mqtt_disconnect(client);
+    TLS_UNLOCK();
     /* Let the DISCONNECT and the TLS close_notify leave before the client is freed. */
     start = sys_now();
     while (sys_now() - start < 500U) {
-        (void)neon_net_poll(net);
+        (void)tls_service();
     }
-    tls_check(mqtt_client_is_connected(client) == 0U, "MQTT DISCONNECT");
+    TLS_LOCK();
+    const u8_t still_connected = mqtt_client_is_connected(client);
     mqtt_client_free(client);
+    TLS_UNLOCK();
+    tls_check(still_connected == 0U, "MQTT DISCONNECT");
 }
 
 #if !defined(CONFIG_NET_TLS_REMOTE)

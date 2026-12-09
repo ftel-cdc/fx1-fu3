@@ -128,19 +128,35 @@ void fx1_exit(int code) __attribute__((noreturn));
 /* Fail with `code` unless `condition` holds; prints `what`. */
 void fx1_check(int condition, uint32_t code, const char* what);
 
-/* ---- CLINT --------------------------------------------------------------- */
+/* ---- time and CLINT -------------------------------------------------------
+ * fx1_mtime/fx1_rdtime count at FX1_MTIME_HZ: CLINT mtime / the time CSR, or
+ * mcycle where the platform has neither (FPGA). The CLINT calls do nothing
+ * without a CLINT. */
 uint64_t fx1_mtime(void);
 uint64_t fx1_rdtime(void);
 void fx1_set_mtimecmp(uint32_t hart, uint64_t value);
 void fx1_set_msip(uint32_t hart, uint32_t value);
 
-/* ---- PLIC (context = FX1_PLIC_CONTEXT_HART_M(hart)) ------------------------ */
+/* ---- PLIC (context = FX1_PLIC_CONTEXT_HART_M(hart)) ------------------------
+ * Same calls for the VP's SiFive layout and the FPGA's FU3 PLIC
+ * (FX1_HAS_PLIC_FU3); the FU3 PLIC is level by default and has one context. */
 void fx1_plic_set_priority(uint32_t source, uint32_t priority);
+uint32_t fx1_plic_get_priority(uint32_t source);
 void fx1_plic_enable(uint32_t context, uint32_t source, int on);
+int fx1_plic_is_enabled(uint32_t context, uint32_t source);
 void fx1_plic_set_threshold(uint32_t context, uint32_t threshold);
-uint32_t fx1_plic_pending(void); /* sources 0..31 */
+uint32_t fx1_plic_pending(void); /* bit n = source n, sources 0..31 */
 uint32_t fx1_plic_claim(uint32_t context);
 void fx1_plic_complete(uint32_t context, uint32_t source);
+
+/* ---- periodic tick timer (FX1_HAS_TICK_TIMER: FU3 timer on MTIP) -----------
+ * start: reload every FX1_TICK_TIMER_HZ / rate_hz clocks, interrupt enabled
+ * at the timer (the caller enables mie.MTIE). ack: from the MTIP handler;
+ * returns 1 when a reload was pending (0: spurious, nothing to count). Without
+ * a tick timer (VP: CLINT) start fails and ack returns 0. */
+int fx1_tick_timer_start(uint32_t rate_hz);
+uint32_t fx1_tick_timer_ack(void);
+void fx1_tick_timer_stop(void);
 
 /* ---- VP-only test interrupt lines (sim-control) ---------------------------
  * Bit i drives PLIC source FX1_SIM_CTRL_IRQ_FIRST_SOURCE + i. Not on silicon. */

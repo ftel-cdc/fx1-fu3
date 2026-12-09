@@ -1,5 +1,27 @@
 # FX1 FreeRTOS smoke — CPU/tick/FPU/PLIC
 
+## FPGA (preset `FX1_FPGA`)
+
+`Src/main_fpga.c` + `Src/int_probe.S` trên ảnh FPGA (`neon-mdf/guide/FX1_FPGA.md`): tick FreeRTOS từ
+timer FU3 (MTIP, 1 kHz), ngắt ngoài qua PLIC FU3 (MEIP); RV32IMC/ilp32 nên không có context FPU.
+Nguồn ngắt thử là Ethernet MAC (PLIC ID 6) bằng `ETH_INT_INJ`, thay cho dòng sim-control của VP.
+27 check: startup/layout (ảnh ở cửa sổ SYSRAM, `.bss` ở SYSRAM, stack DSRAM), hai task CPU cùng
+priority bị tick preempt mà vẫn giữ s0..s11/a3..a7/t3..t6, tick hook, critical section lồng nhau,
+`vTaskDelay(10 ms)` và 1000 tick = 1 s đo bằng `mcycle`, đăng ký PLIC sai bị từ chối, priority/enable
+đọc lại, nguồn bị che vẫn pending, ISR đánh thức task, ack thiết bị trước complete, 200 ngắt liên tiếp
+mỗi ngắt một lần.
+
+```bash
+cd "$SDK_ROOT/examples/FX1_FreeRTOS_Smoke"
+cmake --preset FX1_FPGA
+cmake --build --preset FX1_FPGA --target run-fpga   # nạp qua monitor, log build/FX1_FPGA/fpga/console.log
+```
+
+Kết quả 2026-12-09, PDI `eth_irq_timer_0912`: `[FX1_FPGA] SUMMARY checks=27 failed=0`,
+`FX1 APP EXIT 00005555`; `delay(1000 ms)` = 1000 tick = 100 028 554 chu kỳ `mcycle`.
+
+## VP (preset `FX1_VP`, không còn phát triển)
+
 Preset `FX1_VP` dùng cùng family/BSP local với target `FX1`. App không chứa
 driver ISP, không cần RAW; kiểm startup, tick, context FPU, PLIC và ISR/task.
 Chuẩn bị công cụ và biến môi trường theo

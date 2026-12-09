@@ -1,0 +1,42 @@
+/*
+ * FX1 FPGA: code that runs from the CVA6 ISRAM instead of the SYSRAM window.
+ * Included by fx1_fpga.ld.S and fx1_fpga_sysram.ld.S (C preprocessor).
+ *
+ * Measured on PDI eth_irq_timer_0912 (tools/fx1_fpga/probe): a loop of
+ * compressed instructions takes 3.2 cycles per instruction from the ISRAM and
+ * 7.4 from the SYSRAM (no instruction cache). The ISRAM above the monitor
+ * (FX1_FPGA_FAST_BASE, FX1_FPGA_FAST_SIZE) gets the hottest code: the BSP's
+ * memcpy/memset and the mbedTLS public-key arithmetic (bignum, ECP, RSA) and
+ * SHA-256 that make a TLS 1.2 ECDHE-RSA handshake. Calls between the window
+ * and the ISRAM cannot be relaxed (auipc + jalr, 8 bytes): libgcc's
+ * -msave-restore helpers, called by every non-leaf function, stay in the
+ * window (moving them grew NET_TLS by 7.5 KiB). .fast is linked at its ISRAM address,
+ * carried in the image after .data and copied by the start-up code
+ * (startup_FX1.S) before main(). Patterns that match nothing (an application
+ * without mbedTLS) cost nothing. Functions may also be tagged
+ * __attribute__((section(".fast"))).
+ */
+#define FX1_FPGA_FAST_FILES                                                    \
+    *libneon_mdf_device_FX1.a:fx1_libc.c.obj                                   \
+    *libneon_mdf_mbedtls.a:bignum.c.obj                                        \
+    *libneon_mdf_mbedtls.a:bignum_core.c.obj                                   \
+    *libneon_mdf_mbedtls.a:ecp.c.obj                                           \
+    *libneon_mdf_mbedtls.a:ecp_curves.c.obj                                    \
+    *libneon_mdf_mbedtls.a:rsa.c.obj                                           \
+    *libneon_mdf_mbedtls.a:sha256.c.obj
+
+#define FX1_FPGA_FAST_SECTION(load_region)                                     \
+    .fast : ALIGN(4) {                                                         \
+        __fast_start = .;                                                      \
+        *(.fast .fast.*)                                                       \
+        *libneon_mdf_device_FX1.a:fx1_libc.c.obj(.text .text.*)                \
+        *libneon_mdf_mbedtls.a:bignum.c.obj(.text .text.*)                     \
+        *libneon_mdf_mbedtls.a:bignum_core.c.obj(.text .text.*)                \
+        *libneon_mdf_mbedtls.a:ecp.c.obj(.text .text.*)                        \
+        *libneon_mdf_mbedtls.a:ecp_curves.c.obj(.text .text.*)                 \
+        *libneon_mdf_mbedtls.a:rsa.c.obj(.text .text.*)                        \
+        *libneon_mdf_mbedtls.a:sha256.c.obj(.text .text.*)                     \
+        . = ALIGN(4);                                                          \
+        __fast_end = .;                                                        \
+    } > FAST AT> load_region                                                   \
+    __fast_lma = LOADADDR(.fast);

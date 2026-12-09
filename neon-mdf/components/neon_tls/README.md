@@ -60,8 +60,12 @@ flags (`MBEDTLS_X509_BADCERT_*`) and the socket errno.
 
 ## mbedTLS configuration
 
-- TLS 1.2 only, client and server. Key exchanges ECDHE-ECDSA, ECDHE-RSA, PSK;
-  AES-128/256-GCM and ChaCha20-Poly1305; SHA-224/256/384/512; curves P-256,
+- TLS 1.2 only, client and server (an application may drop the server side with
+  `#undef MBEDTLS_SSL_SRV_C` in `neon_tls_mbedtls_config_app.h`, as `examples/NET_TLS` does for its
+  remote mode). Key exchanges ECDHE-ECDSA, ECDHE-RSA, PSK;
+  AES-128/256-GCM and ChaCha20-Poly1305; SHA-224/256/384/512 (and SHA-1, only so that X.509 parses
+  roots self-signed with sha1WithRSA such as DigiCert Global Root CA; the default verification
+  profile rejects SHA-1 in a chain); curves P-256,
   P-384, X25519; RSA PKCS#1 v1.5/PSS verification and signing; X.509 parse/verify;
   SNI, ALPN, max fragment length, encrypt-then-MAC, extended master secret.
 - Records: 16 KiB in (servers may send full records), 4 KiB out.
@@ -92,15 +96,18 @@ over the MAC/DMA/PHY line loopback: PSK session, certificate session
 (RSA root → ECDSA P-256 server, ECDHE-ECDSA), host name mismatch and untrusted
 root rejections, heap accounting.
 
-## Bare metal: lwIP altcp TLS (`CONFIG_NEON_MDF_NET_NO_SYS=y`)
+## lwIP altcp TLS (raw API; bare metal and FreeRTOS)
 
-Without FreeRTOS there are no sockets, so `neon_tls.h` is not built. The component builds mbedTLS
-3.6.8 and **lwIP's altcp TLS layer** instead (`lwip/altcp_tls.h`: `altcp_tls_create_config_client`,
+The component always builds **lwIP's altcp TLS layer** (`lwip/altcp_tls.h`: `altcp_tls_create_config_client`,
 `altcp_tls_new`, `altcp_tls_context`, server configs), used by raw-API code such as the lwIP MQTT
-client (`CONFIG_NEON_MDF_NET_MQTT`) and HTTP client (`CONFIG_NEON_MDF_NET_HTTPC`):
+client (`CONFIG_NEON_MDF_NET_MQTT`) and HTTP client (`CONFIG_NEON_MDF_NET_HTTPC`). Bare metal has no
+sockets, so `neon_tls.h` is built only with FreeRTOS. With FreeRTOS the altcp TLS code runs in the
+tcpip thread (callbacks) or under `LOCK_TCPIP_CORE()` (application calls); the handshake runs in the
+tcpip thread, so give it a deep stack (`CONFIG_NEON_MDF_NET_TCPIP_STACK_BYTES`, 16 KiB in
+`examples/NET_TLS`).
 
 ```cmake
-neon_mdf_add_net()      # CONFIG_NEON_MDF_NET_NO_SYS=y
+neon_mdf_add_net()      # bare metal or after neon_mdf_add_freertos()
 neon_mdf_add_tls()      # mbedTLS + altcp TLS; lwipopts.h turns LWIP_ALTCP_TLS on
 target_link_libraries(app PRIVATE neon_mdf::net neon_mdf::tls)
 ```
@@ -115,9 +122,11 @@ target_link_libraries(app PRIVATE neon_mdf::net neon_mdf::tls)
   `MBEDTLS_SSL_VERIFY_REQUIRED` (lwIP's default is OPTIONAL). The application must also set the
   server name, `mbedtls_ssl_set_hostname(altcp_tls_context(pcb), name)`, before the handshake
   (mbedTLS >= 3.6.3 fails a CA-verified handshake without it); see `examples/NET_TLS`.
-- Heap: mbedTLS allocates from the lwIP heap (`MEM_SIZE` = `CONFIG_NEON_MDF_NET_MEM_SIZE`), about
-  48 KiB per session at the ECDHE peak.
-- Validation: `examples/NET_TLS` (HTTPS GET + MQTTS against built-in servers on the VP, 13 checks).
+- Heap: mbedTLS allocates from the lwIP heap in bare metal (`MEM_SIZE` =
+  `CONFIG_NEON_MDF_NET_MEM_SIZE`), from the FreeRTOS heap otherwise; about 48 KiB per session at the
+  ECDHE peak.
+- Validation: `examples/NET_TLS` (HTTPS GET + MQTTS): on the FPGA board against assets.emqx.com and
+  broker.emqx.io:8883, FreeRTOS, 14/14 (2026-12-09); on the VP against built-in servers, 13/13.
 
 ## Third party and support window
 

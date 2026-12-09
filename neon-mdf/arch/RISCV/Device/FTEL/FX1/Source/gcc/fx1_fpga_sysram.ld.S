@@ -1,36 +1,41 @@
 /*
- * FX1 FPGA linker script, target FX1_FPGA_SYSRAM: the image runs from the
- * shared SYSRAM. Preprocessed with -DFX1_LINKER_SCRIPT -DFX1_PLATFORM_FPGA
+ * FX1 FPGA linker script, target FX1_FPGA_SYSRAM: an image larger than the
+ * monitor's window. Preprocessed with -DFX1_LINKER_SCRIPT -DFX1_PLATFORM_FPGA
  * -DFX1_FPGA_IMAGE_SYSRAM; the memories come from fx1/fx1_platform_fpga.h.
  *
- * .text, .rodata and .data are linked in place at FX1_FPGA_SYSRAM_IMAGE_BASE
- * (at most FX1_FPGA_SYSRAM_IMAGE_SIZE) and loaded there by the stage-2 loader
- * (Source/fpga/fx1_fpga_loader.c), which calls _start with the monitor's
- * registers. .bss and the Ethernet DMA memory follow in the SYSRAM, the stack
- * is the application's DSRAM window, as for target FX1_FPGA, and the image
- * returns to the monitor the same way. Needs an FPGA image whose CPU executes
- * from the SYSRAM (not PDI eth_0122_0212: the loader reports mcause 1).
+ * Only .text needs the executable window (FX1_FPGA_EXEC_BASE, 200 KiB);
+ * .rodata and .data follow in the data-only SYSRAM above it, the whole image
+ * at most FX1_FPGA_SYSRAM_IMAGE_SIZE. The stage-2 loader
+ * (Source/fpga/fx1_fpga_loader.c) receives it and calls _start with the
+ * monitor's registers. .bss and the Ethernet DMA memory follow in the SYSRAM,
+ * the stack is the application's DSRAM window, as for target FX1_FPGA, and the
+ * image returns to the monitor the same way.
  */
 #include "fx1/fx1_memory_map.h"
+#include "fx1_fpga_fast.ld.inc"
 
 OUTPUT_ARCH("riscv")
 ENTRY(_start)
 
 MEMORY
 {
-    IMAGE (rwx) : ORIGIN = FX1_FPGA_SYSRAM_IMAGE_BASE, LENGTH = FX1_FPGA_SYSRAM_IMAGE_SIZE
+    EXEC (rwx)  : ORIGIN = FX1_FPGA_EXEC_BASE, LENGTH = FX1_FPGA_EXEC_SIZE
+    IMAGE (rw)  : ORIGIN = FX1_FPGA_EXEC_BASE + FX1_FPGA_EXEC_SIZE,
+                  LENGTH = FX1_FPGA_SYSRAM_IMAGE_SIZE - FX1_FPGA_EXEC_SIZE
     SYSRAM (rw) : ORIGIN = FX1_FPGA_SYSRAM_IMAGE_BASE + FX1_FPGA_SYSRAM_IMAGE_SIZE,
                   LENGTH = FX1_FPGA_SYSRAM_BASE + FX1_FPGA_SYSRAM_SIZE - FX1_FPGA_SYSRAM_RESERVED
                            - (FX1_FPGA_SYSRAM_IMAGE_BASE + FX1_FPGA_SYSRAM_IMAGE_SIZE)
     DSRAM (rw)  : ORIGIN = FX1_FPGA_APP_DATA_BASE, LENGTH = FX1_FPGA_APP_DATA_SIZE
+    FAST (rwx)  : ORIGIN = FX1_FPGA_FAST_BASE, LENGTH = FX1_FPGA_FAST_SIZE
 }
 
 SECTIONS
 {
     .text : {
         KEEP(*(.text.init))
-        *(.text .text.*)
-    } > IMAGE
+        EXCLUDE_FILE(FX1_FPGA_FAST_FILES) *(.text .text.*)
+        __text_end = .;
+    } > EXEC
 
     .rodata : ALIGN(4) {
         *(.rodata .rodata.* .srodata .srodata.*)
@@ -41,10 +46,13 @@ SECTIONS
         __global_pointer$ = . + 0x800;
         *(.sdata .sdata.*)
         . = ALIGN(4);
-        __image_end = .;
     } > IMAGE
 
-    .bss (NOLOAD) : ALIGN(8) {
+    /* Hot code in the ISRAM (fx1_fpga_fast.ld.inc), carried after .data. */
+    FX1_FPGA_FAST_SECTION(IMAGE)
+    __image_end = __fast_lma + SIZEOF(.fast);
+
+    .bss (NOLOAD) : ALIGN(16) {
         __bss_start = .;
         *(.sbss .sbss.* .bss .bss.* COMMON)
         . = ALIGN(4);
@@ -61,17 +69,22 @@ SECTIONS
     } > SYSRAM
 
     /* The whole application DSRAM window is stack (sole section there). */
-    .stack (NOLOAD) : {
+    .stack (NOLOAD) : ALIGN(16) {
         __stack_base = .;
         . += FX1_FPGA_APP_DATA_SIZE;
         __stack_end = .;
     } > DSRAM
+    /* FreeRTOS (no configISR_STACK_SIZE_WORDS): interrupts run on the main
+     * stack, idle once the scheduler started. */
+    __freertos_irq_stack_top = __stack_end;
 
     /DISCARD/ : { *(.note* .comment .riscv.attributes .eh_frame*) }
 }
 
-ASSERT(_start == FX1_FPGA_SYSRAM_IMAGE_BASE, "fx1 fpga sysram: the loader calls the image at its first byte")
-ASSERT(__image_end - FX1_FPGA_SYSRAM_IMAGE_BASE <= FX1_FPGA_SYSRAM_IMAGE_SIZE, "fx1 fpga sysram: the image exceeds FX1_FPGA_SYSRAM_IMAGE_SIZE")
+ASSERT(_start == FX1_FPGA_EXEC_BASE, "fx1 fpga sysram: the loader calls the image at its first byte")
+ASSERT(__text_end <= FX1_FPGA_EXEC_BASE + FX1_FPGA_EXEC_SIZE, "fx1 fpga sysram: .text exceeds the executable window")
+ASSERT(__image_end - FX1_FPGA_SYSRAM_IMAGE_BASE <= FX1_FPGA_SYSRAM_IMAGE_SIZE,
+       "fx1 fpga sysram: the image exceeds FX1_FPGA_SYSRAM_IMAGE_SIZE")
 ASSERT(__stack_end - __stack_base >= 8192, "fx1 fpga sysram: less than 8 KiB of stack")
 ASSERT(__eth_dma_start >= FX1_FPGA_SYSRAM_BASE &&
        __eth_dma_end <= FX1_FPGA_SYSRAM_BASE + FX1_FPGA_SYSRAM_SIZE - FX1_FPGA_SYSRAM_RESERVED,

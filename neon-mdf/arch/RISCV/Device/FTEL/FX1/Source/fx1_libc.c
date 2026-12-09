@@ -108,6 +108,14 @@ int strcmp(const char* a, const char* b)
     return (unsigned char)*a - (unsigned char)*b;
 }
 
+int strncmp(const char* a, const char* b, size_t n)
+{
+    for (; n != 0u; ++a, ++b, --n) {
+        if (*a != *b || *a == '\0') return (unsigned char)*a - (unsigned char)*b;
+    }
+    return 0;
+}
+
 #include "fx1/fx1_memory_map.h"
 #if !FX1_HAS_ATOMICS
 /* Without the A extension GCC turns __atomic_* builtins into libatomic calls.

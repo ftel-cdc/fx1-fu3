@@ -26,7 +26,9 @@ neon_mdf_add_net()                       # needs CONFIG_NEON_MDF_NET=y
 target_link_libraries(app PRIVATE neon_mdf::net neon_mdf::freertos)
 ```
 
-FX1 only. `FreeRTOSConfig.h` needs `configUSE_MUTEXES`, `configUSE_COUNTING_SEMAPHORES`,
+FX1 only; runs on the FPGA image (target `FX1_FPGA`: FU3 timer tick, Ethernet interrupt on the FU3
+PLIC, `neon-mdf/guide/FX1_FPGA.md`). `FreeRTOSConfig.h` needs `configUSE_MUTEXES`,
+`configUSE_RECURSIVE_MUTEXES` (lwIP's FreeRTOS port uses recursive mutexes), `configUSE_COUNTING_SEMAPHORES`,
 `INCLUDE_vTaskSuspend`, `INCLUDE_vTaskDelay`, `INCLUDE_xTaskGetSchedulerState`,
 32-bit ticks and a heap large enough for the tcpip thread (stack from Kconfig) and
 the mailboxes. Set `configUSE_POSIX_ERRNO 1` so socket `errno` is per task.
@@ -103,8 +105,10 @@ no `neon_net_*` calls.
 
 ## Testing
 
-`examples/NET_LAN` (bare metal) runs the same kind of self test on the VP and
-serves ICMP/UDP/TCP tests on a real LAN on the FPGA board (`FX1_FPGA`).
+`examples/NET_LAN` serves ICMP/UDP/TCP tests on a real LAN on the FPGA board (`FX1_FPGA`, FreeRTOS
+with the Ethernet interrupt by default, or bare metal); `examples/NET_MQTT` and `examples/NET_TLS`
+(MQTT, HTTPS, MQTTS against EMQX over the raw API and altcp TLS) run on the same board. Results:
+`neon-mdf/guide/FX1_FPGA.md` §7.
 
 `examples/NET_Loopback` (VP, `--eth-peer loopback`) builds with
 `CONFIG_NEON_MDF_NET_LOOPBACK=n`: traffic to the own address leaves through the

@@ -1,9 +1,23 @@
-/* CLINT tick do port FreeRTOS quản lý; file này nối MEIP -> PLIC -> ISR IP. */
+/*
+ * FreeRTOS trên FX1: nối MEIP -> PLIC -> ISR của IP, và tick.
+ *
+ * VP: tick là CLINT mtime/mtimecmp, do port FreeRTOS quản lý
+ * (RISCV_MTIME_CLINT_no_extensions).
+ * FPGA (FX1_HAS_TICK_TIMER, fx1/fx1_platform_fpga.h): không có CLINT; port
+ * chạy RISCV_no_extensions nên mọi ngắt vào
+ * freertos_risc_v_application_interrupt_handler(): mcause 7 là timer FU3
+ * (reload theo configTICK_RATE_HZ, ack STATUS rồi xTaskIncrementTick), mcause
+ * 11 là PLIC FU3. vPortSetupTimerInterrupt() khởi động timer và bật MTIE/MEIE.
+ */
 #include "neon_freertos_fx1.h"
 #include "task.h"
 
 #if configENABLE_FPU != 0
 #error "FX1 VP luu FPU bang chip extension; dat configENABLE_FPU=0 de khong luu hai lan"
+#endif
+
+#if FX1_HAS_TICK_TIMER && ((configMTIME_BASE_ADDRESS != 0) || (configMTIMECMP_BASE_ADDRESS != 0))
+#error "FX1 FPGA khong co CLINT: dat configMTIME_BASE_ADDRESS va configMTIMECMP_BASE_ADDRESS = 0"
 #endif
 
 extern void freertos_risc_v_trap_handler(void);
@@ -44,9 +58,18 @@ BaseType_t NEON_FX1_IRQ_Register(uint32_t source, uint32_t priority,
     return pdPASS;
 }
 
-void freertos_risc_v_application_interrupt_handler(uint32_t mcause)
+#if FX1_HAS_TICK_TIMER
+/* Port RISCV_no_extensions gọi hàm này trong xPortStartScheduler(), MIE còn
+ * tắt; xPortStartFirstTask() bật MIE khi vào task đầu tiên. */
+void vPortSetupTimerInterrupt(void)
 {
-    if (mcause != (FX1_MCAUSE_INTERRUPT | FX1_IRQ_M_EXT)) fx1_fail(0xF101);
+    if (!fx1_tick_timer_start((uint32_t)configTICK_RATE_HZ)) fx1_fail(0xF103);
+    fx1_irq_enable(FX1_MIE_MTIE | FX1_MIE_MEIE);
+}
+#endif
+
+static BaseType_t plic_dispatch(void)
+{
     uint32_t source = fx1_plic_claim(FX1_PLIC_CONTEXT_HART_M(0));
     BaseType_t woken = pdFALSE;
     if (source != 0) {
@@ -56,6 +79,23 @@ void freertos_risc_v_application_interrupt_handler(uint32_t mcause)
         fx1_mb();
         fx1_plic_complete(FX1_PLIC_CONTEXT_HART_M(0), source);
         fx1_mb();
+    }
+    return woken;
+}
+
+void freertos_risc_v_application_interrupt_handler(uint32_t mcause)
+{
+    BaseType_t woken = pdFALSE;
+    if (mcause == (FX1_MCAUSE_INTERRUPT | FX1_IRQ_M_EXT)) {
+        woken = plic_dispatch();
+#if FX1_HAS_TICK_TIMER
+    } else if (mcause == (FX1_MCAUSE_INTERRUPT | FX1_IRQ_M_TIMER)) {
+        /* Một reload = một tick; đọc STATUS bằng 0 là ngắt giả (đường mức chưa
+         * kịp hạ sau lần ack trước), không đếm. */
+        if (fx1_tick_timer_ack()) woken = xTaskIncrementTick();
+#endif
+    } else {
+        fx1_fail(0xF101);
     }
     portYIELD_FROM_ISR(woken);
 }

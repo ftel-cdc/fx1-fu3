@@ -1,9 +1,10 @@
 # NET_LAN
 
-Phase 1C LAN example: ICMP, UDP and TCP over `neon_net` (lwIP 2.2.1, bare metal) and the
-`neon_eth` driver. One main loop owns the network (`CONFIG_NEON_MDF_NET_NO_SYS=y`): no FreeRTOS,
-no interrupt, `neon_net_poll()` and the lwIP raw API only. That is what runs on the FPGA image,
-which has no interrupt wiring and 48 KiB of executable memory for the application.
+Phase 1C LAN example: ICMP, UDP and TCP over `neon_net` (lwIP 2.2.1) and the `neon_eth` driver.
+Default (`sdkconfig`): FreeRTOS, neon_net's tcpip thread owns the driver and is woken by the Ethernet
+interrupt (FU3 PLIC on the FPGA image); the example's task drives the test and calls the lwIP raw API
+under `LOCK_TCPIP_CORE()`. With `CONFIG_NEON_MDF_NET_NO_SYS=y` one polled main loop owns the network
+(`neon_net_poll()`), no FreeRTOS, no interrupt.
 
 | Service | Port | Purpose |
 |---|---|---|
@@ -18,8 +19,8 @@ which has no interrupt wiring and 48 KiB of executable memory for the applicatio
 
 | Preset | Platform | What runs |
 |---|---|---|
-| `FX1` | VP (`fx1_soc --eth-peer loopback`) | self test against the own address through MAC, DMA and PHY: ARP, 3 pings, UDP 1..8000 bytes, TCP echo/discard/chargen 16 KiB, stop/deinit; 18 PASS checks, VP verdict |
-| `FX1_FPGA` | fx1_v2_fpga Ethernet image on the VP1902 board | DHCP (static fallback), ping the gateway, serve the host test until `quit`, `q` on the console or `CONFIG_NET_LAN_SERVE_SECONDS`; returns to the UART monitor |
+| `FX1` | VP (`fx1_soc --eth-peer loopback`) | self test against the own address through MAC, DMA and PHY: ARP, 3 pings, UDP 1..8000 bytes, TCP echo/discard/chargen 16 KiB, stop/deinit; 18 PASS checks, VP verdict (legacy; needs `CONFIG_NEON_MDF_NET_NO_SYS=y`) |
+| `FX1_FPGA` | fx1_v2_fpga Ethernet image on the VP1902 board, FreeRTOS + Ethernet IRQ | DHCP (static fallback), ping the gateway, serve the host test until `quit`, `q` on the console or `CONFIG_NET_LAN_SERVE_SECONDS`; returns to the UART monitor |
 
 ## VP
 
@@ -35,9 +36,9 @@ Needs the PDI of `fx1_v2_fpga/scripts/eth` programmed (UART monitor prompt `eth>
 
 ```sh
 cmake --preset FX1_FPGA
-cmake --build --preset FX1_FPGA                         # build/FX1_FPGA/net_lan.elf.bin (<= 48 KiB)
+cmake --build --preset FX1_FPGA                         # build/FX1_FPGA/net_lan.elf.bin (74 KiB)
 cmake --build --preset FX1_FPGA --target run-fpga       # upload (XMODEM) + run + console log
-# or: neon-mdf/tools/fx1_fpga/fx1_fpga_uart.py --port /dev/ttyUSB0 run build/FX1_FPGA/net_lan.elf
+# or: neon-mdf/tools/fx1_fpga/fx1_fpga_uart.py run build/FX1_FPGA/net_lan.elf
 ```
 
 When the console prints `READY` and the address, run from a PC that reaches the board:
@@ -46,8 +47,9 @@ When the console prints `READY` and the address, run from a PC that reaches the 
 python3 tools/net_lan_host.py <board-ip>        # 10 tests, sends "quit" at the end
 ```
 
-The image is linked at the monitor's window (`0x00014000`, 48 KiB); data, lwIP pools and the
-Ethernet rings are in the shared SYSRAM (`0xC0000000`); see `neon-mdf/guide/FX1_FPGA.md`. The
+The image is linked at the monitor's window (SYSRAM `0xC0000000`, 200 KiB, executable); data,
+lwIP pools, the FreeRTOS heap and the Ethernet rings follow in the shared SYSRAM; see
+`neon-mdf/guide/FX1_FPGA.md`. The
 application returns to the monitor (`FX1 APP EXIT 00005555` = pass), so the next image can be
 loaded without resetting the board.
 
@@ -89,6 +91,10 @@ setup: gateway 4/4 and peer 4/4 (3.0–3.6 ms), 7/7 checks. The dev PC (`172.27.
 `.1`) is on another VLAN that reuses the same address range: ARP for `.12` and `.56` gets no answer
 (the `.10` it sees there is another host), so the host test still has to run on `.56`.
 
+Run 5, 2026-12-09, PDI `eth_irq_timer_0912` (fx1_v2_fpga `ea67093`: FU3 PLIC + timer), **FreeRTOS with
+the Ethernet interrupt**: link 100 Mbps, gateway 4/4 and peer 4/4 (RTT shown about 1 ms: the task
+sleeps one 1 ms tick per check), 13 frames each way, 0 errors, `q`, clean stop, 7/7 checks.
+
 Board counters: 0 RX CRC errors, 0 descriptor errors, 0 lwIP buffer drops. The rate is bound by
 the CPU (CVA6 without caches at 100 MHz, every instruction fetched over AXI; runs 1-3 still had
 byte-wise copies and software checksums; the CPU cost per byte has since dropped about fourfold,
@@ -100,8 +106,9 @@ not by the MAC.
 ```text
 NET_LAN/
 ├── CMakeLists.txt, CMakePresets.json, Kconfig, sdkconfig
-├── Inc/lwipopts_app.h        # pool sizes; FX1_FPGA: no lwIP asserts, no TCP OOSEQ (size)
-├── Src/main.c                # services, VP self test, FPGA serve loop
+├── Inc/lwipopts_app.h        # pool sizes
+├── Inc/FreeRTOSConfig.h      # FreeRTOS (FPGA: FU3 timer tick 1 kHz)
+├── Src/main.c                # services, VP self test, FPGA serve loop (FreeRTOS task or main loop)
 ├── run_vp.py                 # VP runner (requires every check and the VP verdict)
 └── tools/net_lan_host.py     # host side of the LAN test (standard library only)
 ```

@@ -41,14 +41,18 @@ function(neon_mdf_add_freertos TARGET_NAME CONFIG_DIR)
     set(_freertos_port GCC_ARM_CM4F)
     set(_freertos_fpu ${NEON_MDF_TARGET_${TARGET_NAME}_FPU})
   elseif(_family STREQUAL "FX1")
-    if(TARGET_NAME MATCHES "^FX1_FPGA")
-      # fx1/fx1_platform_fpga.h: no CLINT (tick), no PLIC, no A extension in that image.
-      message(FATAL_ERROR "FreeRTOS needs the CLINT timer interrupt, which the FX1 FPGA image "
-                          "lacks; use bare metal (e.g. CONFIG_NEON_MDF_NET_NO_SYS) on ${TARGET_NAME}")
-    endif()
-    # FX1 has CLINT/PLIC, separate from the existing WCH PFIC backend.
     set(_freertos_port GCC_RISC_V_GENERIC)
-    set(FREERTOS_RISCV_EXTENSION RISCV_MTIME_CLINT_no_extensions CACHE STRING "" FORCE)
+    if(TARGET_NAME MATCHES "^FX1_FPGA")
+      # fx1/fx1_platform_fpga.h: no CLINT; the tick is the FU3 timer on MTIP and the FU3 PLIC on
+      # MEIP, both handled in rtos/port/fx1/neon_freertos_fx1.c (vPortSetupTimerInterrupt,
+      # freertos_risc_v_application_interrupt_handler). RV32IMC/ilp32: no FP context.
+      set(FREERTOS_RISCV_EXTENSION RISCV_no_extensions CACHE STRING "" FORCE)
+      set(_fx1_freertos_fpu 0)
+    else()
+      # FX1 VP: CLINT/PLIC, separate from the existing WCH PFIC backend.
+      set(FREERTOS_RISCV_EXTENSION RISCV_MTIME_CLINT_no_extensions CACHE STRING "" FORCE)
+      set(_fx1_freertos_fpu 1)
+    endif()
   elseif(_arch MATCHES "^riscv")
     # QingKe V2A (CH32V003) without CLINT (Core Local Interrupter of RISC-V) - real verified via QingKeV2
     # Processor Manual V1.0 (real from ch405-labs.com, compare this to mtvec/mcause/PFIC, do not
@@ -88,7 +92,7 @@ function(neon_mdf_add_freertos TARGET_NAME CONFIG_DIR)
       ${NEON_MDF_PATH}/rtos/include
       ${NEON_MDF_PATH}/arch/RISCV/Device/FTEL/FX1/Include)
     target_compile_definitions(freertos_config INTERFACE
-      NEON_MDF_FREERTOS_ARCH_RISCV=1 NEON_MDF_FREERTOS_HAS_FPU=1)
+      NEON_MDF_FREERTOS_ARCH_RISCV=1 NEON_MDF_FREERTOS_HAS_FPU=${_fx1_freertos_fpu})
   endif()
 
   set(FREERTOS_PORT ${_freertos_port} CACHE STRING "" FORCE)
@@ -103,7 +107,7 @@ function(neon_mdf_add_freertos TARGET_NAME CONFIG_DIR)
     # thanh ghi FP trên VP. Dùng hook lưu đủ FP mỗi trap như BSP tham chiếu.
     # configENABLE_FPU phải bằng 0 để không lưu hai lần.
     option(NEON_FX1_SAVE_FPU_CONTEXT "Luu FPU FX1 qua chip extension (OFF chi de negative control)" ON)
-    if(NEON_FX1_SAVE_FPU_CONTEXT)
+    if(NEON_FX1_SAVE_FPU_CONTEXT AND _fx1_freertos_fpu)
       set(_fx1_chip_dir ${CMAKE_CURRENT_BINARY_DIR}/fx1-chip-extension)
       file(MAKE_DIRECTORY ${_fx1_chip_dir})
       configure_file(
