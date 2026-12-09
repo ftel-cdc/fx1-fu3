@@ -6,6 +6,7 @@
 typedef struct {
     struct {
         uint8_t packing, rotation, flip;
+        uint8_t bpp, bayer_pattern; /* bpp=0 permits legacy unconstrained profiles. */
         uint32_t stride_bytes;
         uint16_t width, height, crop_left, crop_right, crop_top, crop_bottom;
     } input;
@@ -47,6 +48,8 @@ typedef struct {
         uint16_t chroma_threshold, luma_threshold, blend_q8; /* legacy schema; never inferred as EPS */
         uint8_t updated, mas_valid; /* Explicit MAS guided-filter controls. */
         uint16_t gf_eps;
+        /* Decoded tuning metadata, never interpreted as guided-filter EPS. */
+        uint16_t tuning_chroma_threshold, tuning_luma_threshold, tuning_blend_q8;
     } cnf;
     struct {
         uint8_t enabled, mode, median_enabled;
@@ -70,7 +73,7 @@ typedef struct {
 /* One native profile contract, including disabled-block diagnostic profiles.
  * Algorithm outputs are owned values; bank/resident allocation belongs to driver.
  * Statistics configuration is a board/package contract, not invented tuning. */
-#define FX1_ISP_PROFILE_ABI 3u
+#define FX1_ISP_PROFILE_ABI 4u
 typedef struct {
     uint32_t engines, context;
     uint16_t ae_columns, ae_rows, awb_columns, awb_rows;

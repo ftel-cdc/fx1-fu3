@@ -25,12 +25,16 @@ typedef struct {
     neon_isp_hw_snapshot_t evidence;
     uint32_t version, tune_id, capabilities, published, submitted, recovery_sequence, stop_sequence, setup_sequence;
     neon_isp_session_request_t requests[4];
+    /* Select CH1 NV12 instead of default CH0; set before begin. */
+    bool ch1_only;
+    bool ch2_rgb; /* Native CH1 NV12 + fixed CH2 RGB888 640x640 companion. */
     uint8_t output_head;
     uint32_t stats_discarded[3], stats_frame[3], stats_profile[3];
     uint32_t stream_error, stream_error_seen, stream_drops, lsc_error, ee_status;
     uint32_t admission_origin, retirement_origin;
     bool counter_tracking;
     unsigned phase;
+    uint8_t setup_step; /* stopped mode -> abort -> W1C -> verify */
     uint8_t bank, head;
     uint8_t resident;
     unsigned table_stage, table_index;

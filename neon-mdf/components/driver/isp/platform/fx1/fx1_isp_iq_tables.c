@@ -13,7 +13,8 @@ neon_camera_result_t fx1_isp_iq_tables(fx1_isp_backend_t *b)
     const fx1_isp_iq_payload_t *q=&((const fx1_isp_profile_t *)b->transaction.profile.data)->iq;
     if(!q->lsc.enabled && !q->gamma.enabled && !(q->bpc.enabled && q->bpc.factory_enabled) &&
        !(q->noise.enabled && q->noise.mode==2) && !(q->gtm.enabled && q->gtm.manual) && !q->ee.enabled) return NEON_CAMERA_OK;
-    if(rd(b,R(TUNE_STATUS))&M(TUNE_STATUS_CHECK_BUSY)) return NEON_CAMERA_PENDING;
+    if((rd(b,R(TUNE_STATUS))&M(TUNE_STATUS_CHECK_BUSY)) ||
+       (rd(b,R(LSC_PROFILE_STATUS))&M(LSC_PROFILE_STATUS_PREP_BUSY))) return NEON_CAMERA_PENDING;
     if(rd(b,R(TUNE_ERROR)) || rd(b,R(LSC_ERROR)) || (rd(b,R(EE_STATUS))&2u)) return NEON_CAMERA_HW_ERROR;
     unsigned count=(unsigned)q->lsc.nx*q->lsc.ny*4u;
     switch(b->table_stage) {
@@ -41,7 +42,8 @@ neon_camera_result_t fx1_isp_iq_tables(fx1_isp_backend_t *b)
             if(!(rd(b,R(LSC_PROFILE_STATUS))&(1u<<b->resident))) return NEON_CAMERA_HW_ERROR;
             /* A selection change to an invalid resident sets sticky
              * PROFILE_SEL_REJECT, even while LSC is disabled for programming. */
-            wr(b,R(LSC_PROFILE_SEL),b->resident);
+            wr(b,R(LSC_PROFILE_SEL),b->resident);barrier(b);
+            if(rd(b,R(LSC_ERROR)))return NEON_CAMERA_HW_ERROR;
             wr(b,R(LSC_CTRL),1);
         }
         advance(b);break;

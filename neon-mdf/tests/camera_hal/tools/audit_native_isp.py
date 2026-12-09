@@ -5,6 +5,7 @@ No producer imports, copying, downloads or manifest required. Run after manual
 handoff. Native package semantics still require the real decoder probe.
 """
 import hashlib
+import json
 from pathlib import Path
 import re
 import shutil
@@ -14,14 +15,18 @@ import sys
 
 RUNTIME = Path(__file__).resolve().parents[3] / 'components/neon_camera_runtime'
 HEADERS = ('isp_bin.h', 'isp_3a.h', 'isp_iq_setting.h',
-           'isp_iq_interpolation.h', 'isp_types.h')
+           'isp_iq_interpolation.h', 'isp_types.h', 'isp_iq.h',
+           'isp_trigger_interpolation.h')
 REQUIRED = {
     '3a': ('isp_ae_startup_controls', 'isp_awb_startup_controls',
            'isp_ae_update_for_mode_stateful', 'isp_awb_update_for_lux_stateful_debug',
            'isp_ae_measure_current_luma'),
     'iq': ('isp_iq_frame_setting_with_triggers', 'isp_iq_lsc_setting',
            'isp_iq_lsc_coefficient', 'isp_iq_bpc_setting', 'isp_iq_gamma_setting',
-           'isp_iq_cnf_setting', 'isp_iq_noise_setting', 'isp_iq_sharpness_setting'),
+           'isp_iq_cnf_setting', 'isp_iq_noise_setting', 'isp_iq_sharpness_setting',
+           'isp_iq_gtm_setting', 'isp_iq_dg_setting', 'isp_iq_csc_setting',
+           'isp_iq_demosaic_setting', 'isp_iq_input_setting', 'isp_iq_wb_setting',
+           'isp_iq_bpc_coordinate'),
     'sdk': ('isp_bin_open', 'isp_package_decode', 'isp_pipeline_block_find'),
 }
 
@@ -55,6 +60,16 @@ def ar_members(data):
 
 def main():
     errors = []
+    # Compact receiver snapshot: hashes only, never open producer paths.
+    try:
+        for record in json.loads((RUNTIME/'SOURCES.json').read_text()):
+            path = RUNTIME/record['copy']
+            if not path.resolve().is_relative_to(RUNTIME.resolve()):
+                raise ValueError(f'copy escapes receiver: {path}')
+            if path.is_symlink() or path.stat().st_nlink != 1 or hashlib.sha256(path.read_bytes()).hexdigest() != record['sha256']:
+                raise ValueError(f'physical input/hash mismatch: {path}')
+    except (OSError, ValueError, KeyError) as exc:
+        errors.append(str(exc))
     readelf = shutil.which('readelf')
     nm = shutil.which('nm')
     if not readelf or not nm:

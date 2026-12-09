@@ -21,8 +21,10 @@ static bool protected_bank(uint32_t s, unsigned bank)
 }
 static neon_camera_result_t init_load(fx1_isp_backend_t *b)
 {
+    if (rd(b,R(LSC_PROFILE_STATUS)) & M(LSC_PROFILE_STATUS_PREP_BUSY)) return NEON_CAMERA_PENDING;
+    if (rd(b,R(LSC_ERROR))) return NEON_CAMERA_HW_ERROR;
     wr(b, R(TUNE_CMD), M(TUNE_CMD_INIT)); barrier(b);
-    if (rd(b, R(TUNE_ERROR))) return NEON_CAMERA_HW_ERROR;
+    if (rd(b, R(TUNE_ERROR)) || rd(b,R(LSC_ERROR))) return NEON_CAMERA_HW_ERROR;
     b->phase = FX1_PROFILE_SCALARS;
     neon_camera_result_t r = fx1_isp_iq_load(b);
     if (r == NEON_CAMERA_OK) b->phase = FX1_PROFILE_TABLES;

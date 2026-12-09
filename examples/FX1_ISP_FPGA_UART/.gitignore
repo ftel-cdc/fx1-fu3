@@ -3,5 +3,3 @@
 *.nv12
 *.png
 *.log
-
-!/native_sdk/out/imx274-fx1-softfloat/libisp_*.a

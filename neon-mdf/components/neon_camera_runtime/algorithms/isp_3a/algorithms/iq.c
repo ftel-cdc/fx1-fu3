@@ -1024,3 +1024,104 @@ isp_status_t isp_iq_select(const isp_iq_table_t *table, isp_mode_t mode,
     *out = previous->cfg;
     return ISP_OK;
 }
+
+/* Constant-leaf wire decoders. Keep binary knowledge in the IQ component. */
+static int fixed_block(const isp_pipeline_block_view_t *b, uint16_t id,
+                       uint16_t revision, uint32_t size, const void *out)
+{
+    return b && out && b->payload && b->block_id == id &&
+           b->schema_revision == revision && b->size == size;
+}
+
+isp_status_t isp_iq_gtm_setting(const isp_pipeline_block_view_t *b, isp_gtm_setting_t *out)
+{
+    isp_gtm_setting_t s = {0};
+    if (!fixed_block(b, ISP_PIPELINE_GTM, 2u, 137u, out)) return ISP_EINVAL;
+    const uint8_t *p = b->payload;
+    if (p[0] > 1u || p[1] > 1u || rd16(p+2u) > 255u || !rd16(p+4u) || p[6] > 31u)
+        return ISP_EINVAL;
+    s.enabled=p[0]; s.manual=p[1]; s.key_q8=rd16(p+2u);
+    /* GTM_LWHITE takes UQ8.8 Lwhite. RTL forms lw2_recip itself. */
+    s.lwhite_q8=rd16(p+4u); s.roi_log2=p[6];
+    for (uint32_t i=0; i<65u; ++i) s.ratio_q8[i]=rd16(p+7u+2u*i);
+    *out=s; return ISP_OK;
+}
+
+isp_status_t isp_iq_dg_setting(const isp_pipeline_block_view_t *b, isp_dg_setting_t *out)
+{
+    if (!fixed_block(b, ISP_PIPELINE_DG, 1u, 4u, out)) return ISP_EINVAL;
+    const uint8_t *p=b->payload;
+    if (p[0]>1u || p[1] || rd16(p+2u)>4095u) return ISP_EINVAL;
+    isp_dg_setting_t s={.enabled=p[0],.gain_q8=rd16(p+2u)};
+    *out=s; return ISP_OK;
+}
+
+isp_status_t isp_iq_csc_setting(const isp_pipeline_block_view_t *b, isp_csc_setting_t *out)
+{
+    isp_csc_setting_t s={0};
+    if (!fixed_block(b, ISP_PIPELINE_CSC, 2u, 24u, out)) return ISP_EINVAL;
+    const uint8_t *p=b->payload;
+    if (p[0]>1u || p[1]>1u || p[2]>1u || p[3] || rd16(p+4u)>4095u ||
+        rds16(p+6u)<-512 || rds16(p+6u)>511) return ISP_EINVAL;
+    s.standard=p[0]; s.full_range=p[1]; s.look_enabled=p[2];
+    s.contrast_q8=rd16(p+4u); s.brightness=rds16(p+6u);
+    for (uint32_t i=0;i<4u;++i) {
+        s.chroma_matrix_q14[i]=rds32(p+8u+4u*i);
+        if (s.chroma_matrix_q14[i]<-131072 || s.chroma_matrix_q14[i]>131071) return ISP_EINVAL;
+    }
+    *out=s; return ISP_OK;
+}
+
+isp_status_t isp_iq_demosaic_setting(const isp_pipeline_block_view_t *b, isp_demosaic_setting_t *out)
+{
+    if (!fixed_block(b, ISP_PIPELINE_DEMOSAIC, 2u, 8u, out)) return ISP_EINVAL;
+    const uint8_t *p=b->payload;
+    isp_demosaic_setting_t s={rd16(p),rd16(p+2u),rd16(p+4u),rd16(p+6u)};
+    if (!s.width || s.width>3840u || !s.height || s.height>2160u) return ISP_EINVAL;
+    *out=s; return ISP_OK;
+}
+
+isp_status_t isp_iq_input_setting(const isp_pipeline_block_view_t *b, isp_input_setting_t *out)
+{
+    isp_input_setting_t s={0};
+    if (!fixed_block(b, ISP_PIPELINE_INPUT_FORMATTER, 2u, 24u, out)) return ISP_EINVAL;
+    const uint8_t *p=b->payload;
+    if (p[0]!=1u || (p[1]!=10u && p[1]!=12u) || p[2]>3u || p[3] ||
+        p[12]>1u || p[13]>3u || p[14]>3u || p[15]) return ISP_EINVAL;
+    s.bpp=p[1]; s.bayer_pattern=p[2]; s.width=rd16(p+4u); s.height=rd16(p+6u);
+    s.stride_bytes=rd32(p+8u); s.packing=p[12]; s.rotation=p[13]; s.flip=p[14];
+    if (s.width<32u || s.width>3840u || s.height<32u || s.height>2160u ||
+        (s.width&1u) || (s.height&1u)) return ISP_EINVAL;
+    uint32_t group=s.bpp==10u?4u:2u;
+    uint32_t minimum=s.packing?(uint32_t)s.width/group*(s.bpp==10u?5u:3u):2u*s.width;
+    if ((s.packing && s.width%group) || (s.stride_bytes &&
+        (s.stride_bytes<minimum || (!s.packing && (s.stride_bytes&1u))))) return ISP_EINVAL;
+    for (uint32_t i=0;i<4u;++i) s.crop[i]=rd16(p+16u+2u*i);
+    if ((uint32_t)s.crop[0]+s.crop[1]>(uint32_t)s.width-32u ||
+        (uint32_t)s.crop[2]+s.crop[3]>(uint32_t)s.height-32u) return ISP_EINVAL;
+    *out=s; return ISP_OK;
+}
+
+isp_status_t isp_iq_wb_setting(const isp_pipeline_block_view_t *b, isp_wb_setting_t *out)
+{
+    isp_wb_setting_t s={0};
+    if (!fixed_block(b, ISP_PIPELINE_WB, 1u, 8u, out)) return ISP_EINVAL;
+    const uint8_t *p=b->payload;
+    if (p[0]>1u || p[1]) return ISP_EINVAL;
+    s.enabled=p[0];
+    for (uint32_t i=0;i<3u;++i) {
+        s.gain_q8[i]=rd16(p+2u+2u*i);
+        if (s.gain_q8[i]>4095u) return ISP_EINVAL;
+    }
+    *out=s; return ISP_OK;
+}
+
+isp_status_t isp_iq_bpc_coordinate(const isp_bpc_setting_t *s, uint32_t index,
+                                  uint16_t *x, uint16_t *y)
+{
+    if (!s || !x || !y || !s->factory_coordinates || index>=s->factory_count)
+        return ISP_EINVAL;
+    *x=rd16(s->factory_coordinates+4u*index);
+    *y=rd16(s->factory_coordinates+4u*index+2u);
+    return ISP_OK;
+}

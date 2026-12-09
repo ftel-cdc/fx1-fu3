@@ -4,145 +4,52 @@ Production có một session core, một FreeRTOS camera service và một owner
 Không còn API/service orchestration compatibility hoặc simulation trong firmware.
 Tình trạng nghiệm thu và dependencies: [FX1_CAMERA_RUNTIME_PROGRESS.md](../../../guide/FX1_CAMERA_RUNTIME_PROGRESS.md).
 
-## IMX274/native ISP — 02/12/2026
+## IMX274/native ISP — 09/12/2026
 
-Receiver chỉ còn một luồng IMX274/native ISP. Đã bỏ nhánh fallback, Kconfig chọn
-native/FPT, public FPT headers, distribution archive, tuning IMX675, sensor sketch
-IMX675 và các probes/fixtures chỉ phục vụ ABI cũ. `isp_3a_adapter.c` và
-`isp_iq_adapter.c` gọi native APIs trực tiếp; không có shim `fpt_*`.
-Hai `.bin` vẫn mang tên `fpt.*` theo format artifacts public của producer;
-đó không phải FPT wrapper hoặc một lựa chọn luồng khác.
+Nguồn 3A/IQ duy nhất để chỉnh sửa: `/home/ISP/hieudt101/isp-rtos-sdk_2_12`.
+Component giữ snapshot vật lý đủ dùng, không có Makefile/build/build_info cục bộ:
 
-Native headers và binaries là bản copy nội bộ receiver:
+- `algorithms/isp_3a/algorithms/3a/`: aec.c, awb.c, stats.c.
+- `algorithms/isp_3a/algorithms/`: iq.c, iq_interpolation.c; `core/isp_bin.c`.
+- `algorithms/isp_3a/include/isp/`: đúng 7 header cần cho firmware/host tests.
+- `algorithms/isp_3a/lib/fx1/`: libisp_sdk.a, libisp_3a.a, libisp_iq.a.
+- `tuning/imx274/`: hai binary fpt.*.sony_imx274.bin và imx274_demo.manifest.json.
+- `SOURCES.json`: 19 bản ghi source path (tương đối SDK), copy path và SHA256.
 
-```text
-algorithms/isp_3a/include/isp/
-  isp_bin.h
-  isp_types.h
-  isp_3a.h
-  isp_iq_setting.h
-  isp_iq_interpolation.h
-algorithms/isp_3a/lib/fx1/
-  libisp_3a.a
-  libisp_iq.a
-  libisp_sdk.a
-tuning/imx274/
-  fpt.sensormodule.sony_imx274.bin
-  fpt.tuned.sony_imx274.bin
+Không giữ HAL/FTEL/sensor headers, af.c, SDK lifecycle/manager source hoặc
+PROVENANCE.json lịch sử. Các source/header trên được copy từ SDK, không phát
+triển thuật toán tại receiver. src/, include/ và hai adapter là code runtime
+riêng và được giữ nguyên. Firmware link RV32IMC + Zicsr/Zifencei ILP32 soft-float;
+host tests compile bản C copy trong receiver.
+
+```sh
+python3 /home/ISP/hieudt101/build_isp.py full --test --timing-mode 1
+python3 /home/ISP/hieudt101/build_isp.py native --test --timing-mode 1
 ```
 
-Bộ handoff hiện tại được rebuild từ `/home/ISP/hieudt101/isp-rtos-sdk_2_12`,
-tuning lấy tại `tuning/imx274_demo`; BPC bật với ngưỡng 256/160. Firmware archives
-sử dụng `rv32imc_zicsr_zifencei`, ABI `ilp32` soft-float. Package, archive, headers
-và source cho host tests được copy vật lý vào component; provenance và SHA-256
-ở `SOURCES.json` và `PROVENANCE.json`. Không có dependency build tới cây SDK.
+`full` build SDK và packages từ JSON hiện tại, copy đúng allowlist rồi build/test
+native. `native` chỉ build/test application từ handoff sẵn có. Bỏ --test để chỉ
+build/audit; mode mặc định 1. Script chỉ dùng stdlib, chọn camera project JSON
+trực tiếp, không cần PyYAML. Object SDK nằm ở SDK/out/imx274-fx1-softfloat;
+receiver không chứa .o/.d hoặc build intermediates. Cuối lệnh in mọi artifact,
+size và SHA256. Không dùng header/source trực tiếp từ SDK khi build native.
 
-App `examples/FX1_ISP_FPGA_UART/Makefile.native` dùng headers/source test từ
-`algorithms/isp_3a`, link trực tiếp ba archive trong `algorithms/isp_3a/lib/fx1`
-và nhúng package từ `tuning/imx274`. Link map và audit kiểm tra đúng các đường dẫn
-component này; app không dùng bản `native_sdk` riêng nữa.
+Native UART: `examples/FX1_ISP_FPGA_UART/Makefile` link ba archives receiver và
+nhúng hai packages receiver. Các API IQ bổ sung đã đồng bộ về SDK, nên `full`
+không làm mất tính năng sáu khối mới. Driver profile ABI hiện là 4. Chi tiết
+16/16 JSON, semantics GTM/CNF và startup LSC được ghi trong
+[UART report](../../../../examples/FX1_ISP_FPGA_UART/NATIVE_REPORT.md).
 
-SHA-256 của firmware handoff:
+`audit_native_isp.py` kiểm physical files/hash, header closure và mọi ELF
+member/ISA/ABI/exported API; CMake chạy audit lúc configure và trước build.
+`audit_layout.py` của UART kiểm sạch cây receiver và ranh giới dependency.
+Không còn metadata build hoặc thông tin hash cố định lặp lại trong README.
 
-| File | SHA-256 |
-|---|---|
-| `libisp_3a.a` | `adce116543cf769e52da80908de9b663961c6530753ce509af5d873b7ff02a54` |
-| `libisp_iq.a` | `17470e92111a4d2b15002982acec5e7d506b75d77017a17b9bd46dfdee6e2676` |
-| `libisp_sdk.a` | `1bf4ebc3a279fdb53c50b0b24f9c2fe0fc70a874ba42df9e0c495e564ec4e3db` |
-| `fpt.sensormodule.sony_imx274.bin` | `2d27aa99ea29d1fb71584c1b6d398443614dbdef5e455405ee637200523bdef5` |
-| `fpt.tuned.sony_imx274.bin` | `ac5b84e91285d672f8a825651d8f6f4202c247f10991c234a4be6ec9b8ac8d44` |
-
-`python3 neon-mdf/tests/camera_hal/tools/audit_native_isp.py` kiểm include closure,
-receiver-local paths, mọi ELF member/ISA/ABI/symbols và in hashes (kể cả headers).
-CMake chạy audit lúc configure và trước build, từ chối host/thin/FPT archives.
-Normal archive extraction theo dependency `sdk → 3a → iq`; link map đã xác nhận
-SDK chỉ lấy `isp_bin.c.obj`, không lấy `isp_sdk.c`, managers hoặc HAL.
-
-Bảng mapping đủ 16 blocks:
-
-| Block | Resolver → receiver payload |
-|---|---|
-| IFMT | Fixed rev2/24 bytes → depth/CFA/geometry/packing/stride/crop/orientation validation |
-| LSC | `isp_iq_lsc_setting/coefficient` → enable, mesh geometry, strength, R/Gr/Gb/B gains |
-| BPC | `isp_iq_bpc_setting` → enable, six thresholds, owned LE factory coordinates |
-| WB | Fixed rev1/8 bytes → authored enable/startup gains; native frame-setting gains when appropriate |
-| DG | Fixed rev1/4 bytes → enable/gain, no AE-proposed DG injection |
-| Demosaic | Fixed rev2/8 bytes → geometry and encoded green/RB margins |
-| Gamma | `isp_iq_gamma_setting` → shared 256-entry curve |
-| CSC | Fixed rev2/24 bytes → explicit standard, signed brightness/chroma coefficients, look/range |
-| GTM | Fixed rev2/137 bytes → enable/manual/key/LWHITE/ROI and 65 ratios |
-| CNF | `isp_iq_cnf_setting` → thresholds/blend; enabled remains UNSUPPORTED (GF_EPS gap) |
-| Resizer | Fixed rev1/7 bytes → input geometry/update/bypass; enabled scaling UNSUPPORTED |
-| Output | Fixed rev2/12 bytes → NV12, geometry and Y/UV strides |
-| BLC | `isp_iq_frame_setting_with_triggers` → enable/pedestal/offsets/scales |
-| CCM | Same native frame-setting API → matrix/offsets, no struct cast |
-| 2DNR | `isp_iq_noise_setting` → mode/median/variance/subbands/blend/curve |
-| EE | `isp_iq_sharpness_setting` → flags, coefficients, radial geometry and all LUTs |
-
-`neon_isp_package_open()` trong 3A adapter dùng `isp_bin_open()` và
-`isp_package_decode()` cho cả hai adapters. Native decoder sở hữu container/CRC,
-bounds/binding và typed blocks; IQ đọc fixed block views theo schema public, kiểm
-revision/size/reserved/enums/ranges, signed LE và geometry. Không JSON runtime hoặc
-private decoder. Chỉ nhận sensor 274/mode 0, fixed focus, schema 4/5, RAW10 RGGB,
-4 lanes/VC0. Active IQ/statistics dùng `neon_isp_active_geometry()`. STREAM dùng
-1920×1080 từ board header; DDR diagnostic giữ geometry riêng 2688×1520 mặc định.
-Package thật đã decode và resolve thành công: đủ 16 blocks, CNF/DG/GTM disabled;
-receiver giữ nguyên các setting này. Enabled CNF vẫn UNSUPPORTED do thiếu GF_EPS.
-
-Native startup/stateful AE/AWB chạy sau preflight identity/generation/epoch,
-effective-control proof, grids/domain/populations/histogram. RAW12 sums chuyển về
-native normalized 8-bit domain; không shift RAW10 input. Frame modulo-32 extend
-thành sequence 64-bit cho temporal AWB. Thiếu scalar AWB populations cùng frame
-thì WB held, CCT invalid; không dùng startup CCT làm measured trigger. IQ gain là
-measured gain, không phải sensor proposal chưa effective.
-
-Temporal commit: lỗi preflight giữ history. Sau stateful calls, frame consumed
-một lần; IQ lỗi/completion stale không rewind hoặc compute lại frame. Run mới
-reset histories trên compute worker. Owner giữ active compute borrow qua STOP,
-fault và expiry tới worker return; scratch IQ release rõ ràng. Binaries/views,
-package và full profile không đi qua queue/local stack.
-
-Contracts: `neon_isp_3a_*`, `neon_isp_iq_*`, workspace size/alignment APIs;
-config ABI 2. Receiver-owned `fx1_isp_iq_payload_t` ở `fx1_isp_profile.h`, không
-phụ thuộc FPT. Profile layout giữ nguyên nên `FX1_ISP_PROFILE_ABI=2`, core/session
-ABI 4 và service/status ABI 2 không đổi; mọi caller đã migrate, cần rebuild.
-
-Số đo từ compiler RV32 và được probe VP xác nhận:
-
-| Object | Bytes | Alignment |
-|---|---:|---:|
-| Decoded package | 14680 | 8 |
-| 3A workspace | 45728 | 8 |
-| IQ workspace | 15616 | 8 |
-| Receiver profile | 21820 | 4 |
-| Compute job / result | 112 / 168 | — |
-| Pipeline | 505912 | — |
-
-Kiểm chứng (không chạy full camera suite):
-
-- Artifact/header closure + mọi ELF/ISA/ABI/symbol/hash preflight: PASS.
-- Real native host execution + immutable IMX274 bins: PASS, không dùng fixture algorithms.
-- Real native RV32 execution trên VP, không bật camera: PASS. Probe kiểm full
-  profile, preflight/temporal-once, IQ error, AWB held/CCT invalid, duplicate/wrap,
-  wrong mode/truncated package và in sizes/alignment. Đây là synthetic stats.
-- Targeted host orchestration fixtures: pipeline 127, lifecycle 2014,
-  backend/profile 585 checks, tất cả 0 failures. Fixture mới ở receiver adapter
-  boundary, không giả FPT ABI và không được link vào firmware.
-- STREAM, native probe và DDR cross compile/link: PASS, native archives. SDK
-  link map chỉ extract decoder; không có FPT symbols/SDK lifecycle/managers.
-- Linker vẫn có warning LOAD segment RWX từ linker layout hiện có.
-- FPGA/sensor/frame feedback thực: chưa nghiệm thu.
-
-Build `fx1_native_isp_probe` từ STREAM example; không có selector native/FPT.
-Host execution dùng cùng probe với logging host: `make native-test
-NATIVE_HOST_LIB_DIR=<local-native-host-handoff>` tại `neon-mdf/tests/camera_hal`.
-Host handoff phải là bộ archives native host riêng; không dùng nó cho firmware.
-Target test không có dependency/copy/include sang producer.
-
-`board_missing.c` vẫn UNSUPPORTED. Cần sensor port verified, INCK 24 MHz,
-VC0/4 lanes/~30 fps, lane rate XML 1.44 Gb/s và capture/effective controls proof.
-PHY timers tied 1.5 Gb/s chưa chứng minh đúng ở 1.44 Gb/s; không tự thêm register
-sequence. Tuning hiện là host-reference/example, chưa product calibration.
+Kiểm chứng sau handoff: full --test và native --test PASS (9 C executables,
+15 Python tests mỗi lệnh); camera_hal test PASS 11 suites/7.052 checks. Tuning
+vẫn là host-reference/example; chưa có nghiệm thu FPGA/sensor/pixel/timing mới.
+Các mô tả service/ownership dưới đây áp dụng cho camera runtime chung, tách biệt
+với polling owner/I2C của UART example.
 
 ## Streaming và ownership
 
@@ -327,8 +234,8 @@ resident được quản lý theo cả sealed-bank pin và in-flight bank protec
 NR, factory BPC, GTM manual, LSC và EE có quy tắc nạp riêng. Không dùng legacy
 orchestration/helper yêu cầu legacy để nạp profile mode.
 
-CNF enabled bị từ chối: public IQ ABI hiện chỉ có thresholds cũ, không có MAS
-`CNF_GF_EPS`. Package stride khác input raster/DDR stride hoặc Y/UV DMA strides bị từ chối.
+Service IQ adapter vẫn từ chối CNF enabled vì tuning legacy không chứa MAS
+`CNF_GF_EPS`; UART example cung cấp explicit MAS controls riêng từ board profile. Package stride khác input raster/DDR stride hoặc Y/UV DMA strides bị từ chối.
 Resizer/crop/rotation/packed input ngoài contract CH0 fixed geometry
 cũng bị từ chối; không đổi geometry từ algorithm proposal. AF algorithm chưa export.
 AWB ROI UE/OE chưa có đầy đủ trong hardware readout nên vẫn giữ library held;

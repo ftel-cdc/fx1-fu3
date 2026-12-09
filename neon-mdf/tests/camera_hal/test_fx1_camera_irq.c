@@ -205,7 +205,8 @@ static void preparation_and_nonterminal_sources(void)
     for (unsigned n=0;n<8;++n) (void)neon_camera_session_poll(&s);
     CHECK_EQ(m.reset_requests,1); CHECK_EQ(m.reg[R(COMMON_FRAME_WIDTH)/4],0);
     mmio_recovery_done(&m,0); (void)neon_camera_session_poll(&s);
-    (void)neon_camera_session_poll(&s); CHECK_EQ(m.reg[R(COMMON_FRAME_WIDTH)/4],64);
+    for(unsigned n=0;n<4 && !m.reg[R(COMMON_FRAME_WIDTH)/4];++n)(void)neon_camera_session_poll(&s);
+    CHECK_EQ(m.reg[R(COMMON_FRAME_WIDTH)/4],64);
     m.reg[R(LSC_PROFILE_STATUS)/4]=M(LSC_PROFILE_STATUS_PREP_BUSY);
     unsigned writes=m.writes;
     for (unsigned n=0;n<8;++n) (void)neon_camera_session_poll(&s);
@@ -233,7 +234,7 @@ static void seal_error_waits_for_check_completion(void)
     fx1_isp_backend_port_t p=mmio_port(&m); CHECK_EQ(fx1_isp_backend_init(&b,&p),NEON_CAMERA_OK);
     neon_camera_session_config_t c=configuration(&b); CHECK_EQ(neon_camera_session_init(&s,&c),NEON_CAMERA_OK);
     CHECK_EQ(neon_camera_session_start(&s),NEON_CAMERA_PENDING); mmio_recovery_done(&m,0);
-    for (unsigned n=0;n<10 && b.phase!=FX1_PROFILE_SEAL;++n) (void)neon_camera_session_poll(&s);
+    for (unsigned n=0;n<32 && b.phase!=FX1_PROFILE_SEAL;++n) (void)neon_camera_session_poll(&s);
     CHECK_EQ(b.phase,FX1_PROFILE_SEAL);
     m.reg[R(TUNE_STATUS)/4] |= M(TUNE_STATUS_CHECK_BUSY);
     m.reg[R(TUNE_ERROR)/4]=M(TUNE_ERROR_INVALID);
@@ -606,8 +607,72 @@ static void package_stride_constraints(void)
     profile.iq.input.stride_bytes=144;CHECK(!fx1_isp_iq_geometry(&profile,&c));
     profile.iq.input.stride_bytes=0;CHECK(fx1_isp_iq_geometry(&profile,&c));
 }
+static void lsc_restart_recovery(void)
+{
+    static fx1_isp_profile_t profile=FX1_ISP_PROFILE_INITIALIZER;
+    neon_camera_session_t session={0};fx1_isp_backend_t b;isp_mmio_t m;mmio_init(&m);
+    fx1_isp_backend_port_t port=mmio_port(&m);
+    CHECK_EQ(fx1_isp_backend_init(&b,&port),NEON_CAMERA_OK);
+    neon_camera_session_config_t c=configuration(&b);c.baseline.data=&profile;
+    profile.iq.lsc.enabled=1;profile.iq.lsc.nx=17;profile.iq.lsc.strength_q16=65536;
+    for(unsigned i=0;i<17u*13u*4u;++i)profile.iq.lsc.gain_q18[i]=262144;
+    for(unsigned run=0;run<2u;++run) {
+        profile.iq.lsc.ny=run?13u:9u;
+        if(run) {
+            CHECK_EQ(m.reg[R(LSC_MESH_NODES)/4],17u|(9u<<8));
+            m.reg[R(LSC_PROFILE_SEL)/4]=1;m.reg[R(LSC_PROFILE_STATUS)/4]=0;
+            m.reg[R(TUNE_MODE)/4]=1;m.reg[R(LSC_CTRL)/4]=1;
+            m.reg[R(LSC_LOAD_STATUS)/4]=M(LSC_LOAD_STATUS_LOAD_BUSY)|(1u<<18);
+            m.reg[R(LSC_ERROR)/4]=M(LSC_ERROR_PROFILE_SEL_REJECT);
+            m.reg[R(TUNE_ERROR)/4]=M(TUNE_ERROR_INVALID);m.reg[R(DMA_ERR)/4]=8;
+            m.reg[R(EE_STATUS)/4]=M(EE_STATUS_ERROR);
+            m.reg[R(TUNE_ACTIVE_ID)/4]=0x220;m.reg[R(CH1_ODMA_FRAME_COUNT)/4]=0x24ef;
+            m.lsc_restart_mode=true;m.mesh_prepare_reads=32;m.hold_lsc_abort=true;
+        }
+        CHECK_EQ(neon_camera_session_init(&session,&c),NEON_CAMERA_OK);m.owner=&session;
+        CHECK_EQ(neon_camera_session_start(&session),NEON_CAMERA_PENDING);mmio_recovery_done(&m,0);
+        if(run) {
+            (void)neon_camera_session_poll(&session);CHECK_EQ(m.lsc_aborts,1);
+            for(unsigned n=0;n<4u;++n)(void)neon_camera_session_poll(&session);
+            CHECK_EQ(m.lsc_clears,0);CHECK_EQ(b.phase,FX1_SETUP_RECOVERY);
+            CHECK(!b.faulted);m.hold_lsc_abort=false;m.reg[R(LSC_LOAD_STATUS)/4]=0;
+        }
+        unsigned prep_waits=0;
+        for(unsigned n=0;n<512u && !(m.reg[R(TUNE_STATUS)/4]&M(TUNE_STATUS_PENDING));++n) {
+            (void)neon_camera_session_poll(&session);CHECK(!b.faulted);
+            if(m.reg[R(LSC_PROFILE_STATUS)/4]&M(LSC_PROFILE_STATUS_PREP_BUSY)) {
+                ++prep_waits;CHECK_EQ(m.reg[R(TUNE_MODE)/4],0);
+                CHECK_EQ(m.reg[R(COMMON_CTRL)/4]&M(COMMON_CTRL_ISP_EN),0);
+            }
+        }
+        CHECK(m.reg[R(TUNE_STATUS)/4]&M(TUNE_STATUS_PENDING));
+        CHECK_EQ(m.reg[R(LSC_MESH_NODES)/4],17u|((run?13u:9u)<<8));
+        CHECK_EQ(m.reg[R(LSC_ERROR)/4],0);CHECK_EQ(m.reg[R(TUNE_ERROR)/4],0);
+        CHECK_EQ(m.reg[R(DMA_ERR)/4],0);CHECK_EQ(m.reg[R(EE_STATUS)/4]&M(EE_STATUS_ERROR),0);
+        CHECK(m.reg[R(LSC_PROFILE_STATUS)/4]&(1u<<m.reg[R(LSC_PROFILE_SEL)/4]));
+        if(run){CHECK(prep_waits>0);CHECK_EQ(m.lsc_clears,1);}
+        mmio_admit(&m);CHECK_EQ(neon_camera_session_poll(&session),NEON_CAMERA_OK);
+        CHECK_EQ(m.reg[R(TUNE_ACTIVE_ID)/4],7);shutdown_session(&session,&m);
+    }
+}
+static void lsc_restart_unclearable_error(void)
+{
+    neon_camera_session_t s={0};fx1_isp_backend_t b;isp_mmio_t m;mmio_init(&m);
+    fx1_isp_backend_port_t port=mmio_port(&m);CHECK_EQ(fx1_isp_backend_init(&b,&port),NEON_CAMERA_OK);
+    neon_camera_session_config_t c=configuration(&b);
+    m.lsc_restart_mode=true;m.fail_lsc_clear=true;m.reg[R(LSC_ERROR)/4]=2;
+    CHECK_EQ(neon_camera_session_init(&s,&c),NEON_CAMERA_OK);
+    CHECK_EQ(neon_camera_session_start(&s),NEON_CAMERA_PENDING);mmio_recovery_done(&m,0);
+    for(unsigned n=0;n<8u && !b.faulted;++n)(void)neon_camera_session_poll(&s);
+    CHECK(b.faulted);CHECK_EQ(m.reg[R(LSC_ERROR)/4],2);
+    CHECK_EQ(b.phase,FX1_SETUP_RECOVERY);CHECK_EQ(m.reg[R(TUNE_MODE)/4],0);
+    CHECK_EQ(m.reg[R(COMMON_FRAME_WIDTH)/4],0);CHECK_EQ(m.inits[0],0);
+    m.fail_lsc_clear=false;shutdown_session(&s,&m);
+}
 int main(void)
 {
+    RUN(lsc_restart_recovery);
+    RUN(lsc_restart_unclearable_error);
     RUN(package_stride_constraints);
     RUN(exact_target_passed_during_preparation);
     RUN(recycle_bank_and_apply_progress);

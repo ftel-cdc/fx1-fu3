@@ -130,6 +130,37 @@ isp_status_t isp_iq_sharpness_setting(const isp_pipeline_block_view_t *block,
                                      uint32_t width, uint32_t height,
                                      isp_sharpness_setting_t *out);
 
+/* Revisions below contain compiler-folded constant Lux/CCT leaves. There is
+ * no trigger tree on wire; selection at any trigger returns the same values.
+ * All selectors validate exact size/revision and leave output untouched on error. */
+typedef struct {
+    uint8_t enabled, manual, roi_log2;
+    uint16_t key_q8, lwhite_q8, ratio_q8[65];
+} isp_gtm_setting_t;
+typedef struct { uint8_t enabled; uint16_t gain_q8; } isp_dg_setting_t;
+typedef struct { uint8_t enabled; uint16_t gain_q8[3]; } isp_wb_setting_t;
+isp_status_t isp_iq_wb_setting(const isp_pipeline_block_view_t *, isp_wb_setting_t *);
+/* Coordinates belong to the borrowed validated BPC setting. */
+isp_status_t isp_iq_bpc_coordinate(const isp_bpc_setting_t *, uint32_t index,
+                                  uint16_t *x, uint16_t *y);
+typedef struct {
+    uint8_t standard, full_range, look_enabled;
+    uint16_t contrast_q8;
+    int16_t brightness;
+    int32_t chroma_matrix_q14[4];
+} isp_csc_setting_t;
+typedef struct { uint16_t width, height, green_margin, rb_margin; } isp_demosaic_setting_t;
+typedef struct {
+    uint8_t bpp, bayer_pattern, packing, rotation, flip;
+    uint16_t width, height, crop[4]; /* left, right, top, bottom */
+    uint32_t stride_bytes;
+} isp_input_setting_t;
+isp_status_t isp_iq_gtm_setting(const isp_pipeline_block_view_t *, isp_gtm_setting_t *);
+isp_status_t isp_iq_dg_setting(const isp_pipeline_block_view_t *, isp_dg_setting_t *);
+isp_status_t isp_iq_csc_setting(const isp_pipeline_block_view_t *, isp_csc_setting_t *);
+isp_status_t isp_iq_demosaic_setting(const isp_pipeline_block_view_t *, isp_demosaic_setting_t *);
+isp_status_t isp_iq_input_setting(const isp_pipeline_block_view_t *, isp_input_setting_t *);
+
 /* Pure calculation: validate the required block views and select one frame's
  * settings. Input gains must be nonzero Q8 values; WB R/B controls are 128..1024
  * Q8. Output WB is Q8; CCM matrix/offset are signed Q3.9. No MMIO, allocation

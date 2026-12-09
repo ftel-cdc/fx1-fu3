@@ -23,7 +23,8 @@ bool fx1_isp_iq_valid(const fx1_isp_profile_t *p)
     const fx1_isp_iq_payload_t *q=&p->iq;
     /* Legacy thresholds are not guided-filter EPS. An enabled CNF needs
      * explicitly authored MAS controls; no implicit conversion is permitted. */
-    if(q->cnf.enabled>1 || q->cnf.mas_valid>1 || q->cnf.updated>1 || q->ccm.updated>1 ||
+    if(q->cnf.tuning_chroma_threshold>510 || q->cnf.tuning_luma_threshold>255 ||
+       q->cnf.tuning_blend_q8>256 || q->cnf.enabled>1 || q->cnf.mas_valid>1 || q->cnf.updated>1 || q->ccm.updated>1 ||
        (q->cnf.enabled && (!q->cnf.mas_valid || q->cnf.chroma_threshold ||
         q->cnf.luma_threshold || q->cnf.blend_q8)) || q->input.packing || q->input.rotation || q->input.flip || q->input.crop_left || q->input.crop_right ||
        q->input.crop_top || q->input.crop_bottom || q->resizer.enabled || q->output.format || q->output.row_padding) return false;
@@ -72,7 +73,8 @@ bool fx1_isp_iq_geometry(const fx1_isp_profile_t *p,const neon_isp_session_confi
     uint32_t w,h;
     if(neon_isp_active_geometry(c,&w,&h)!=NEON_CAMERA_OK || p->statistics.engines!=c->stats_capture_mask) return false;
     const fx1_isp_iq_payload_t *q=&p->iq;
-    if((q->input.width && (q->input.width!=w || q->input.height!=h)) ||
+    if((q->input.bpp && (q->input.bpp!=c->raw_depth || q->input.bayer_pattern!=c->bayer_pattern)) ||
+       (q->input.width && (q->input.width!=w || q->input.height!=h)) ||
        (q->demosaic.width && (q->demosaic.width!=w || q->demosaic.height!=h)) ||
        (q->output.width && (q->output.width!=w || q->output.height!=h)) ||
        (q->lsc.enabled && (q->lsc.nx>w || q->lsc.ny>h)) ||
@@ -124,7 +126,7 @@ neon_camera_result_t fx1_isp_iq_load(fx1_isp_backend_t *b)
     wr(b,R(WB_CTRL),q->wb.enabled);
     wr(b,R(WB_GAIN_R),q->wb.gain_q8[0]);wr(b,R(WB_GAIN_G),q->wb.gain_q8[1]);wr(b,R(TUNE_WB_GB),q->wb.gain_q8[1]);wr(b,R(WB_GAIN_B),q->wb.gain_q8[2]);
     wr(b,R(DG_CTRL),q->dg.enabled);wr(b,R(DG_GAIN),q->dg.gain_q8);
-    wr(b,R(TUNE_DEMOSAIC_MARGIN),q->demosaic.green_margin|((uint32_t)q->demosaic.rb_margin<<16));
+    if(fx1_isp_iq_caps(p)&FX1_ISP_TUNE_CAPS_DEMOSAIC_MASK) wr(b,R(TUNE_DEMOSAIC_MARGIN),q->demosaic.green_margin|((uint32_t)q->demosaic.rb_margin<<16));
     wr(b,R(CCM_CTRL),q->ccm.enabled|((uint32_t)q->ccm.updated<<2));
     for(unsigned i=0;i<9;++i) wr(b,R(CCM_CRR)+4*i,(uint16_t)q->ccm.matrix_q3_9[i]&4095u);
     for(unsigned i=0;i<3;++i) wr(b,R(CCM_OFS_R)+4*i,(uint16_t)q->ccm.offset_q3_9[i]&4095u);
