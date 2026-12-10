@@ -20,6 +20,7 @@
 *                                          INCLUDE FILES
 ==================================================================================================*/
 #include "cam_isp.h"
+#include "cam_log.h"
 #include "cam_pad.h"
 #include "fx1_fw.h"
 #include "h264enc_split.h"
@@ -54,6 +55,8 @@
 #define STREAM_PS_MAX NEON_RTP_STREAM_COPY_MAX_BYTES
 #define STREAM_UNITS_MAX (H264ENC_SPLIT_MAX_UNITS + 2U)
 #define STREAM_STEP_TIMEOUT_MS 10000U
+/** Encoder clock on the camera image (profile live-fox-isp-h264-eth-190mhz): converts PERF_CYCLES to time. */
+#define STREAM_H264_CLOCK_KHZ 190000U
 
 _Static_assert(STREAM_UNITS_MAX <= NEON_RTP_H264_UNITS_MAX, "NAL units of one access unit");
 
@@ -70,6 +73,12 @@ typedef struct {
     uint64_t pad_ticks;        /**< padding while the encoder is idle */
     uint64_t pad_hidden_ticks; /**< padding inside the encoder's waits */
     uint64_t encode_ticks;
+    uint64_t encode_cycles;      /**< encoder PERF_CYCLES (active), frames with valid counters */
+    uint64_t encode_wait_cycles; /**< encoder PERF_MEM_WAIT (AXI wait) */
+    uint32_t perf_frames;
+    uint64_t split_ticks;     /**< NAL split and unit list */
+    uint64_t send_wait_ticks; /**< waiting for the previous access unit to leave */
+    uint64_t nal_wait_ticks;  /**< waiting for a NAL area */
     uint32_t h264_bytes;
 } stream_counters_t;
 
@@ -91,6 +100,7 @@ static uint32_t pad_slot = STREAM_NO_AREA; /**< frame being padded (or padded, w
 static uint32_t pad_base;
 static uint32_t pad_timestamp;
 static uint32_t pad_ready;
+static uint32_t run_3a; /**< run the 3A worker at the encoder's first wait (cam_3a_gate) */
 
 static uint32_t nal_ticket[STREAM_NAL_AREAS];
 static uint32_t nal_sealed[STREAM_NAL_AREAS];
@@ -161,6 +171,7 @@ static int stream_run(void) {
         return (int)STREAM_FAIL_BASE + 1;
     }
     stream_log("ISP owned: IQ profile loaded, AEC/AWB running");
+    cam_3a_gate(true); /* 3A runs alongside the encoder (stream_encoder_yield) */
     if (neon_net_init(&net, NEON_NET0) != NEON_OK || stream_net_up() != NEON_OK) {
         stream_log("network did not come up");
         cam_close();
@@ -243,12 +254,14 @@ static int stream_run(void) {
 }
 
 static void stream_log(const char *text) {
+    cam_log_flush(); /* keep the order of queued status lines and direct messages */
     fx1_puts("[NET_CAM_H264] ");
     fx1_puts(text);
     fx1_putc('\n');
 }
 
 static void stream_log_value(const char *text, uint32_t value) {
+    cam_log_flush();
     fx1_puts("[NET_CAM_H264] ");
     fx1_puts(text);
     fx1_putc('=');
@@ -257,10 +270,7 @@ static void stream_log_value(const char *text, uint32_t value) {
 }
 
 static void stream_put_field(const char *name, uint32_t value) {
-    fx1_putc(' ');
-    fx1_puts(name);
-    fx1_putc('=');
-    fx1_putdec(value);
+    cam_log_field(name, value); /* status lines go through the console ring (cam_log.h) */
 }
 
 static int stream_parse_ip(const char *text, uint8_t out[4]) {
@@ -342,8 +352,8 @@ static neon_status_t stream_open_encoder(void) {
     neon_video_enc_config_t config;
     neon_video_enc_get_default_config(&config);
     config.width = CAM_WIDTH;
-    config.height = CAM_CODED_HEIGHT;
-    config.crop_bottom = CAM_CODED_HEIGHT - CAM_HEIGHT;
+    config.height = CAM_ENC_HEIGHT;
+    config.crop_bottom = CAM_ENC_CROP_BOTTOM;
     config.frame_rate_fps = CONFIG_CAM_STREAM_FPS;
     config.qp = CONFIG_CAM_STREAM_QP;
     config.gop_m = CONFIG_CAM_STREAM_GOP_M;
@@ -385,6 +395,7 @@ static void stream_service(void) {
         stream_track_jobs(retired);
     }
     cam_service();
+    cam_log_drain();
 }
 
 /* Newest ISP frame into the pad stage when it is free and the encode rate allows (capture time = RTP time). */
@@ -421,6 +432,10 @@ static void stream_pad_work(uint64_t *ticks) {
 static void stream_encoder_yield(void *context, uint32_t delay_us) {
     (void)context;
     const uint64_t end = fx1_mtime() + (uint64_t)delay_us * (FX1_MTIME_HZ / 1000000U);
+    if (run_3a != 0U) {
+        run_3a = 0U; /* the encoder just started: the 3A run overlaps its work */
+        cam_3a_run();
+    }
     do {
         stream_service();
         stream_take_next();
@@ -460,7 +475,10 @@ static int stream_wait_nal_area(uint32_t area) {
 /* Encode a padded frame, give its buffer back, split, queue the access unit. Returns 0 or -1. */
 static int stream_encode(uint32_t slot, uint32_t base, uint32_t timestamp) {
     const uint32_t area = counters.encoded % STREAM_NAL_AREAS;
-    if (!stream_wait_nal_area(area)) {
+    const uint64_t wait_start = fx1_mtime();
+    const int area_free = stream_wait_nal_area(area);
+    counters.nal_wait_ticks += fx1_mtime() - wait_start;
+    if (!area_free) {
         stream_log("NAL area still with the MAC (TX stalled)");
         cam_release(slot);
         return -1;
@@ -476,9 +494,11 @@ static int stream_encode(uint32_t slot, uint32_t base, uint32_t timestamp) {
     }
     const uint32_t nal = FX1_FPGA_H264_NAL_BASE + area * STREAM_NAL_AREA_BYTES;
     neon_video_enc_frame_info_t frame;
+    run_3a = 1U;
     const uint64_t t0 = fx1_mtime();
     const neon_status_t encoded = neon_video_enc_encode_frame(&encoder, base, nal, STREAM_NAL_AREA_BYTES, &frame);
     counters.encode_ticks += fx1_mtime() - t0;
+    run_3a = 0U;
     cam_release(slot); /* the encoder has read the frame; the bitstream is in the NAL area */
     if (encoded != NEON_OK) {
         ++counters.encode_errors;
@@ -488,6 +508,12 @@ static int stream_encode(uint32_t slot, uint32_t base, uint32_t timestamp) {
     }
     ++counters.encoded;
     counters.h264_bytes += frame.size_bytes;
+    if ((frame.flags & NEON_VIDEO_ENC_FRAME_FLAG_PERF_VALID) != 0U) {
+        counters.encode_cycles += frame.cycles;
+        counters.encode_wait_cycles += frame.memory_wait_cycles;
+        ++counters.perf_frames;
+    }
+    const uint64_t split_start = fx1_mtime();
 
     /* Encoder chunk -> NAL units in place; SPS/PPS again before an IDR picture that lacks them. */
     const char type = frame.order.frame_type == NEON_VIDEO_FRAME_TYPE_I   ? 'I'
@@ -527,7 +553,9 @@ static int stream_encode(uint32_t slot, uint32_t base, uint32_t timestamp) {
         unit->data = (const uint8_t *)(uintptr_t)parts[i].addr;
         unit->size_bytes = parts[i].len;
     }
+    counters.split_ticks += fx1_mtime() - split_start;
     /* One access unit at a time: the previous one is normally gone long before. */
+    const uint64_t send_start = fx1_mtime();
     const uint32_t start = sys_now();
     neon_rtp_stream_status_t status;
     (void)neon_rtp_stream_get_status(h264_stream, &status);
@@ -539,6 +567,7 @@ static int stream_encode(uint32_t slot, uint32_t base, uint32_t timestamp) {
     if (neon_eth_get_tx_retired(eth, &retired) == NEON_OK) {
         stream_track_jobs(retired); /* record the finished job's ticket before a new job starts */
     }
+    counters.send_wait_ticks += fx1_mtime() - send_start;
     if (count != 0U && neon_rtp_stream_send_h264(h264_stream, units, count, timestamp) == NEON_OK) {
         nal_pending[area] = 1U;
         nal_sealed[area] = 0U;
@@ -565,6 +594,8 @@ static void stream_report(uint32_t seconds) {
     static stream_counters_t previous;
     static uint64_t previous_payload;
     static uint64_t previous_time;
+    static uint32_t previous_service_ms;
+    static uint32_t previous_worker_ms;
     neon_rtp_stream_stats_t stats;
     neon_eth_stats_t eth_stats;
     cam_stats_t cam;
@@ -578,7 +609,7 @@ static void stream_report(uint32_t seconds) {
         elapsed_ms = 1U;
     }
     const uint32_t encoded = counters.encoded - previous.encoded;
-    fx1_puts("[NET_CAM_H264] STAT");
+    cam_log_puts("[NET_CAM_H264] STAT");
     stream_put_field("t_s", seconds);
     stream_put_field("captured", counters.captured);
     stream_put_field("encoded", counters.encoded);
@@ -587,6 +618,20 @@ static void stream_report(uint32_t seconds) {
     stream_put_field("pad_hidden_ms",
                      encoded != 0U ? stream_ms(counters.pad_hidden_ticks - previous.pad_hidden_ticks) / encoded : 0U);
     stream_put_field("enc_ms", encoded != 0U ? stream_ms(counters.encode_ticks - previous.encode_ticks) / encoded : 0U);
+    const uint32_t perf = counters.perf_frames - previous.perf_frames;
+    const uint64_t cycles = counters.encode_cycles - previous.encode_cycles;
+    stream_put_field("enc_hw_ms", perf != 0U ? (uint32_t)(cycles / perf / STREAM_H264_CLOCK_KHZ) : 0U);
+    stream_put_field(
+        "enc_memwait_pct",
+        cycles != 0U ? (uint32_t)((counters.encode_wait_cycles - previous.encode_wait_cycles) * 100U / cycles) : 0U);
+    stream_put_field("split_ms", encoded != 0U ? stream_ms(counters.split_ticks - previous.split_ticks) / encoded : 0U);
+    stream_put_field("send_wait_ms",
+                     encoded != 0U ? stream_ms(counters.send_wait_ticks - previous.send_wait_ticks) / encoded : 0U);
+    stream_put_field("nal_wait_ms",
+                     encoded != 0U ? stream_ms(counters.nal_wait_ticks - previous.nal_wait_ticks) / encoded : 0U);
+    stream_put_field("frame_ms", encoded != 0U ? elapsed_ms / encoded : 0U);
+    stream_put_field("isp_ms", cam.service_ms - previous_service_ms);
+    stream_put_field("isp_3a_ms", cam.worker_ms - previous_worker_ms);
     stream_put_field("h264_kbps", (uint32_t)((stats.payload_bytes_sent - previous_payload) * 8U / elapsed_ms));
     stream_put_field("idr", counters.idr);
     stream_put_field("pkts", stats.packets_sent);
@@ -614,9 +659,12 @@ static void stream_report(uint32_t seconds) {
     stream_put_field("enc_err", counters.encode_errors);
     stream_put_field("wa1_repaired", splitter.repaired);
     stream_put_field("wa1_bad", splitter.bad + splitter.odd_tail);
-    fx1_putc('\n');
+    stream_put_field("log_drop", cam_log_dropped());
+    cam_log_puts("\n");
     previous = counters;
     previous_payload = stats.payload_bytes_sent;
+    previous_service_ms = cam.service_ms;
+    previous_worker_ms = cam.worker_ms;
     previous_time = now;
 }
 

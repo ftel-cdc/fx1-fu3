@@ -27,7 +27,9 @@
  * the UV base sits where that puts V exactly on the coded (960 x 544) V plane, so cam_pad() moves only U. */
 #define CAM_CODED_CHROMA_BYTES (CAM_CODED_Y_BYTES / 4U)
 #define CAM_CHROMA_BYTES (CAM_Y_BYTES / 4U)
-#if defined(CONFIG_CAM_STREAM_PAD_ONE_PLANE)
+#if defined(CONFIG_CAM_STREAM_ISP_CROP_1072)
+#define CAM_UV_OFFSET (CAM_WIDTH * CAM_OUT_HEIGHT) /* U, then V, of the cropped picture: the encoder's planes */
+#elif defined(CONFIG_CAM_STREAM_PAD_ONE_PLANE)
 #define CAM_UV_OFFSET (CAM_CODED_Y_BYTES + CAM_CODED_CHROMA_BYTES - CAM_CHROMA_BYTES)
 #else
 #define CAM_UV_OFFSET Y_DMA_BYTES
@@ -145,7 +147,8 @@ static void sensor_service(void *u) {
 #define CAM_TOLERATED_FRAMING 0u
 #endif
 static uint32_t short_lines, damaged, pump_gap_max;
-static uint64_t pump_last, service_ticks, service_last;
+static uint64_t pump_last, service_ticks, service_last, worker_ticks;
+static bool worker_gated; /* cam_3a_gate(): the 3A worker runs only from cam_3a_run() */
 /* cam_service() polls at most this often: a poll reads tens of ISP registers (about 2 ms on this image), and
  * the pool leaves the ISP four output indices, about 260 ms at 15 frames/s. */
 #define CAM_SERVICE_PERIOD_MS 20u
@@ -274,7 +277,25 @@ static void pump(void) {
         }
     }
     native_drain();
+    if (!worker_gated) {
+        const uint64_t worker_start = fx1_mtime();
+        native_worker();
+        worker_ticks += fx1_mtime() - worker_start;
+    }
+}
+
+void cam_3a_gate(bool gated) {
+    worker_gated = gated;
+}
+
+void cam_3a_run(void) {
+    if (!started || returning) {
+        return;
+    }
+    const uint64_t worker_start = fx1_mtime();
+    native_drain();
     native_worker();
+    worker_ticks += fx1_mtime() - worker_start;
 }
 
 static void wait_ingress_ready(void) {
@@ -447,6 +468,8 @@ cam_status_t cam_open(void) {
     }
     work.backend.ch1_only = false; /* CH0: planar I420 on this image */
     work.backend.ch2_rgb = false;
+    work.backend.ch0_crop_top = (uint16_t)(CAM_OUT_HEIGHT != CAM_HEIGHT ? CAM_CROP_TOP : 0U);
+    work.backend.ch0_crop_height = (uint16_t)(CAM_OUT_HEIGHT != CAM_HEIGHT ? CAM_OUT_HEIGHT : 0U);
     neon_camera_result_t r = ops->claim(&work.backend, &work);
     if (r != NEON_CAMERA_OK) {
         record_fault(0xF800u + (uint32_t)r);
@@ -581,6 +604,7 @@ void cam_get_stats(cam_stats_t *stats) {
     stats->damaged = damaged;
     stats->pump_gap_max_ms = pump_gap_max;
     stats->service_ms = (uint32_t)(service_ticks / (FX1_MTIME_HZ / 1000u));
+    stats->worker_ms = (uint32_t)(worker_ticks / (FX1_MTIME_HZ / 1000u));
     stats->lsc_sel_at_takeover = seen_lsc_sel;
     stats->selected = native.selected;
 }

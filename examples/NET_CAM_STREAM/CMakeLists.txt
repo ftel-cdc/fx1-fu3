@@ -30,7 +30,7 @@ add_custom_command(OUTPUT ${ISP_GENERATED}/iq_tables.h
   DEPENDS ${ISP_APP}/tools/generate_iq.py ${ISP_APP}/config/profile.csrw
   VERBATIM)
 
-neon_mdf_add_executable(net_cam_stream Src/main.c Src/cam_isp.c Src/isp_port.c
+neon_mdf_add_executable(net_cam_stream Src/main.c Src/cam_isp.c Src/isp_port.c Src/cam_log.c
   ${ISP_APP}/src/native.c ${ISP_APP}/src/imx274_control.c ${ISP_APP}/src/profile.c ${ISP_APP}/src/native_bins.S
   ${ISP_DRV}/fx1_isp_backend.c ${ISP_DRV}/fx1_isp_irq.c ${ISP_DRV}/fx1_isp_profile_txn.c ${ISP_DRV}/fx1_isp_stats.c
   ${ISP_DRV}/fx1_isp_iq_loader.c ${ISP_DRV}/fx1_isp_iq_tables.c

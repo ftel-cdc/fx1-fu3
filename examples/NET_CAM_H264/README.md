@@ -13,7 +13,7 @@ IMX274 -> Xilinx CSI-2 RX -> FOX ISP CH0 (IQ profile + AEC/AWB, I420 1920x1080) 
 
 | Port | Payload | Content |
 |---|---|---|
-| `CONFIG_CAM_STREAM_H264_PORT` (5004) | RFC 6184, packetization-mode 1, PT 96, SSRC `FX1H` | main profile, CAVLC, 1920x1088 coded and cropped to 1080 by the SPS, QP 28, I P I P (every I is an IDR, SPS/PPS sent again before each), up to 10 frames/s |
+| `CONFIG_CAM_STREAM_H264_PORT` (5004) | RFC 6184, packetization-mode 1, PT 96, SSRC `FX1H` | main profile, CAVLC, 1920x1072 (ISP crop, default) or 1920x1080 (1088 coded, padded by the CPU), QP 28, I P I P (every I is an IDR, SPS/PPS sent again before each), up to 10 frames/s |
 
 ## How it runs
 
@@ -24,7 +24,12 @@ The camera image has **no PLIC and no timer**: one main loop owns everything and
   base + 1920 x 1088, V at U + 960 x 544; the ISP writes V right after U (960 x 540). The chroma planes move
   to their coded places and the last lines repeat (the SPS crops them). The work is a list of moves done in
   8 KiB slices (`cam_pad_start`, `cam_pad_step`).
-- Pipeline: the main loop takes the newest ISP frame into the pad stage (at most `CONFIG_CAM_STREAM_FPS` per
+- `CONFIG_CAM_STREAM_ISP_CROP_1072` (default): the ISP's CH0 crops 4 rows at the top and 4 at the bottom
+  (`fx1_isp_backend` `ch0_crop_top/height`); Y (1072 rows), U and V (536 rows) are then exactly the encoder's
+  planes and nothing is padded: the stream is 1920x1072 and the encoder alone sets the rate.
+- The 3A worker (about 120 ms of CPU per run, about once per second) runs right after an encode starts
+  (`cam_3a_gate`, `cam_3a_run`), so that it overlaps the encoder instead of delaying the end of an encode.
+- Pipeline (padded 1080 modes): the main loop takes the newest ISP frame into the pad stage (at most `CONFIG_CAM_STREAM_FPS` per
   second) and pads it slice by slice; a padded frame goes to the encoder, and while the encoder works
   (BuuPQ's `neon_video` driver, polled through its yield hook) the hook also takes and pads the next frame.
   The frame buffer goes back to the ISP right after its encode.
@@ -80,8 +85,11 @@ gst-launch-1.0 udpsrc port=5004 caps="application/x-rtp,media=video,clock-rate=9
 ```
 
 `fps_x10` frames encoded per 10 s; per frame: `pad_ms` padding while the encoder is idle, `pad_hidden_ms`
-padding inside the encoder's waits, `enc_ms` encode time; ISP fields as in `NET_CAM_STREAM`; `wa1_repaired`
-encoder boundaries repaired.
+padding inside the encoder's waits, `enc_ms` encode time, `enc_hw_ms` encoder active cycles (PERF_CYCLES at
+190 MHz), `enc_memwait_pct` share of them waiting for memory, `split_ms`/`send_wait_ms`/`nal_wait_ms` NAL split
+and waits, `frame_ms` real time per frame; per second: `isp_ms` ISP service, `isp_3a_ms` 3A worker; ISP fields as
+in `NET_CAM_STREAM`; `wa1_repaired` encoder boundaries repaired; `log_drop` status characters dropped (the
+status line goes out through a ring, `cam_log.c`, without holding the loop).
 
 Exit (`FX1 APP EXIT <verdict>`, verdict `00005555` = clean stop, `(code << 16) | 3333` otherwise): code
 `0x11` ISP takeover / profile; `0x12` network; `0x13` RTP stream; `0x14` H.264 encoder; `0x15` ISP fault
@@ -104,10 +112,12 @@ Reused: `examples/NET_CAM_STREAM` (ISP owner), `examples/FX1_ISP_FPGA_UART` (3A,
 
 ## Notes
 
-- Board runs 2026-12-10: sequential two-plane 2.8 frames/s (pad 184 ms, encode 106 ms, 30 minutes without
-  error, colours right, no shifted frames); pipelined two-plane 3.7 frames/s (102 ms of the pad still outside
-  the encode); pipelined one-plane **6.6 frames/s** (pad 17 ms outside + 90 ms hidden, encode 120 ms, about
-  3.2 Mbit/s).
+- Board runs 2026-12-10 (`frame_ms` per frame): sequential two-plane 2.8 frames/s (pad 184 ms, encode 106 ms);
+  pipelined two-plane 3.7; pipelined one-plane 6.6 (151 ms: encode 107, pad 12 outside, CPU busy with the pad
+  and the 3A worker); ISP crop 8.4 (117 ms); ISP crop + 3A alongside the encoder **9.2 frames/s** (107 ms: encode
+  105 of which 104 ms encoder active cycles, `enc_hw_ms`), about 4 Mbit/s.
+- The encoder's own time is the limit now: 104 ms for 1920x1072 whatever the frame type (I-only measured the
+  same), about 33 % of it waiting for memory (`enc_memwait_pct`); 1080p tops out near 9.6 frames/s on this image.
 - Bright lamps show a slight pink rim: highlight handling of the ISP (white-balance gains on clipped pixels),
   not the pad (planes line up); to be compared with the raw stream of `NET_CAM_STREAM`.
 - A receiver that cannot display 1080p at the stream rate (e.g. ffplay over a remote X display) backs up:

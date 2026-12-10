@@ -5,8 +5,8 @@ Dành cho nhóm ISP. Hai example bare metal chạy camera IMX274 → FOX ISP (IQ
 
 | Example | Luồng | Port UDP | Đo trên board 2026-12-10 |
 |---|---|---|---|
-| `examples/NET_CAM_H264` | H.264 1920×1080 (RTP RFC 6184) | 5004 | ~6.6 frame/s, ~3 Mbit/s |
-| `examples/NET_CAM_STREAM` | I420 1920×1080 gốc của ISP CH0 (RTP RFC 4175) | 5006 | ~2.7 frame/s, ~62 Mbit/s |
+| `examples/NET_CAM_H264` | H.264 1920×1072 (ISP crop 4 dòng trên/dưới; RTP RFC 6184) | 5004 | ~9.2 frame/s, ~4 Mbit/s |
+| `examples/NET_CAM_STREAM` | I420 1920×1080 gốc của ISP CH0 (RTP RFC 4175) | 5006 | ~2.8 frame/s, ~64 Mbit/s |
 
 Mỗi lần chạy **một** example. Board: IP tĩnh `172.27.54.12/26`, gateway `.10`; máy nhận mặc định `172.27.54.56`
 (đổi bằng `CONFIG_CAM_STREAM_DEST_IP` trong `sdkconfig` của example rồi build lại). Chi tiết thiết kế: README của
@@ -77,7 +77,8 @@ ffplay đầy và AU/s tụt, trong khi board vẫn gửi đủ (xem dòng `STAT
 Mỗi giây một dòng `STAT`, ví dụ H.264:
 
 ```text
-[NET_CAM_H264] STAT t_s=25 captured=168 encoded=167 fps_x10=65 pad_ms=21 pad_hidden_ms=90 enc_ms=119 h264_kbps=2492
+[NET_CAM_H264] STAT t_s=29 captured=.. encoded=.. fps_x10=92 pad_ms=0 pad_hidden_ms=0 enc_ms=105 enc_hw_ms=104
+  enc_memwait_pct=33 ... frame_ms=107 isp_ms=54 isp_3a_ms=91 h264_kbps=4366
   ... tx_err=0 ... isp_frames=.. isp_drop=0 isp_stream_err=0 isp_fault=0 aec=.. awb=.. iq_applied=.. luma=.. cct=..
   exp_lines=.. gain_q8=.. framing=0 short_lines=1 isp_damaged=1 pump_gap_ms=.. enc_err=0 ...
 ```
@@ -85,6 +86,8 @@ Mỗi giây một dòng `STAT`, ví dụ H.264:
 | Trường | Ý nghĩa |
 |---|---|
 | `fps_x10` | frame/s × 10 (H.264: đã encode; RAW: đã gửi) |
+| `enc_hw_ms`, `enc_ms`, `frame_ms` | H.264: thời gian encoder chạy (PERF_CYCLES, 190 MHz), thời gian encode, thời gian thật mỗi frame |
+| `isp_ms`, `isp_3a_ms` | ms/giây phục vụ ISP, trong đó cho 3A (AEC/AWB/IQ, ~120 ms mỗi lần, ~1 lần/s) |
 | `isp_frames` | output ISP đã retire (~15/s) |
 | `aec`, `awb`, `iq_applied` | số kết quả AEC/AWB, profile IQ đã áp; `luma`, `cct`, `exp_lines`, `gain_q8`: trạng thái 3A |
 | `short_lines` | số lần thấy `INPUT_STREAM_ERR.SHORT_LINE` (bình thường 1–2 lúc khởi động) |

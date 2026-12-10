@@ -124,6 +124,11 @@ void fx1_putc(char c)
     uart_tx(c);
 }
 
+int fx1_tx_ready(void)
+{
+    return !UART_TX_BUSY(fx1_read32(FX1_UART_BASE + UART_FR));
+}
+
 int fx1_getc(void)
 {
     if (!UART_RX_READY(fx1_read32(FX1_UART_BASE + UART_FR))) return -1;

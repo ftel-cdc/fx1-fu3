@@ -115,6 +115,8 @@ void fx1_puthex(uint32_t value);
 void fx1_putdec(uint32_t value);
 /* One received console byte, or -1 when none is waiting (never blocks). */
 int fx1_getc(void);
+/* 1 when the console transmitter takes a byte now (fx1_putc of a character other than '\n' does not wait). */
+int fx1_tx_ready(void);
 void fx1_log(const char* text);
 void fx1_log_hex(const char* text, uint32_t value);
 

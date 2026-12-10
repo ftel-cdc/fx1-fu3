@@ -54,7 +54,12 @@ void cam_pad_start(uint32_t base) {
     move_index = 0U;
     move_done = 0U;
     fx1_dma_complete((const volatile void *)(uintptr_t)base, CAM_CODED_FRAME_BYTES, FX1_DMA_FROM_DEVICE);
-#if defined(CONFIG_CAM_STREAM_PAD_ONE_PLANE)
+#if defined(CONFIG_CAM_STREAM_ISP_CROP_1072)
+    /* The ISP wrote the encoder's planes (1920x1072 crop): nothing to move or repeat. */
+    (void)target_u;
+    (void)target_v;
+    return;
+#elif defined(CONFIG_CAM_STREAM_PAD_ONE_PLANE)
     /* V already sits at the coded V plane; U lies 4 chroma lines late: move it down. Y lines 1080..1087 are
      * free memory between Y and U. */
     cam_pad_add(CAM_MOVE_UP, target_u, base + CAM_UV_OFFSET, CAM_CHROMA_BYTES, 0U);

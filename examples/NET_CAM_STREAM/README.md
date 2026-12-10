@@ -88,7 +88,9 @@ Linux receivers: `sudo sysctl -w net.core.rmem_max=33554432` (a raw frame arrive
 ```
 
 `fps_x10` raw frames per 10 s; `loops` service loop passes and `rtp_ms`/`net_ms`/`isp_ms` time in the
-packetizer, lwIP poll and ISP polls during the last second; `isp_frames` outputs the ISP retired (~15 per
+packetizer, lwIP poll and ISP polls during the last second, `isp_3a_ms` the 3A worker's part of `isp_ms` (about
+120 ms per run, about once per second); `log_drop` status characters dropped (the status line goes out through a
+ring, `Src/cam_log.c`, without holding the loop); `isp_frames` outputs the ISP retired (~15 per
 second); `aec`/`awb`/`iq_applied` 3A results and profiles applied; `short_lines` polls that saw an ISP input
 `SHORT_LINE`; `isp_damaged` frames not handed out because of one; `pump_gap_ms` longest time without an ISP
 poll.

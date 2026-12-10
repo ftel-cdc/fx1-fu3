@@ -10,10 +10,20 @@
 #define __CAM_PAD_H__
 
 #include <stdint.h>
+#include "cam_isp.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/** Encoder picture: the ISP's crop (CONFIG_CAM_STREAM_ISP_CROP_1072) is already whole macroblocks; otherwise the
+ *  1080 rows are padded to 1088 and the SPS crops the 8 again. */
+#if defined(CONFIG_CAM_STREAM_ISP_CROP_1072)
+#define CAM_ENC_HEIGHT CAM_OUT_HEIGHT
+#else
+#define CAM_ENC_HEIGHT CAM_CODED_HEIGHT
+#endif
+#define CAM_ENC_CROP_BOTTOM (CAM_ENC_HEIGHT - CAM_OUT_HEIGHT)
 
 /** Bytes written per slice of cam_pad() (about 1 ms on the camera image). */
 #define CAM_PAD_SLICE_BYTES 8192U

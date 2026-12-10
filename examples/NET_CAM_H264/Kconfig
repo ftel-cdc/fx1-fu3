@@ -28,8 +28,20 @@ config CAM_STREAM_GOP_M
     default 2
     range 1 15
 
+config CAM_STREAM_ISP_CROP_1072
+    bool "ISP crops the picture to 1920x1072: no CPU pad"
+    default y
+    help
+        The encoder reads whole 16-row macroblocks: 1080 rows need 8 more
+        (the CPU pad), 1072 rows need none. With this option the ISP's
+        CH0 crops 4 rows at the top and 4 at the bottom and writes Y, U
+        and V exactly where the encoder reads them; the stream is
+        1920x1072. Without it the picture stays 1920x1080 and the CPU pads
+        every frame to 1088 rows.
+
 config CAM_STREAM_PAD_ONE_PLANE
     bool "Pad by moving only the U plane (ISP UV base placed so V lands in place)"
+    depends on !CAM_STREAM_ISP_CROP_1072
     default y
     help
         The ISP writes V right after U (960 x 540); the encoder wants V

@@ -32,6 +32,7 @@ add_custom_command(OUTPUT ${ISP_GENERATED}/iq_tables.h
   VERBATIM)
 
 neon_mdf_add_executable(net_cam_h264 Src/main.c Src/cam_pad.c ${CAM_COMMON}/Src/cam_isp.c ${CAM_COMMON}/Src/isp_port.c
+  ${CAM_COMMON}/Src/cam_log.c
   ${ISP_APP}/src/native.c ${ISP_APP}/src/imx274_control.c ${ISP_APP}/src/profile.c ${ISP_APP}/src/native_bins.S
   ${ISP_DRV}/fx1_isp_backend.c ${ISP_DRV}/fx1_isp_irq.c ${ISP_DRV}/fx1_isp_profile_txn.c ${ISP_DRV}/fx1_isp_stats.c
   ${ISP_DRV}/fx1_isp_iq_loader.c ${ISP_DRV}/fx1_isp_iq_tables.c

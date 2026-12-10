@@ -30,7 +30,8 @@
     *cam_isp.c.obj                                                             \
     *fx1_isp_backend.c.obj                                                     \
     *fx1_isp_stats.c.obj                                                       \
-    *fx1_isp_irq.c.obj
+    *fx1_isp_irq.c.obj                                                         \
+    *libisp_3a.a:*
 #define FX1_FPGA_FAST_CAMERA_TEXT                                              \
     *libneon_mdf_driver.a:neon_eth.c.obj(.text .text.*)                        \
     *libneon_mdf_driver.a:fx1_eth.c.obj(.text .text.*)                         \
@@ -38,7 +39,8 @@
     *cam_isp.c.obj(.text .text.*)                                              \
     *fx1_isp_backend.c.obj(.text .text.*)                                      \
     *fx1_isp_stats.c.obj(.text .text.*)                                        \
-    *fx1_isp_irq.c.obj(.text .text.*)
+    *fx1_isp_irq.c.obj(.text .text.*)                                          \
+    *libisp_3a.a:*(.text .text.*)
 #else
 #define FX1_FPGA_FAST_CAMERA_FILES
 #define FX1_FPGA_FAST_CAMERA_TEXT

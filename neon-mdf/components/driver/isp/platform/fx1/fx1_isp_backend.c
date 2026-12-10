@@ -186,7 +186,13 @@ static neon_camera_result_t progress_setup(fx1_isp_backend_t *b)
         /* IDLE-class configuration in stopped legacy mode, before TUNE_MODE/ISP_EN.
          * Program crop/resizer geometry before OUTPUT_ENABLE so isp_geom never
          * evaluates an enabled CH2 while CH2_RESIZER_CTRL is still 0 (1920x1080). */
-        wr(b, b->ch1_only ? R(CH1_CROP_CTRL) : R(CH0_CROP_CTRL), 0);
+        if (!b->ch1_only && b->ch0_crop_height) {
+            wr(b, R(CH0_CROP_ORIGIN), (uint32_t)b->ch0_crop_top << 16);
+            wr(b, R(CH0_CROP_SIZE), ((uint32_t)b->ch0_crop_height << 16) | b->config.width);
+            wr(b, R(CH0_CROP_CTRL), M(CH0_CROP_CTRL_ENABLE));
+        } else {
+            wr(b, b->ch1_only ? R(CH1_CROP_CTRL) : R(CH0_CROP_CTRL), 0);
+        }
         wr(b, O(RESIZER_CTRL), 0); wr(b, R(OFMT_CTRL), 0);
         if(b->ch1_only) {
             wr(b,R(CH1_CROP_ORIGIN),0);wr(b,R(CH1_CROP_SIZE),0);
@@ -379,7 +385,9 @@ static neon_camera_result_t poll(void *device, neon_isp_session_observation_t *o
         }
         if((g&(M(CH0_GEOMETRY_STATUS_VALID)|M(CH0_GEOMETRY_STATUS_BUSY)))!=M(CH0_GEOMETRY_STATUS_VALID) ||
            (rd(b,O(RESIZER_STATUS))&M(RESIZER_STATUS_BUSY)))return NEON_CAMERA_PENDING;
-        if(neon_isp_active_geometry(&b->config,&width,&height)!=NEON_CAMERA_OK ||
+        neon_camera_result_t active=neon_isp_active_geometry(&b->config,&width,&height);
+        if(!b->ch1_only && b->ch0_crop_height) height=b->ch0_crop_height; /* CH0 FullRes crop */
+        if(active!=NEON_CAMERA_OK ||
            rd(b,O(RESIZER_OUT_W))!=width || rd(b,O(RESIZER_OUT_H))!=height) {
             b->faulted=true;o->flags|=NEON_ISP_OBS_FAULT;return NEON_CAMERA_OK;
         }

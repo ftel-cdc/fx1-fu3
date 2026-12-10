@@ -18,6 +18,7 @@
 *                                          INCLUDE FILES
 ==================================================================================================*/
 #include "cam_isp.h"
+#include "cam_log.h"
 #include "fx1_fw.h"
 #include "fx1_isp/fx1_isp_csr.h"
 #include "neon_net.h"
@@ -191,12 +192,14 @@ static int stream_run(void) {
 }
 
 static void stream_log(const char *text) {
+    cam_log_flush(); /* keep the order of queued status lines and direct messages */
     fx1_puts("[NET_CAM_STREAM] ");
     fx1_puts(text);
     fx1_putc('\n');
 }
 
 static void stream_log_value(const char *text, uint32_t value) {
+    cam_log_flush();
     fx1_puts("[NET_CAM_STREAM] ");
     fx1_puts(text);
     fx1_putc('=');
@@ -205,10 +208,7 @@ static void stream_log_value(const char *text, uint32_t value) {
 }
 
 static void stream_put_field(const char *name, uint32_t value) {
-    fx1_putc(' ');
-    fx1_puts(name);
-    fx1_putc('=');
-    fx1_putdec(value);
+    cam_log_field(name, value); /* status lines go through the console ring (cam_log.h) */
 }
 
 static int stream_parse_ip(const char *text, uint8_t out[4]) {
@@ -307,6 +307,7 @@ static void stream_service(void) {
         stream_track_job(retired);
     }
     cam_service();
+    cam_log_drain();
 }
 
 /* The frame buffer goes back to the ISP once the MAC read the frame's last packet. */
@@ -362,6 +363,7 @@ static void stream_report(uint32_t seconds) {
     static uint64_t previous_payload;
     static uint64_t previous_time;
     static uint32_t previous_service_ms;
+    static uint32_t previous_worker_ms;
     neon_rtp_stream_stats_t stats;
     neon_eth_stats_t eth_stats;
     cam_stats_t cam;
@@ -374,7 +376,7 @@ static void stream_report(uint32_t seconds) {
     if (elapsed_ms == 0U) {
         elapsed_ms = 1U;
     }
-    fx1_puts("[NET_CAM_STREAM] STAT");
+    cam_log_puts("[NET_CAM_STREAM] STAT");
     stream_put_field("t_s", seconds);
     stream_put_field("raw_frames", counters.raw_frames);
     stream_put_field("fps_x10", (counters.raw_frames - previous.raw_frames) * 10000U / elapsed_ms);
@@ -384,6 +386,7 @@ static void stream_report(uint32_t seconds) {
     stream_put_field("rtp_ms", stream_ms(counters.rtp_ticks - previous.rtp_ticks));
     stream_put_field("net_ms", stream_ms(counters.net_ticks - previous.net_ticks));
     stream_put_field("isp_ms", cam.service_ms - previous_service_ms);
+    stream_put_field("isp_3a_ms", cam.worker_ms - previous_worker_ms);
     stream_put_field("mac_tx", eth_stats.mac_tx_frames);
     stream_put_field("tx_err", eth_stats.tx_errors);
     stream_put_field("mac_rx", eth_stats.mac_rx_frames);
@@ -406,10 +409,12 @@ static void stream_report(uint32_t seconds) {
     stream_put_field("short_lines", cam.short_lines);
     stream_put_field("isp_damaged", cam.damaged);
     stream_put_field("pump_gap_ms", cam.pump_gap_max_ms);
-    fx1_putc('\n');
+    stream_put_field("log_drop", cam_log_dropped());
+    cam_log_puts("\n");
     previous = counters;
     previous_payload = stats.payload_bytes_sent;
     previous_service_ms = cam.service_ms;
+    previous_worker_ms = cam.worker_ms;
     previous_time = now;
 }
 

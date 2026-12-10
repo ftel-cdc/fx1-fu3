@@ -28,6 +28,9 @@ typedef struct {
     /* Select CH1 NV12 instead of default CH0; set before begin. */
     bool ch1_only;
     bool ch2_rgb; /* Native CH1 NV12 + fixed CH2 RGB888 640x640 companion. */
+    /* CH0 only, set before begin: FullRes crop to ch0_crop_height rows from row ch0_crop_top, full width
+     * (both even; 0 = no crop). A height in whole 16-row macroblocks lets an encoder read the output as is. */
+    uint16_t ch0_crop_top, ch0_crop_height;
     uint8_t output_head;
     uint32_t stats_discarded[3], stats_frame[3], stats_profile[3];
     uint32_t stream_error, stream_error_seen, stream_drops, lsc_error, ee_status;

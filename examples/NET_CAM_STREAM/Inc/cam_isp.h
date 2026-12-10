@@ -23,6 +23,7 @@
 #ifndef __CAM_ISP_H__
 #define __CAM_ISP_H__
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "neon_config.h" /* CONFIG_CAM_STREAM_* (sdkconfig) */
 
@@ -38,6 +39,15 @@ extern "C" {
 #define CAM_FRAME_BYTES (CAM_Y_BYTES * 3U / 2U)
 #define CAM_CODED_Y_BYTES (CAM_WIDTH * CAM_CODED_HEIGHT)
 #define CAM_CODED_FRAME_BYTES (CAM_CODED_Y_BYTES * 3U / 2U)
+/** Picture the ISP writes: CONFIG_CAM_STREAM_ISP_CROP_1072 (NET_CAM_H264) crops 4 rows at the top and 4 at the
+ *  bottom, so that Y (1072 rows), U and V (536 rows) are exactly the encoder's planes and nothing is padded. */
+#if defined(CONFIG_CAM_STREAM_ISP_CROP_1072)
+#define CAM_OUT_HEIGHT 1072U
+#define CAM_CROP_TOP ((CAM_HEIGHT - CAM_OUT_HEIGHT) / 2U)
+#else
+#define CAM_OUT_HEIGHT CAM_HEIGHT
+#define CAM_CROP_TOP 0U
+#endif
 /** ISP output indices (CH0 rotation). */
 #define CAM_SLOTS 4U
 /** Frame buffers behind them, 4 MiB each from FX1_FPGA_FRAME_BUF_BASE: one per index plus the ready frame
@@ -78,6 +88,7 @@ typedef struct {
     uint32_t damaged;             /**< outputs not handed out: admitted before a SHORT_LINE observation */
     uint32_t pump_gap_max_ms;     /**< longest time between two ISP service calls */
     uint32_t service_ms;          /**< time spent in cam_service() polls (ms, cumulative) */
+    uint32_t worker_ms;           /**< part of it in the 3A worker (statistics, AEC/AWB, IQ, sensor writes) */
     uint32_t lsc_sel_at_takeover; /**< LSC_PROFILE_SEL left by the previous owner */
     uint32_t selected;            /**< statistics frames selected for AEC/AWB */
 } cam_stats_t;
@@ -100,6 +111,15 @@ void cam_service(void);
 int cam_take(uint32_t *slot, uint32_t *base);
 /** @brief Give a taken frame buffer back (it becomes a spare for the ISP). */
 void cam_release(uint32_t slot);
+/**
+ * @brief Run the 3A worker only from cam_3a_run() (true) or from every cam_service() poll (false, default).
+ * @details One 3A run (statistics, AEC/AWB, IQ profile, sensor write) takes about 120 ms of CPU on the camera
+ *          image. NET_CAM_H264 runs it right after it starts an encode, so that it overlaps the encoder's work
+ *          instead of delaying the end of an encode.
+ */
+void cam_3a_gate(bool gated);
+/** @brief Run the 3A worker now if a statistics pair is waiting (see cam_3a_gate()). */
+void cam_3a_run(void);
 /** @brief Print the ISP state registers and the backend observation on the console (diagnostics). */
 void cam_dump(void);
 /** @brief Read the counters. */
