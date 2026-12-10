@@ -17,15 +17,19 @@ từng example và `guide/FX1_FPGA.md` §9.
 - Máy lab có board (UART CP2102N, JTAG): tài khoản thuộc nhóm `dialout`; Vivado 2025.1 ở `/opt/xilinx/2025.1`;
   `hw_server` chạy sẵn ở `localhost:3121`.
 - **Board dùng chung**: báo trước khi nạp; không ai đang giữ UART (`/dev/serial/by-id/*CP2102N*`).
-- Môi trường build NEON-MDF cho FX1 (toolchain RISC-V, CMake ≥ 3.25, Ninja, Python 3) như `guide/FX1_Quickstart.md`;
-  Python chạy công cụ cần `pyserial` (`python3 -m pip install --user pyserial`).
+- Môi trường build NEON-MDF cho FX1 (toolchain RISC-V, CMake ≥ 3.25, Ninja, Python 3) như `guide/FX1_Quickstart.md`.
+  Python dùng cho build cần `kconfiglib`, python chạy công cụ cần `pyserial`:
+  `python3 -m pip install --user kconfiglib pyserial` (trong repo `fx1-driver`: `. scripts/env/env.sh` đã có cả hai).
+- PATH có python khác đứng trước (vd. Synopsys Custom Compiler) thì CMake chọn python đó và báo
+  `Missing kconfiglib`: thêm `-DNEON_MDF_PYTHON3=/đường/dẫn/python3` vào lệnh `cmake --preset`. CMake ghi python
+  vào cache: sau một lần cấu hình lỗi, xoá `build/FX1_FPGA_CAM` rồi chạy lại.
 - Mã: repo `ftel-cdc/fx1-fu3`, nhánh `feature/eth_driver` (= `main`).
 
 ## 1. Build
 
 ```sh
 cd examples/NET_CAM_H264      # hoặc examples/NET_CAM_STREAM
-cmake --preset FX1_FPGA_CAM
+cmake --preset FX1_FPGA_CAM   # hoặc: cmake --preset FX1_FPGA_CAM -DNEON_MDF_PYTHON3=$(command -v python3)
 cmake --build --preset FX1_FPGA_CAM     # -> build/FX1_FPGA_CAM/net_cam_h264.elf (net_cam_stream.elf)
 ```
 
