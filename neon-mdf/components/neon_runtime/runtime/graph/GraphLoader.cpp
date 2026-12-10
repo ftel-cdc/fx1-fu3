@@ -1,5 +1,6 @@
 #include "GraphLoader.h"
 #include "ArenaPlanner.h"
+#include "PayloadPlan.h"
 #include "../loader/ModelLoader.h"
 #include "../support/NeonLog.h"
 #include <algorithm>
@@ -83,6 +84,7 @@ NPUGraph* wrapSingle(const uint8_t* buf, size_t size, const DeviceTarget* target
     g->max_scratch_bytes = f.scratch_bytes;
     g->fragments.push_back(f);
     ArenaPlanner::plan(*g);
+    PayloadPlan::build(*g, buf, size);
     return g.release();
 }
 
@@ -200,6 +202,7 @@ NPUGraph* parseContainer(const uint8_t* buf, size_t size, const DeviceTarget* ta
     }
 
     ArenaPlanner::plan(*g);
+    PayloadPlan::build(*g, buf, (size_t)h.file_size);
     return g.release();
 }
 

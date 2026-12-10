@@ -59,7 +59,13 @@
 #define INCLUDE_xTaskGetCurrentTaskHandle 1
 
 #ifndef __ASSEMBLER__
+#ifdef __cplusplus
+extern "C" {
+#endif
 void vAssertCalled( const char * pcFile, int iLine );
+#ifdef __cplusplus
+}
+#endif
 #define configASSERT( x )                          \
     do {                                           \
         if( ( x ) == 0 ) {                         \

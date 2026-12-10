@@ -1,0 +1,246 @@
+{
+    "name": "FX1_Accelerator",
+    "version": "1.0",
+    "description": "FX1 Accelerator",
+    "memory_layout": {
+        "#A_Buffer": {
+            "size": 65536,
+            "data_type": "int8",
+            "comment": "Kept from the provided hardware requirement until model team confirms a new A SRAM size"
+        },
+        "#B_Buffer": {
+            "size": 131072,
+            "data_type": "int8",
+            "comment": "Kept from the provided hardware requirement until model team confirms a new B SRAM size"
+        },
+        "#C_Buffer": {
+            "size": 16384,
+            "data_type": "int32",
+            "comment": "64x64 output tile x 4 bytes/int32 = 16384 bytes"
+        }
+    },
+    "tile_based": 1,
+    "tile_size": 64,
+    "data_type": "int8",
+    "data_size": 1,
+    "dims": [
+        "N",
+        "M",
+        "K"
+    ],
+    "data": {
+        "A": [
+            "N",
+            "K"
+        ],
+        "B": [
+            "M",
+            "K"
+        ],
+        "C": [
+            "N",
+            "M"
+        ]
+    },
+    "permutation_map": {
+        "from": [
+            "m",
+            "n",
+            "k"
+        ],
+        "to": [
+            "m",
+            "n",
+            "k"
+        ],
+        "comment": "Identity permutation; output-stationary dataflow kept from the provided hardware requirement"
+    },
+    "indexing_maps": [
+        {
+            "from": [
+                "m",
+                "n",
+                "k"
+            ],
+            "to": [
+                "m",
+                "k"
+            ]
+        },
+        {
+            "from": [
+                "m",
+                "n",
+                "k"
+            ],
+            "to": [
+                "k",
+                "n"
+            ]
+        },
+        {
+            "from": [
+                "m",
+                "n",
+                "k"
+            ],
+            "to": [
+                "m",
+                "n"
+            ]
+        }
+    ],
+    "inputs": 2,
+    "outputs": 1,
+    "input_data": [
+        "A",
+        "B"
+    ],
+    "output_data": [
+        "C"
+    ],
+    "dma_config": [
+        "0x400000",
+        "0x400000",
+        "0x3e8",
+        "0x400000",
+        "0x3e8"
+    ],
+    "ISA": {
+        "instruction_format": {
+            "opcode_length": 32,
+            "op_args": 0
+        },
+        "opcodes": {
+            "0": [],
+            "1": [
+                {
+                    "READ": {
+                        "dma_fifo_id": 0,
+                        "data": "A",
+                        "offset": "0x0",
+                        "length": 4096
+                    }
+                }
+            ],
+            "2": [
+                {
+                    "READ": {
+                        "dma_fifo_id": 0,
+                        "data": "B",
+                        "offset": "0x0",
+                        "length": 4096
+                    }
+                }
+            ],
+            "3": [
+                {
+                    "READ": {
+                        "dma_fifo_id": 0,
+                        "data": "A",
+                        "offset": "0x0",
+                        "length": 4096
+                    }
+                },
+                {
+                    "READ": {
+                        "dma_fifo_id": 0,
+                        "data": "B",
+                        "offset": "0x0",
+                        "length": 4096
+                    }
+                }
+            ],
+            "4": [
+                {
+                    "COMPUTE": {
+                        "kernel_id": 0,
+                        "data": "C"
+                    }
+                }
+            ],
+            "7": [
+                {
+                    "READ": {
+                        "dma_fifo_id": 0,
+                        "data": "A",
+                        "offset": "0x0",
+                        "length": 4096
+                    }
+                },
+                {
+                    "READ": {
+                        "dma_fifo_id": 0,
+                        "data": "B",
+                        "offset": "0x0",
+                        "length": 4096
+                    }
+                },
+                {
+                    "COMPUTE": {
+                        "kernel_id": 0,
+                        "data": "C"
+                    }
+                }
+            ],
+            "8": [
+                {
+                    "SEND": {
+                        "dma_fifo_id": 1,
+                        "data": "C",
+                        "offset": "0x0",
+                        "length": 4096
+                    }
+                }
+            ],
+            "12": [
+                {
+                    "COMPUTE": {
+                        "kernel_id": 0,
+                        "data": "C"
+                    }
+                },
+                {
+                    "SEND": {
+                        "dma_fifo_id": 1,
+                        "data": "C",
+                        "offset": "0x0",
+                        "length": 4096
+                    }
+                }
+            ],
+            "15": [
+                {
+                    "READ": {
+                        "dma_fifo_id": 0,
+                        "data": "A",
+                        "offset": "0x0",
+                        "length": 4096
+                    }
+                },
+                {
+                    "READ": {
+                        "dma_fifo_id": 0,
+                        "data": "B",
+                        "offset": "0x0",
+                        "length": 4096
+                    }
+                },
+                {
+                    "COMPUTE": {
+                        "kernel_id": 0,
+                        "data": "C"
+                    }
+                },
+                {
+                    "SEND": {
+                        "dma_fifo_id": 1,
+                        "data": "C",
+                        "offset": "0x0",
+                        "length": 4096
+                    }
+                }
+            ]
+        }
+    }
+}

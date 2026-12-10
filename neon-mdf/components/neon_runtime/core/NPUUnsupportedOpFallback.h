@@ -146,6 +146,12 @@ typedef uint32_t NeonCPUFallbackId;
 // runtime/opfallbacks/StridedSliceCPUFallback.h/.cpp.
 #define NEON_CPU_FALLBACK_STRIDED_SLICE ((NeonCPUFallbackId)17)
 
+// Quantized depthwise Conv2D with integer per-channel requantisation — NCHW or NHWC.
+// rounding 0 = HasNpuTop (HALF_UP((acc*m) >> shift), clamp8 after +zp): bytes identical to a
+// HAS_CONV2D depthwise job; 1 = TFLite (MultiplyByQuantizedMultiplier, double rounding).
+// See core/NPU_ISA.h NeonCPUFallbackDWConvQInstr and runtime/opfallbacks/DWConvQCPUFallback.cpp.
+#define NEON_CPU_FALLBACK_DWCONV_Q ((NeonCPUFallbackId)18)
+
 // Add further real entries here, each with a stable numeric value (never
 // renumber an existing one once a compiled .nsm file could reference it —
 // same append-only discipline as NeonOpcode), only once a real target and

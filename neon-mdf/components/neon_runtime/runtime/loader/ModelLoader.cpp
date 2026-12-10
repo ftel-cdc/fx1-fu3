@@ -1,4 +1,5 @@
 #include "ModelLoader.h"
+#include "VCoreValidate.h"
 #include "../../analyse/StaticAnalyzer.h"
 #include "../driver/NPUDriver.h"
 #include <algorithm>
@@ -431,7 +432,7 @@ bool ModelLoader::allocScratchBuffer(NPUModel *model, void *static_scratch,
   return model->scratch_buffer != nullptr;
 }
 
-bool ModelLoader::assignTensorPtrs(NPUModel *model, bool keep_io_unbound) {
+bool ModelLoader::assignTensorPtrs(NPUModel *model) {
   if (!model->scratch_buffer)
     return true;
 
@@ -449,14 +450,12 @@ bool ModelLoader::assignTensorPtrs(NPUModel *model, bool keep_io_unbound) {
     TensorDesc &td = model->tensors[e.tensor_idx];
     td.size_bytes = (size_t)e.size_bytes;
 
-    // Graph I/O tensors are rebound to arena/caller buffers by
-    // runtime/binder/OperandBinder. Standalone .nsm execution instead copies
-    // caller input/output through these scratch-backed tensor descriptors.
-    // Tile descriptors (>= 1000) live in device SRAM in either mode.
-    const bool is_model_io = e.tensor_idx < model->num_inputs ||
-                             e.tensor_idx == model->input_tensor_idx ||
-                             e.tensor_idx == model->output_tensor_idx;
-    if ((keep_io_unbound && is_model_io) || e.tensor_idx >= 1000) {
+    // Model I/O tensors are bound at run time by runtime/binder/OperandBinder.
+    // Tile descriptors (>= 1000) live in SRAM.
+    if (e.tensor_idx < model->num_inputs ||
+        e.tensor_idx == model->input_tensor_idx ||
+        e.tensor_idx == model->output_tensor_idx ||
+        e.tensor_idx >= 1000) {
       td.data = nullptr;
       continue;
     }
@@ -552,10 +551,22 @@ NPUModel *ModelLoader::load(const std::string &model_path,
   if (!parseDispatch(buf, hdr, model) || !parseInstructions(buf, hdr, model) ||
       !parseWeights(buf, hdr, model) || !parseQuantParams(buf, hdr, model) ||
       !buildRequantTable(model) || !parseMemPlan(buf, hdr, model) ||
-      !allocScratchBuffer(model) || !assignTensorPtrs(model, false)) {
+      !allocScratchBuffer(model) || !assignTensorPtrs(model)) {
     fprintf(stderr, "[ERROR] ModelLoader: parse failure\n");
     delete model;
     return nullptr;
+  }
+
+  // ISA 1.23: structural check of VCORE_* records (needs ops + tensors, so after assignTensorPtrs).
+  {
+    std::string vcerr;
+    if (!neonValidateVCoreOps(*model, &vcerr)) {
+      uart_puts("[ERROR] ModelLoader: ");
+      uart_puts(vcerr.c_str());
+      uart_puts("\r\n");
+      delete model;
+      return nullptr;
+    }
   }
 
   // Rev3: batch profiles (after tensors are set up)
@@ -609,8 +620,7 @@ NPUModel *ModelLoader::load(const std::string &model_path,
 NPUModel *ModelLoader::loadFromMemory(
     const uint8_t *buffer, size_t size, const DeviceTarget *device_target,
     NPUDriver *npu_driver, void *static_scratch, size_t static_scratch_size,
-    void *static_weight, size_t static_weight_size, uint32_t num_inputs,
-    bool eager_upload_weights) {
+    void *static_weight, size_t static_weight_size, uint32_t num_inputs) {
   uart_puts("[ModelLoader::loadFromMemory] Entered loadFromMemory()\r\n");
   std::string verr;
   if (!validateMemory(buffer, size, device_target, &verr)) {
@@ -650,16 +660,28 @@ NPUModel *ModelLoader::loadFromMemory(
       !parseQuantParams(buffer, hdr, model) || !buildRequantTable(model) ||
       !parseMemPlan(buffer, hdr, model) ||
       !allocScratchBuffer(model, static_scratch, static_scratch_size) ||
-      !assignTensorPtrs(model, true)) {
+      !assignTensorPtrs(model)) {
     delete model;
     return nullptr;
+  }
+
+  // ISA 1.23: structural check of VCORE_* records (needs ops + tensors, so after assignTensorPtrs).
+  {
+    std::string vcerr;
+    if (!neonValidateVCoreOps(*model, &vcerr)) {
+      uart_puts("[ERROR] ModelLoader: ");
+      uart_puts(vcerr.c_str());
+      uart_puts("\r\n");
+      delete model;
+      return nullptr;
+    }
   }
 
   if (!parseBatchProfiles(buffer, size, hdr, model)) {
     uart_puts("[WARN] ModelLoader: batch profile parse failed\r\n");
   }
 
-  if (npu_driver && eager_upload_weights)
+  if (npu_driver)
     uploadWeights(model, npu_driver);
 
   return model;

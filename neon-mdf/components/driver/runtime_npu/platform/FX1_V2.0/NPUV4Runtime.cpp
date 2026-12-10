@@ -1,6 +1,7 @@
 #include "NPUV4Runtime.h"
 #include "SoftwareRequantFallback.h"
 #include "hal/NPUV4MMIOWriter.h"
+#include "hal/StageRowStack.h"
 #include "FX1V42Regs.h"
 #include "runtime/opfallbacks/TransposeCPUFallback.h"
 #include "runtime/opfallbacks/Im2ColCPUFallback.h"
@@ -36,6 +37,11 @@ extern "C" {
 // depthwise, which issues per-channel jobs (channels_in == channels_out == 1).
 #ifndef NEON_LEGACY_NATIVE_CONV2D
 #define NEON_LEGACY_NATIVE_CONV2D 0
+#endif
+
+// ISA flags[7:4] carry the ROWSTACK output row-pack factor minus one.
+#ifndef NEON_HAS_FLAGS_ROWPACK_SHIFT
+#define NEON_HAS_FLAGS_ROWPACK_SHIFT 4u
 #endif
 
 
@@ -1543,29 +1549,38 @@ NPUDriverStatus NPUV4Runtime::triggerCpuFallback() {
 // (fold_input_zp) expects the input zero point there.
 // NEON_HAS_IO_ROWMAJOR (FC as 1x1 conv over M = in_w positions): the [M][K] input is
 // transposed to [K][M] on the way in, and the [N][M] result to [M][N] on the way out.
-// Row-stacked HAS_CONV2D (io_layout NEON_HAS_IO_ROWSTACK, PLAN_has_tiling_search_v2.md §1.4).
-// The instruction carries the original stride-1 Kh x Kw layer (unpadded input, pads, output).
-// The runtime stages
-//   X'[(c, ky)][y * Wp + x] = Xpad[c][y + ky][x],  C' = in_c * kh, one row of OH * Wp + kw - 1,
-// with zp_in on the border and in the kw - 1 tail positions, and runs HasNpuTop as a 1 x kw
-// convolution over that row (no hardware padding). Each output channel then holds OH * Wp
-// positions; the kw - 1 last columns of every output row are discarded on the copy back.
-// The weights were written by the compiler for the stacked geometry (OIHW [O][C][kh][kw] is
-// byte-identical to [O][C*kh][1][kw]); TILE_CIN counts stacked channels.
+// Row-stacked HAS_CONV2D supports the compiler's stride and row-pack factor. It packs
+// input rows into channels, then runs a 1xKw convolution with the same horizontal stride.
 NPUDriverStatus NPUV4Runtime::triggerHasConvRowStack() {
   const NeonHasConv2DInstr &c = pending_has_conv_;
   const uint32_t C = c.in_c, H = c.in_h, W = c.in_w, kh = c.kernel_h, kw = c.kernel_w;
   const uint32_t pt = c.pad_t, pb = c.pad_b, pl = c.pad_l, pr = c.pad_r;
-  const uint32_t Hp = H + pt + pb, Wp = W + pl + pr, OH = c.out_h, OW = c.out_w;
-  if (c.stride != 1 || kh < 2 || kw < 1 || OH + kh - 1 != Hp || OW + kw - 1 != Wp || c.tile_h != 1) {
-    uart_puts("[NPUV4Runtime] ERROR: HAS_CONV2D row stack needs a stride-1 KxK conv with the full output\r\n");
+  const uint32_t Hpad = H + pt + pb, Wpad = W + pl + pr, OH = c.out_h, OW = c.out_w;
+  const uint32_t s = c.stride ? c.stride : 1u;
+  const uint32_t rp = 1u + ((c.flags >> NEON_HAS_FLAGS_ROWPACK_SHIFT) & 0xFu);
+  if (kh < 2 || kw < 1 || c.tile_h != 1 || OH < 1 || OW < 1 ||
+      Hpad < (OH - 1u) * s + kh || Hpad >= OH * s + kh ||
+      Wpad < (OW - 1u) * s + kw || Wpad >= OW * s + kw) {
+    uart_puts("[NPUV4Runtime] ERROR: HAS_CONV2D row stack geometry is unsupported\r\n");
     return NPUDriverStatus::ERROR_INVALID_ADDR;
   }
-  const uint32_t Cs = C * kh;                 // stacked input channels
-  const uint32_t len = OH * Wp + kw - 1;      // the stacked row
-  const uint32_t outW = OH * Wp;              // computed positions per output channel
-  const uint32_t oc4 = c.out_c * 4u;
+  const uint32_t Wq = OW - 1u + (kw + s - 1u) / s;  // output row pitch
+  const uint32_t Wp = s * Wq;                       // input row pitch
+  const uint32_t Hq = (OH + rp - 1u) / rp;          // packed super-rows
+  const uint32_t J = kh + s * (rp - 1u);            // stacked input rows per channel
+  const uint32_t Cs = C * J;                        // stacked input channels
+  const uint32_t len = Hq * Wp + (kw > s ? kw - s : 0u);
+  const uint32_t outW = Hq * Wq;
+  const uint32_t OC = rp * c.out_c;                 // output channels packed by row
+  const uint32_t oc4 = OC * 4u;
   const uint32_t w_bytes = static_cast<uint32_t>(c.weight_bytes);
+  // PAD_TAIL pads the final output-channel tile in the compiler-produced weights.
+  const uint64_t wOC = (c.flags & 1u) && c.tile_cout
+      ? uint64_t((OC + c.tile_cout - 1u) / c.tile_cout) * c.tile_cout : OC;
+  if (c.weight_bytes != wOC * Cs * kw) {
+    uart_puts("[NPUV4Runtime] ERROR: HAS_CONV2D row stack weight size mismatch\r\n");
+    return NPUDriverStatus::ERROR_INVALID_ADDR;
+  }
   auto a64 = [](uint32_t v) { return (v + 63u) & ~63u; };
   uint32_t off = 0;
   const uint32_t in_off  = off; off = a64(off + Cs * len);
@@ -1574,30 +1589,17 @@ NPUDriverStatus NPUV4Runtime::triggerHasConvRowStack() {
   const uint32_t sc_off  = off; off = a64(off + oc4);
   const uint32_t sh_off  = off; off = a64(off + oc4);
   const uint32_t lut_off = off; off = a64(off + 256u);
-  const uint32_t out_off = off; off = a64(off + c.out_c * outW);
+  const uint32_t out_off = off; off = a64(off + OC * outW);
   if (off > FX1_HAS_WIN_SIZE) {
     uart_put_u32("[NPUV4Runtime] ERROR: HAS_CONV2D row stack needs window bytes=", off, "\r\n");
     return NPUDriverStatus::ERROR_UNSUPPORTED_OP;
   }
   uint8_t *win = reinterpret_cast<uint8_t *>(FX1_HAS_WIN_BASE);
 
-  // 1. Stage X' (border and tail = input zero point, which the folded bias expects).
+  // 1. Stage X'. Border, padded columns and tail use the input zero point expected by bias folding.
   const int izp = static_cast<int>(static_cast<int8_t>(c.input_zero_point));
-  int8_t *xs = reinterpret_cast<int8_t *>(win + in_off);
-  for (uint32_t ch = 0; ch < C; ++ch) {
-    const int8_t *src = has_in_ptr_ + static_cast<size_t>(ch) * H * W;
-    for (uint32_t ky = 0; ky < kh; ++ky) {
-      int8_t *d = xs + static_cast<size_t>(ch * kh + ky) * len;
-      for (uint32_t y = 0; y < OH; ++y, d += Wp) {
-        const int32_t r = static_cast<int32_t>(y + ky) - static_cast<int32_t>(pt);   // input row
-        if (r < 0 || r >= static_cast<int32_t>(H)) { std::memset(d, izp, Wp); continue; }
-        if (pl) std::memset(d, izp, pl);
-        std::memcpy(d + pl, src + static_cast<size_t>(r) * W, W);
-        if (pr) std::memset(d + pl + W, izp, pr);
-      }
-      if (kw > 1) std::memset(d, izp, kw - 1);   // tail: feeds discarded outputs only
-    }
-  }
+  fx1_stage_rowstack(reinterpret_cast<int8_t *>(win + in_off), has_in_ptr_, C, H, W,
+                     pt, pl, s, rp, J, Hq, Wp, len, izp);
   // 2. Weights and per-channel tables, verbatim.
   const uint8_t *wb = static_cast<const uint8_t *>(current_model_->weight_buffer);
   std::memcpy(win + w_off,  wb + c.weight_offset, w_bytes);
@@ -1616,18 +1618,20 @@ NPUDriverStatus NPUV4Runtime::triggerHasConvRowStack() {
   g.bias_addr = base + b_off;  g.scale_addr = base + sc_off; g.shift_addr = base + sh_off;
   g.lut_addr = base + lut_off;
   g.in_c = Cs;       g.in_h = 1u;  g.in_w = len;
-  g.out_c = c.out_c; g.out_h = 1u; g.out_w = outW;
-  g.kh = 1u; g.kw = kw; g.stride = 1u; g.pad = 0u;
+  g.out_c = OC;      g.out_h = 1u; g.out_w = outW;
+  g.kh = 1u; g.kw = kw; g.stride = s; g.pad = 0u;
   g.pad_t = g.pad_l = g.pad_b = g.pad_r = 0u; g.pad_value = 0;
   g.act_type = c.act_type;
   g.zp_out = c.output_zero_point;
-  g.flags = c.flags;
+  g.flags = c.flags & 0x0Fu;  // high nibble carries row packing, not HasNpuTop flags
   g.tile_cout = c.tile_cout; g.tile_h = c.tile_h; g.tile_w = c.tile_w;
   g.tile_cin = c.tile_cin;   g.y_used = c.y_used;
   uart_put_u32("[NPUV4Runtime] HAS_CONV2D rowstack cin=", Cs, "");
   uart_put_u32(" len=", len, "");
   uart_put_u32(" tile_cin=", c.tile_cin, "");
-  uart_put_u32(" cout=", c.out_c, "");
+  uart_put_u32(" cout=", OC, "");
+  uart_put_u32(" stride=", s, "");
+  uart_put_u32(" rowpack=", rp, "");
   uart_put_u32(" tile_w=", c.tile_w, "\r\n");
   const int rc = npu_has_gemm_conv(&g);
   if (rc <= 0) {
@@ -1635,12 +1639,15 @@ NPUDriverStatus NPUV4Runtime::triggerHasConvRowStack() {
     return NPUDriverStatus::ERROR_DEVICE_BUSY;
   }
 
-  // 4. [out_c][OH * Wp] -> [out_c][OH][OW]: drop the kw - 1 last columns of every row.
+  // 4. Unpack output channels/rows and drop unused columns from each computed row.
   const int8_t *o = reinterpret_cast<const int8_t *>(win + out_off);
-  for (uint32_t oc = 0; oc < c.out_c; ++oc)
-    for (uint32_t y = 0; y < OH; ++y)
-      std::memcpy(has_out_ptr_ + (static_cast<size_t>(oc) * OH + y) * OW,
-                  o + static_cast<size_t>(oc) * outW + static_cast<size_t>(y) * Wp, OW);
+  for (uint32_t oc = 0; oc < OC; ++oc)
+    for (uint32_t Y = 0; Y < Hq; ++Y) {
+      const uint32_t y = Y * rp + oc % rp;
+      if (y < OH)
+        std::memcpy(has_out_ptr_ + (static_cast<size_t>(oc / rp) * OH + y) * OW,
+                    o + static_cast<size_t>(oc) * Hq * Wq + static_cast<size_t>(Y) * Wq, OW);
+    }
   return NPUDriverStatus::OK;
 }
 

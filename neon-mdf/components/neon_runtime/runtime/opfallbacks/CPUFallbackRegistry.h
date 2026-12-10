@@ -70,6 +70,15 @@ public:
         entries_.push_back({id, fn});
     }
 
+    /// Replaces the function of `id` (or adds it). Called by a device's open() after static
+    /// initialisation to install an accelerated version over the portable one; deterministic,
+    /// unlike link order. Returns the previous function (nullptr if none).
+    NeonCPUFallbackFn overrideFallback(NeonCPUFallbackId id, NeonCPUFallbackFn fn) {
+        for (auto& e : entries_) if (e.id == id) { auto old = e.fn; e.fn = fn; return old; }
+        entries_.push_back({id, fn});
+        return nullptr;
+    }
+
     NeonCPUFallbackFn lookup(NeonCPUFallbackId id) const {
         for (const auto& e : entries_)
             if (e.id == id) return e.fn;

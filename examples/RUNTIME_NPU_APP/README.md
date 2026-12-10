@@ -1,163 +1,89 @@
-# RUNTIME_NPU_APP — chạy graph NEON trên VP_FX1_V2.0
+# Inference Runtime NPU trên VP_FX1_V3.0
 
-Ứng dụng này là nơi ghép firmware FreeRTOS, runtime SDK, NPU driver FX1 V2.0,
-Virtual Platform và artifact do compiler tạo. Graph `.nsm` được truyền cho VP
-riêng với ELF firmware; firmware không chứa model.
+`RUNTIME_NPU_APP` được cấu hình cho VP_FX1_V3.0. Ứng dụng được build bằng target FreeRTOS của SDK neon_mdf và adapter NPU VP_FX1_V3.0; `run_vp.py` khởi chạy binary `fx1_soc` được cung cấp tại `platform/virtual_platform/fx1/vp/bin/VP_FX1_V3.0/fx1_soc`. VP được lưu
+tại `platform/virtual_platform/fx1/` theo cấu trúc phiên bản của repo nguồn VP_FX1
 
-## Cấu trúc
+Phần triển khai runtime nằm trong `neon-mdf/components/neon_runtime`; adapter NPU nằm trong `neon-mdf/components/driver/runtime_npu/platform/FX1_V3.0`. Driver bare-metal tham chiếu của VP là `drivers/npu/fx1_npu.h`. Application phân tích  model được đóng gói trong `.nsm` bằng NEON graph
+runtime và gửi các phép toán qua adapter FX1_VP_V3.0 của SDK.
 
-```text
-examples/RUNTIME_NPU_APP/
-├── Makefile                         # cross-build firmware V2
-├── main.cpp                         # main(), tạo inferenceTask(), gọi Graph C API
-├── run.sh                           # build rồi chạy VP
-├── run_vp.py                        # gọi VP, lưu UART và dừng khi PASS/FAIL
-├── include/RuntimeInputProvider.h   # API tạo input int8 tổng hợp cho runtime
-├── src/RuntimeInputProvider.cpp     # Gaussian int8 tổng hợp, không có đường nhận ISP
-├── models/mobilenet_nano_qat_int8_nchw_native/
-│   └── mobilenet_nano_qat_int8.nsm  # graph NEONGRF, chứa cả 10 fragment
-├── firmware_support/FX1_V2.0/        # BSP/FreeRTOS ABI tối thiểu cho firmware V2
-├── platform/virtual_platform/fx1/vp/  # VP binaries, cấu hình, giấy phép và tài liệu
-└── build/FX1_V2_RUNTIME/            # artifact được tạo cục bộ khi build/run
-```
+Application liên kết NEON graph runtime và adapter FX1_VP_V3.0 của SDK, nhận file `.nsm` đã được biên dịch sẵn; host compiler không thuộc quá trình build SDK. Hiện tại NPU Runtime đang thực hiện bằng cách nhận một frame RGB888 đã được ISP tạo trước đó, sau đó được nhúng vào firmware ELF. Đã phát triển cơ chế bàn giao producer/consumer giữa ISP với NPU runtime nhưng hiện tại chưa áp dụng.
 
-Chỉ file `.nsm` graph là artifact compiler cần commit để chạy model này. Các
-manifest, fragment sidecar, MLIR/NPZ, compiler log và vectors đã bỏ vì runtime
-đọc fragment trực tiếp từ graph container; ứng dụng tự tạo input tổng hợp.
+## Yêu cầu tài nguyên
 
-Virtual Platform binaries, cấu hình, tài liệu và giấy phép nằm tại
-`examples/RUNTIME_NPU_APP/platform/virtual_platform/fx1/vp/`; backend NPU V2 nằm tại
-`neon-mdf/components/driver/runtime_npu/platform/FX1_V2.0/`. Ví dụ
-`FX1_FreeRTOS_Smoke` được dành riêng để smoke-test boot/FreeRTOS của VP V3.0.
+Model yêu cầu duy nhất 1 input `[1,3,640,640]`, thứ tự kênh RGB. 
+Runtiem thực hiện các bước:
 
-## Build và chạy
+1. Kiểm tra frame nguồn: `[1,640,640,3]`, layout NHWC, RGB uint8 và địa chỉ hợp lệ trong vùng `CDC_RAW_IN0`.
+2. Chuẩn hóa layout input: `dst[(c*640 + y)*640 + x] = src[y*row_stride + 3*x + c]`.
+3. ÁP dụng lượng tử hóa theo `.nsm`, trong trường hợp `/examples/RUNTIME_NPU_APP/models/yolov8n_full_integer_quant.nsm`:`q = pixel - 128`; model UINT8 scale `1.0`, zero point `0`.
+4. Bind DLTensor layout `[1,3,640,640]` vào input graph. Frame HWC lưu nguyên vẹn cho tới khi graph chạy xong và được giải phóng.
 
-Chỉ build firmware, không khởi chạy mô phỏng:
+## Memory map
 
-```bash
-cd /home/balv/workspace/neon_mdf
-make -C examples/RUNTIME_NPU_APP clean
-make -C examples/RUNTIME_NPU_APP -j"$(nproc)"
-```
+Bộ nhớ DRAM trên VP_FX1_V3.0 dung lượng 256 MiB bắt đầu tại `0x80000000` được phân vùng:
 
-Để build rồi chạy inference trên VP V2.0:
+| Vùng | Địa chỉ | Nội dung |
+|---|---:|---|
+| `CDC_FW` | `0x80000000-0x80FFFFFF` | FreeRTOS firmware và heap runtime. |
+| `CDC_RAW_IN0` | `0x81000000–0x817FFFFF` | ISP ghi frame RGB. |
+| `CDC_RAW_IN0` | `0x81800000–0x81FFFFFF` | Runtime chuẩn hóa frame RGB input. |
+| `CDC_NPU_OUT0` | `0x82000000–0x83FFFFFF` | Output tensor của graph. |
+| `CDC_VPU_OUT0` | `0x84000000–0x85FFFFFF` | Kênh truyền DMA phụ (dự phòng). |
+| `CDC_NPU_WGT0` | `0x86000000–0x87FFFFFF` | Bộ đệm đích nạp trọng số qua kênh DMA ch 0. |
+| `CDC_NPU_WORK0` | `0x88000000–0x8BFFFFFF` | Vùng nhớ làm việc chính của NPU. |
+| `FX1_HAS_WIN_BASE` | `0x8B000000-0x8BFFFFFF` | Cửa sổ trung chuyển HasNpuTop: Bố trí `[Padded Input][W][Bias][Scale][Shift][LUT][Output]`. |
+| `BLOB` | `0x8C000000–0x8EFFFFFF` | Model `.nsm` dùng bởi GraphLoader trong graph lifetime. |
+| `ARENA` | `0x8F000000–0x8FFFFFFF` | Tensor Arena: Không gian tái sử dụng bộ nhớ cho toàn bộ các tensor trung gian (`INTERNAL`). |
 
-```bash
-cd /home/balv/workspace/neon_mdf
-./examples/RUNTIME_NPU_APP/run.sh
-```
-
-Lệnh này chạy `vp_fx1_full_soc -c default.yaml --fw <ELF> --int-flash
-<model.nsm> --quantum 5000 --sim-ms 20000000`. Có thể đổi giới hạn mô phỏng
-bằng `VP_QUANTUM` và `VP_SIM_MS`. Toolchain mặc định dò `riscv-none-elf-*`
-trong `PATH`, sau đó dùng xPack tại `$HOME/tools/riscv`.
-
-Runner ghi log tại
-`examples/RUNTIME_NPU_APP/build/FX1_V2_RUNTIME/vp_neon_graph.log`. Các marker
-mong đợi:
+## FLow end to end
 
 ```text
-[NEON_E2E] MDF runtime firmware booted
-[NEON_E2E] VP_FX1_V2.0 graph inference start
-[NEON_E2E] INPUT_READY addr=0x81000000 layout=NCHW shape=[1,3,32,32] dtype=int8 bytes=3072 hash=...
-[NEON_E2E] FRAGMENT_BEGIN index=0
-...
-[NEON_E2E] FRAGMENT_END index=9 status=0 bytes=2
-[NEON_E2E] OUTPUT_OK addr=0x82000000 bytes=2 values=... hash=...
-[NEON_E2E] PASS (graph execution completed; no golden comparison for synthetic input)
+Host runner (`run_vp.py`)
+  ├─ fx1_soc --fw runtime_npu_app.elf
+  │    ├─ firmware tại 0x80000000
+  │    ├─ frame RGB888 do ISP tạo tại CDC_RAW_IN0 0x81000000
+  │    └─ model .nsm tại BLOB 0x8C000000
+       │
+       ▼
+Firmware FreeRTOS trên FX1 V3 (`main.cpp`)
+  ├─ đọc frame RGB888 640x640x3 đã được ELF nạp sẵn tại 0x81000000
+  ├─ RuntimePreprocess chuyển RGB NHWC sang input NCHW của model tại 0x81800000
+  └─ NeonGraphRun thực thi từng fragment; output được ghi vào CDC_NPU_OUT0,
+     bắt đầu tại 0x82000000
 ```
 
-Khi thành công, runner xác nhận đủ 10 fragment kết thúc với `status=0`, kiểm
-hash output UART rồi ghi hai byte output nhận được vào
-`build/FX1_V2_RUNTIME/output.bin`; giá trị int8 và hash nằm trong
-`output_int8.txt`. Các file này nằm dưới `build/`, được ignore và không cần
-commit. Firmware ghi output trực tiếp tại `0x82000000` trước khi gửi giá trị
-qua UART. `PASS` xác nhận graph chạy hết và output khác sentinel; input tổng
-hợp không được so với golden output. Thời gian mô phỏng có thể dài.
+Mặc định, `RUNTIME_INPUT_RGB` trỏ tới `vp_neon/result/runtime_input_rgb888.bin`, frame RGB 1.228.800 byte đã được tạo từ luồng ISP. Khi build, frame được đưa vào một ELF segment tại `0x81000000`. Hiện trạng, VP không nạp RAW tại `0x90000000` và firmware không khởi động ISP, chỉ hướng tới tích hợp NPU Runtime và xử lý frame có nguồn gốc từ ISP, đã phát triển cơ chế đồng bộ producer/consumer nhưng chưa thực hiện tại phase này.
 
-## Input tổng hợp hiện tại
+Model được nhúng trực tiếp trong ELF dưới dạng load segment tại `BLOB` (`0x8C000000`). VP nạp model vào DDR cùng firmware khi xử lý `--fw`.
 
-Graph `.nsm` chứa metadata tensor; model này có input shape `[1,3,32,32]`,
-layout NCHW, dtype int8 và input scale `0.006742109...`. Mặc định
-`RuntimeNpuAppPrepareInput()` sinh 3,072 số
-int8 giả ngẫu nhiên theo phân phối Gaussian rời rạc gần đúng, mean 0 và độ lệch
-chuẩn khoảng 41 mức lượng tử (xấp xỉ 0.276 ở miền thực theo input scale), rồi
-ghi trực tiếp vào `CDC_RAW_IN0 = 0x81000000`. Seed mặc định `0x4E454F4E`
-(`"NEON"`) giúp lặp lại cùng input khi chạy lại VP. Đây là input thử nghiệm,
-không phải frame camera hoặc vector golden. Output int8 shape `[1,2]` được ghi
-vào `CDC_ISP_OUT0 = 0x82000000`.
-Ứng dụng hiện không có API nhận frame hoặc kết nối với ISP; input luôn được tạo
-trực tiếp tại `CDC_RAW_IN0` trước khi gọi `NeonGraphRun()`.
+## Build and Test
 
-## Chạy từng bước
+Chỉ build firmware, không chạy inference:
+```bash
+cd fx1-fu3/examples/RUNTIME_NPU_APP
+cmake --preset FX1_V3 \
+  -DNEON_MODEL_NSM=fx1-fu3/examples/RUNTIME_NPU_APP/models/yolov8n_full_integer_quant.nsm \
+  -DRUNTIME_INPUT_RGB=vp_neon/result/runtime_input_rgb888.bin
+cmake --build --preset FX1_V3 --target runtime_npu_app
+```
 
-Từ thư mục SDK:
+File ELF được tạo tại `build/FX1_V3_RUNTIME/runtime_npu_app.elf`. Linker đặt `.runtime_input_rgb` tại `0x81000000` và `.model_blob` tại `0x8C000000` `embed_runtime_input.py` yêu cầu dữ liệu đầu vào đúng kích thước 640x640x3 byte; linker cũng kiểm tra giới hạn của input và BLOB model 48 MiB.
+
+## Inference
+
+Build firmware và chạy inference trên Virtuall Platform:
+```bash
+cd fx1-fu3/examples/RUNTIME_NPU_APP
+cmake --build --preset FX1_V3 --target run
+```
+
+`run_vp.py` khởi chạy binary VP_FX1_V3.0 `fx1_soc` với tham số `--fw`; firmware, frame RGB và model được nạp từ các ELF segment. UART log và VP log trong `build/FX1_V3_RUNTIME/vp/`. Khi hoàn thành, log báo `PASS`, `FRAGMENT_END` thành công cho mỗi fragment của graph và `OUTPUT_OK`.
 
 ```bash
-cd /home/balv/workspace/neon_mdf
+cmake --build --preset FX1_V3 --target clean
 ```
 
-1. Xác nhận graph đầu vào có tồn tại và là container `NEONGRF`:
+## Trạng thái
 
-   ```bash
-   test -s examples/RUNTIME_NPU_APP/models/mobilenet_nano_qat_int8_nchw_native/mobilenet_nano_qat_int8.nsm
-   head -c 7 examples/RUNTIME_NPU_APP/models/mobilenet_nano_qat_int8_nchw_native/mobilenet_nano_qat_int8.nsm
-   ```
-
-   Hợp đồng input của model này là NCHW `[1,3,32,32]`, int8, 3,072 byte.
-   Graph container tự chứa cả 10 fragment; không cần thư mục sidecar.
-2. Build firmware (không chạy VP):
-
-   ```bash
-   make -C examples/RUNTIME_NPU_APP clean
-   make -C examples/RUNTIME_NPU_APP -j"$(nproc)"
-   ```
-
-   ELF tạo tại `examples/RUNTIME_NPU_APP/build/FX1_V2_RUNTIME/neon_graph_vp_v2.elf`.
-   File `.nsm` vẫn là input riêng, không nằm trong firmware.
-3. Build rồi khởi chạy VP V2 và inference:
-
-   ```bash
-   ./examples/RUNTIME_NPU_APP/run.sh
-   ```
-
-   Runner truyền ELF và `.nsm` riêng cho `vp_fx1_full_soc`. Firmware chép model
-   từ IFLASH `0x04000000` sang BLOB `0x8C000000`, sinh input trực tiếp ở
-   `0x81000000`, rồi gọi `NeonGraphRun()`.
-4. Theo dõi UART trong terminal. `FRAGMENT_BEGIN`/`FRAGMENT_END` phải lần lượt
-   đi từ index 0 đến 9; mỗi `FRAGMENT_END` có `status=0`. Sau đó cần thấy
-   `OUTPUT_OK` tại `0x82000000` và `PASS`.
-5. Đọc kết quả host-side:
-
-   ```bash
-   cat examples/RUNTIME_NPU_APP/build/FX1_V2_RUNTIME/output_int8.txt
-   od -An -t d1 examples/RUNTIME_NPU_APP/build/FX1_V2_RUNTIME/output.bin
-   ```
-
-   `output.bin` là hai byte int8 được khôi phục từ output UART; firmware đã
-   ghi cùng hai byte đó tại địa chỉ DDR `0x82000000` trước khi báo thành công.
-
-Có thể chỉnh thời lượng/quantum VP bằng `VP_SIM_MS` và `VP_QUANTUM`, ví dụ
-`VP_SIM_MS=20000000 VP_QUANTUM=5000 ./examples/RUNTIME_NPU_APP/run.sh`.
-
-## Lần chạy model
-
-1. `Makefile` cross-compile `main.cpp`, `RuntimeInputProvider.cpp`, runtime,
-   fallback CPU, NPU V2 graph adapter, FreeRTOS và BSP thành
-   `build/FX1_V2_RUNTIME/neon_graph_vp_v2.elf`.
-2. Runner truyền ELF và file `.nsm` riêng cho `vp_fx1_full_soc`. VP đặt model
-   ngoài ELF tại IFLASH `0x04000000`; `inferenceTask()` kiểm tra magic/size
-   rồi chép model vào vùng BLOB DDR `0x8C000000` trước khi gọi parser.
-3. `main()` trong `main.cpp` khởi tạo PLIC/UART, tạo `inferenceTask` rồi bật
-   scheduler FreeRTOS.
-4. Task tạo input/output, gọi `NPUV4Runtime::open()`, rồi lần lượt gọi
-   `NeonGraphLoad()`, `NeonGraphGetInfo()`, `NeonGraphPrepare()` và
-   `NeonGraphRun()`.
-5. `GraphRunner` xử lý từng fragment trong graph; `ModelLoader` đọc payload
-   NEONNSM từ container, `OperandBinder` gắn tensor và `Executor` dispatch opcode
-   qua adapter NPU V2 hoặc CPU fallback.
-6. Ứng dụng kiểm tra output sentinel, in địa chỉ/hash qua UART, rồi runner lưu
-   log và kết thúc tiến trình VP khi gặp PASS/FAIL.
-
-Xem [`components/neon_runtime/README.md`](../../neon-mdf/components/neon_runtime/README.md)
-để biết ranh giới runtime/driver, bản đồ bộ nhớ, file gọi và các giới hạn tích hợp.
+Hiện trạng hướng tới kiểm tra NPU Runtime độc lập, dùng frame RGB do ISP cung cấp và được nhúng vào ELF. Chưa xác minh tích hợp producer/consumer trực tiếp giữa ISP với NPU Runtime. Đã chạy hoàn tất đầy đủ 148 fragment, không có yêu cầu bị từ chối hoặc timeout.
+Hiện tại Compiler cung cấp Model có target_device cho `VP_FX1_V2.0`.

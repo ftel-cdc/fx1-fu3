@@ -13,6 +13,11 @@
 #include <cstring>
 #include <string>
 
+static_assert(NEON_PAYLOAD_META == NEON_GRAPH_PAYLOAD_META && NEON_PAYLOAD_PROGRAM == NEON_GRAPH_PAYLOAD_PROGRAM &&
+              NEON_PAYLOAD_CONST == NEON_GRAPH_PAYLOAD_CONST &&
+              NEON_PAYLOAD_BEFORE_FIRST_FRAGMENT == NEON_GRAPH_NO_FRAGMENT,
+              "C ABI payload constants mirror runtime/graph/NPUGraph.h");
+
 namespace {
 
 char g_err[256] = "";
@@ -81,6 +86,8 @@ struct NeonGraph {
   MeasuredProfiler* profiler = nullptr;
   DMAProfiler*      dma_profiler = nullptr;
   bool              prepared = false;
+  NeonPayloadReleaseCallback release_cb = nullptr;
+  void*             release_user = nullptr;
 };
 
 extern "C" {
@@ -148,6 +155,8 @@ int NeonGraphPrepare(NeonGraphHandle h, const NeonGraphMemory* mem) {
   cfg.observer      = h->observer.active() ? &h->observer : nullptr;
   cfg.heap_mark     = mem->heap_mark;
   cfg.heap_release  = mem->heap_release;
+  cfg.release_payload = h->release_cb;
+  cfg.release_user    = h->release_user;
   if (!h->runner)
     h->runner = new GraphRunner(h->graph, h->platform.target, h->platform.component, h->platform.driver);
   const NPUDriverStatus st = h->runner->prepare(cfg);
@@ -178,6 +187,25 @@ int NeonGraphRun(NeonGraphHandle h, const DLTensor* const* inputs, int32_t num_i
                                             out_ptrs, static_cast<uint32_t>(num_outputs));
   g_status = static_cast<int32_t>(st);
   return st == NPUDriverStatus::OK ? 0 : fail("GraphRunner::run failed");
+}
+
+int NeonGraphSetPayloadRelease(NeonGraphHandle h, NeonPayloadReleaseCallback cb, void* user) {
+  if (!h) return fail("NeonGraphSetPayloadRelease: NULL handle");
+  if (h->prepared) return fail("NeonGraphSetPayloadRelease: call before NeonGraphPrepare");
+  h->release_cb = cb;
+  h->release_user = user;
+  return 0;
+}
+
+int NeonGraphGetPayloadInfo(NeonGraphHandle h, NeonPayloadInfo* info) {
+  if (!h || !info) return fail("NeonGraphGetPayloadInfo: NULL argument");
+  if (info->struct_size < sizeof(NeonPayloadInfo)) return fail("NeonGraphGetPayloadInfo: struct_size too small");
+  const NPUGraph* g = h->graph;
+  info->num_blocks     = static_cast<uint32_t>(g->payloads.size());
+  info->payload_bytes  = g->payload_bytes;
+  info->released_bytes = h->runner ? h->runner->releasedPayloadBytes() : 0;
+  info->resident_bytes = g->payload_bytes - info->released_bytes;
+  return 0;
 }
 
 void NeonGraphFree(NeonGraphHandle h) {

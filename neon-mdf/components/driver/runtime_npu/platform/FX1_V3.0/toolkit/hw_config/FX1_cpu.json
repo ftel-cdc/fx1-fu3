@@ -1,0 +1,48 @@
+{
+    "CPU_name": "Cortex-M55 / RISC-V 32-bit (CDC-VP)",
+    "architecture": "RISC-V RV32 / ARM Cortex-M55",
+    "NPU_memory_tiers": 1,
+    "comment_memory_tiers": "FX1 (SAURIA V4.6) has a single on-chip SRAM tier (SRAM A 158 KiB = 2x79, B 162 KiB = 2x81, C 192 KiB = 2x96) directly in front of the 32x32 systolic array; see neon_studio/third_party/fx1/vp/doc/VP_FX1_V2.0/NPU_V4.6_INTEGRATION.md 'Built Instance'. The compiler tiles MEM -> SRAM -> accelerator. Byte sizes are read from FX1_acc.json memory_layout (single source of truth). CPU caches are not a tiling level.",
+    "ITCM_size": 256,
+    "DTCM_size": 256,
+    "SRAM_bank_size": 2048,
+    "modes": {
+        "cdc_compat": {
+            "description": "CDC Compatibility Mode (MMIO at 0x10230000)",
+            "npu_base": "0x10200000",
+            "npu_wrapper_base": "0x10230000",
+            "irq": 17
+        },
+        "rich_instruction": {
+            "description": "Native Rich Instruction Interface Mode (0x10210300..0x10210460)",
+            "npu_base": "0x10200000",
+            "npu_rich_base": "0x10210300",
+            "npu_work_base": "0x88000000",
+            "irq": 17
+        }
+    },
+    "memory_map": {
+        "CDC_NPU0_BASE": "0x10200000",
+        "CDC_RAM0_BASE": "0x80000000",
+        "CDC_FW_BASE": "0x80000000",
+        "CDC_RAW_IN0_BASE": "0x81000000",
+        "CDC_ISP_OUT0_BASE": "0x82000000",
+        "CDC_NPU_WORK0_BASE": "0x88000000",
+        "CDC_NPU_WRAPPER_BASE": "0x10230000",
+        "CDC_NPU_RICH_BASE": "0x10210300",
+        "ITCM_BASE": "0x00000000",
+        "DTCM_BASE": "0x20000000",
+        "SRAM0_BASE": "0x21000000",
+        "SRAM1_BASE": "0x21200000",
+        "SRAM2_BASE": "0x21400000",
+        "SRAM3_BASE": "0x21600000",
+        "DRAM_BASE": "0x80000000",
+        "DMA350_BASE": "0x48100000",
+        "NPU_BASE": "0x48102000"
+    },
+    "irq_map": {
+        "IRQ_NPU_PLIC": 17,
+        "IRQ_NPU_FVP": 56,
+        "IRQ_DMA350": 59
+    }
+}

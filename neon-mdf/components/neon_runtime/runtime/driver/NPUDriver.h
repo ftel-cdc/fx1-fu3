@@ -163,11 +163,6 @@ public:
         return NPUDriverStatus::OK;
     }
 
-    // Drivers that can stage weights at the first instruction that consumes
-    // WGT memory may defer ModelLoader's eager upload. Other drivers retain
-    // the legacy eager behavior.
-    virtual bool deferWeightUploadToFirstUse() const { return false; }
-
     // Called after the fragment's last op (also on failure).
     virtual void endFragment() {}
 

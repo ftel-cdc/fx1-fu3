@@ -2,3 +2,7 @@
 	path = VP
 	url = git@github.com:duyphan95z/fx1.git
 	branch = dev
+[submodule "examples/RUNTIME_NPU_APP/platform/virtual_platform/fx1"]
+	path = examples/RUNTIME_NPU_APP/platform/virtual_platform/fx1
+	url = git@github.com:duyphan95z/fx1.git
+	branch = dev

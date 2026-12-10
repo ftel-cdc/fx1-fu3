@@ -17,7 +17,10 @@ set(_neon_runtime_root "${CMAKE_CURRENT_SOURCE_DIR}")
 
 add_library(neon_mdf_neon_runtime STATIC
   runtime/loader/ModelLoader.cpp
+  runtime/loader/VCoreValidate.cpp
   runtime/executor/Executor.cpp
+  runtime/executor/VCoreKernelRegistry.cpp
+  runtime/executor/VCoreScheduler.cpp
   runtime/graph/GraphLoader.cpp
   runtime/graph/ArenaPlanner.cpp
   runtime/graph/GraphRunner.cpp
@@ -104,6 +107,6 @@ target_link_libraries(neon_mdf_neon_fallbacks PUBLIC
   m
 )
 
-# The graph adapter for VP_FX1_V2.0 is compiled by the standalone
-# examples/RUNTIME_NPU_APP/Makefile with its matching BSP and VP ABI. The SDK's
-# normal FX1/FX1_VP CMake target describes V3.0 and does not select that backend.
+# The FX1 V3.0 graph adapter is an explicit application dependency under
+# components/driver/runtime_npu; the generic graph runtime does not select a
+# Virtual Platform or NPU backend on its own.

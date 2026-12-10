@@ -43,6 +43,7 @@
 #include "../loader/NPUModel.h"
 #include "../driver/NPUDriver.h"
 #include "../../core/NPUComponent.h"
+#include "VCoreScheduler.h"
 
 // Profiler hooks — optional, may be nullptr
 #include "../../analyse/MeasuredProfiler.h"
@@ -123,12 +124,22 @@ public:
     // NPUDriver calls run()/dispatchOp() already use — no interface change.
     NPUDriverStatus runDoubleBuffering(const void* input, void* output);
 
+    // ── Vector-core task control (VCORE_*, ISA 1.23) ─────────────────────
+    // Serial = every launch runs at once; Overlap = launches run while the NPU / DMA is busy
+    // (see VCoreScheduler.h). Default: defaultVCoreMode().
+    void setVCoreMode(VCoreMode m) { vcore_.setMode(m); }
+    const VCoreStats& vcoreStats() const { return vcore_.stats(); }
+
 private:
     NPUModel*             model_;
     const NPUComponent*  npu_component_;
     NPUDriver*         npu_driver_;
     MeasuredProfiler*      profiler_;
     DMAProfiler*          dma_profiler_;
+    VCoreScheduler        vcore_;
+
+    // true when the model contains any VCORE_* op (paths without vector-core support refuse it).
+    static bool hasVCoreOps(const NPUModel* model);
 
     // ── Internal single-model steps ──────────────────────────────────────
 

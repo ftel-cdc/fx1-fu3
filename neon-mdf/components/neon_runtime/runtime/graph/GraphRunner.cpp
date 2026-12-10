@@ -18,6 +18,10 @@ NPUDriverStatus GraphRunner::prepare(const GraphRunConfig& cfg) {
         uart_put_u32(" have ", (uint32_t)cfg.scratch_bytes, "\r\n");
         return NPUDriverStatus::ERROR_INVALID_ADDR;
     }
+    if (cfg.release_payload && g_->release_first.size() != g_->fragments.size() + 2) {
+        uart_puts("[GraphRunner] ERROR: payload release requested but the graph has no payload plan\r\n");
+        return NPUDriverStatus::ERROR_INVALID_ADDR;
+    }
     prepared_ = true;
     return NPUDriverStatus::OK;
 }
@@ -54,8 +58,16 @@ NPUDriverStatus GraphRunner::run(const void* const* inputs, uint32_t num_inputs,
     }
     for (uint32_t i = 0; i < num_inputs; ++i)  if (!inputs[i])  return NPUDriverStatus::ERROR_INVALID_ADDR;
     for (uint32_t i = 0; i < num_outputs; ++i) if (!outputs[i]) return NPUDriverStatus::ERROR_INVALID_ADDR;
+    if (consumed_) {
+        uart_puts("[GraphRunner] ERROR: a previous run released the model payloads; reload the graph\r\n");
+        return NPUDriverStatus::ERROR_INVALID_ADDR;
+    }
     inputs_  = inputs;
     outputs_ = outputs;
+    if (cfg_.release_payload) {
+        consumed_ = true;
+        releaseGroup(0, NEON_GRAPH_NO_FRAGMENT);                // META, never-read constants
+    }
     for (uint32_t i = 0; i < g_->fragments.size(); ++i) {
         const NPUDriverStatus st = runFragment(i);
         if (st != NPUDriverStatus::OK) {
@@ -63,8 +75,19 @@ NPUDriverStatus GraphRunner::run(const void* const* inputs, uint32_t num_inputs,
             uart_put_u32(" failed, status=", (uint32_t)st, "\r\n");
             return st;
         }
+        releaseGroup(i + 1, i);                                  // blocks whose last reader was i
     }
     return NPUDriverStatus::OK;
+}
+
+void GraphRunner::releaseGroup(uint32_t grp, uint32_t after_fragment) {
+    if (!cfg_.release_payload) return;
+    for (uint32_t i = g_->release_first[grp]; i < g_->release_first[grp + 1]; ++i) {
+        const GraphPayload& p = g_->payloads[i];
+        cfg_.release_payload(cfg_.release_user, after_fragment, p.kind,
+                             g_->model_base + p.offset, (size_t)p.size);
+        released_bytes_ += p.size;
+    }
 }
 
 NPUDriverStatus GraphRunner::runFragment(uint32_t idx) {
@@ -82,8 +105,7 @@ NPUDriverStatus GraphRunner::runFragment(uint32_t idx) {
     const uintptr_t mark = cfg_.heap_mark ? cfg_.heap_mark() : 0;
     NPUModel* m = ModelLoader::loadFromMemory(f.nsm, f.nsm_size, target_, driver_,
                                               cfg_.scratch, cfg_.scratch_bytes,
-                                              nullptr, 0, f.num_inputs,
-                                              !driver_->deferWeightUploadToFirstUse());
+                                              nullptr, 0, f.num_inputs);
     if (!m) {
         if (cfg_.heap_release) cfg_.heap_release(mark);
         return NPUDriverStatus::ERROR_INVALID_ADDR;

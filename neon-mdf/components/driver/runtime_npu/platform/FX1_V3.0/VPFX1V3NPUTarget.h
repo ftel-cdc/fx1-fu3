@@ -1,0 +1,97 @@
+#pragma once
+
+#include "core/DeviceTarget.h"
+#include "core/NPUComponent.h"
+#include "core/NPU_ISA.h"
+#include <cstddef>
+#include <cstdint>
+
+namespace vp_fx1_v3 {
+
+// V4.7 SRAM banking — three physically separate buffers with independent
+constexpr size_t kSramABytes       = 161792u;   // 158 KiB — IFmap  (5056 x 32 B)
+constexpr size_t kSramBBytes       = 165888u;   // 162 KiB — weight (5184 x 32 B)
+constexpr size_t kSramCBytes       = 196608u;   // 192 KiB — psum   (1536 x 128 B)
+constexpr size_t kSramScratchBytes =  49152u;   //  48 KiB — RE/LUT, host-invisible
+constexpr size_t kSramTotalBytes   = kSramABytes + kSramBBytes + kSramCBytes + kSramScratchBytes;
+static_assert(kSramTotalBytes == 573440u, "V4.7 total SRAM must be 560 KiB");
+
+inline NPUHWSpecs makeVPFX1V3Specs() {
+    NPUHWSpecs specs{};
+
+    // --- Architecture: 32x32 output-stationary systolic array ---
+    specs.arch_type            = NPUArchType::SYSTOLIC_ARRAY;
+    specs.dataflow             = NPUDataflow::OUTPUT_STATIONARY;
+    specs.matrix_block.arch    = NPUArchType::SYSTOLIC_ARRAY;
+    specs.matrix_block.sa.rows = 32;
+    specs.matrix_block.sa.cols = 32;          // 1024 MACs/cycle
+
+    // --- Compute ---
+    // 1024 MACs x 2 ops x 800 MHz = 1.6384 TOPS
+    specs.clock_mhz            = 800.0f;      // 1.25 ns period
+    specs.peak_tops            = 1.6384f;
+    specs.peak_tops_fp32       = 0.0f;        // V4.5 instance is int8/int8/int32 — no FP path
+    specs.num_cores            = 1;
+    specs.max_concurrent_models = 1;
+
+    // --- On-chip SRAM: three physically separate buffers ---
+    specs.sram_size_bytes      = 573440u;     // 560 KiB total
+    specs.sram_bandwidth_gbps  = 32.0f;
+
+    // --- Off-chip DRAM ---
+    specs.dram_bandwidth_gbps  = 2.0f;
+
+    // --- DMA ---
+    specs.num_dma_channels     = 1;
+    specs.dma_burst_bytes      = 64u;
+
+    // --- Precisions ---
+    specs.supports_float32     = false;
+    specs.supports_int8        = true;
+    specs.supports_int4        = false;
+    specs.supports_int16       = false;
+
+    return specs;
+}
+
+}
+
+class VPFX1V3Target : public DeviceTarget {
+public:
+    const char* getName() const override { return "VP_FX1_V2.0"; }
+    const char* getDescription() const override {
+        return "VP_FX1_V2.0 SAURIA NPU v4 Hardware Target";
+    }
+};
+
+class VPFX1V3NPUTarget : public VPFX1V3Target, public NPUComponent {
+public:
+    NPUHWSpecs getNPUSpecs() const override { return vp_fx1_v3::makeVPFX1V3Specs(); }
+
+    size_t getSRAMBudget(SramClass c) const override {
+        switch (c) {
+        case SramClass::ACTIVATION: return vp_fx1_v3::kSramABytes;   // 158 KiB
+        case SramClass::WEIGHT:     return vp_fx1_v3::kSramBBytes;   // 162 KiB
+        case SramClass::PSUM:       return vp_fx1_v3::kSramCBytes;   // 192 KiB
+        }
+        return vp_fx1_v3::kSramTotalBytes;
+    }
+
+    // Compile-time mirror of what the runtime can encode natively. Anything not
+    // listed executes on the RISC-V core through runtime/opfallbacks/.
+    bool supportsOp(NeonOpcode op) const override {
+        switch (op) {
+        case NeonOpcode::CONV2D:      // native / GEMM_FUSED
+        case NeonOpcode::FC:          // native / GEMM_FUSED (M = 1)
+        case NeonOpcode::ADD:         // ELEM_WISE mode 0
+        case NeonOpcode::MAXPOOL:     // ELEM_WISE mode 1
+        case NeonOpcode::MUL:         // ELEM_WISE mode 2  (new in V4.5)
+        case NeonOpcode::SET_NSPLIT:
+        case NeonOpcode::DMA_READ:
+        case NeonOpcode::DMA_WRITE:
+            return true;
+        default:
+            return false;             // SOFTMAX, LAYERNORM, DEPTHWISE_CONV, ...
+        }
+    }
+};

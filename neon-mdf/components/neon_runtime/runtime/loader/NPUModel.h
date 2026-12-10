@@ -45,7 +45,7 @@ struct WeightBlob {
     void*     data;             // raw weight bytes (quantized)
     size_t    size_bytes;
     NeonDtype dtype;
-    mutable bool on_device;     // true khi nội dung blob này đang được staging trên device
+    bool      on_device;        // true nếu đã DMA lên SRAM của device
 };
 
 // ============================================================
@@ -161,7 +161,7 @@ struct NPUModel {
     // Contiguous buffer chứa tất cả weight data
     void*   weight_buffer       = nullptr;
     size_t  weight_buffer_size  = 0;
-    mutable bool weights_on_device = false; // true khi buffer weights đã được staging đầy đủ
+    bool    weights_on_device   = false;    // true sau khi DMA upload xong
     bool    is_static_weight    = false;
 
     // --- Memory plan ---

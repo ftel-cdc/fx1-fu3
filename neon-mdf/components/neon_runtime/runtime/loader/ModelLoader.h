@@ -47,7 +47,6 @@ public:
                           NPUDriver*        npu_driver  = nullptr);
 
     // Load .nsm directly from memory buffer (no file I/O). Supports static scratch and weight buffers.
-    // eager_upload_weights=false lets a capable driver stage only on first use.
     static NPUModel* loadFromMemory(const uint8_t*       buffer,
                                     size_t               size,
                                     const DeviceTarget*  device_target,
@@ -56,8 +55,7 @@ public:
                                     size_t               static_scratch_size = 0,
                                     void*                static_weight       = nullptr,
                                     size_t               static_weight_size  = 0,
-                                    uint32_t             num_inputs          = 0,
-                                    bool                 eager_upload_weights = true);
+                                    uint32_t             num_inputs          = 0);
 
     // Release all memory allocated by load()
     static void unload(NPUModel* model);
@@ -121,9 +119,7 @@ private:
     static bool allocScratchBuffer(NPUModel* model,
                                    void* static_scratch = nullptr,
                                    size_t static_scratch_size = 0);
-    // Standalone .nsm execution stages I/O through its scratch allocation;
-    // graph fragments bind I/O to arena tensors later through OperandBinder.
-    static bool assignTensorPtrs  (NPUModel* model, bool keep_io_unbound);
+    static bool assignTensorPtrs  (NPUModel* model);
     static bool uploadWeights     (NPUModel* model, NPUDriver* npu_driver);
 };
 

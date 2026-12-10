@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include "fx1/fx1_memory_map.h"
 
 // ============================================================
 // FX1 SAURIA V4.4 Hardware MMIO Registers Map
@@ -269,6 +270,5 @@
  * model blob (0x8C000000). 0x8B000000..0x8BFFFFFF is the unused top 16 MiB of
  * CDC_NPU_WORK0 (native scratch at its bottom, rich im2col staging at 0x8A000000).
  * Contents are transient: staged and consumed within one HAS_CONV2D. */
-#define FX1_HAS_WIN_BASE   0x8B000000UL
-#define FX1_HAS_WIN_SIZE   0x01000000UL
+/* FX1_HAS_WIN_BASE/SIZE come from the shared FX1 memory map. */
 

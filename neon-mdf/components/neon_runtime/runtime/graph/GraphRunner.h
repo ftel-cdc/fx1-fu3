@@ -34,6 +34,17 @@ struct GraphRunConfig {
     // the fragment's heap is reclaimed. Leave null on platforms with a real free().
     uintptr_t (*heap_mark)()             = nullptr;
     void      (*heap_release)(uintptr_t) = nullptr;
+    // Opt-in weight release (PLAN_RUNTIME_WEIGHT_RELEASE.md). When set, run() hands every payload
+    // block of the model buffer (NPUGraph::payloads) to this callback exactly once, as soon as the
+    // last fragment that reads it has finished: META before fragment 0, a fragment's program
+    // (weights, bias, tables) right after that fragment, a CONST after its last reader. The
+    // platform owns those bytes again and may reuse or free them. `after_fragment` is the fragment
+    // index, NEON_GRAPH_NO_FRAGMENT for blocks released before fragment 0; `kind` is a
+    // NEON_GRAPH_PAYLOAD_* value. A graph that released payloads cannot run again: reload it.
+    // Called after heap_release(), so the callback must not allocate from the runtime heap.
+    void (*release_payload)(void* user, uint32_t after_fragment, uint32_t kind,
+                            const uint8_t* ptr, size_t bytes) = nullptr;
+    void* release_user = nullptr;
 };
 
 class GraphRunner {
@@ -50,9 +61,14 @@ public:
     NPUDriverStatus run(const void* const* inputs, uint32_t num_inputs,
                         void* const* outputs, uint32_t num_outputs);
 
+    // Payload release accounting (bytes of NPUGraph::payloads not yet handed back / handed back).
+    uint64_t residentPayloadBytes() const { return g_ ? g_->payload_bytes - released_bytes_ : 0; }
+    uint64_t releasedPayloadBytes() const { return released_bytes_; }
+
 private:
     uint8_t* tensorAddress(uint32_t tensor_id) const;
     NPUDriverStatus runFragment(uint32_t idx);
+    void releaseGroup(uint32_t group, uint32_t after_fragment);
 
     const NPUGraph*     g_;
     const DeviceTarget* target_;
@@ -62,6 +78,8 @@ private:
     bool                prepared_ = false;
     const void* const*  inputs_   = nullptr;
     void* const*        outputs_  = nullptr;
+    bool                consumed_ = false;   // a run released payloads; the graph must be reloaded
+    uint64_t            released_bytes_ = 0;
 };
 
 } // extern "C++"
