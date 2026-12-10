@@ -208,7 +208,7 @@ user in this repository.
 |---|---|
 | FX1 FPGA H.264 images (`FX1/hw/fpga`, `FX1_H264_REAL` + `FX1_DDR4`) | yes, registers `0x0830_0000`, DMA = CPU addresses, no IRQ, no CLINT/PLIC (so no FreeRTOS), firmware in the 64 KiB ISRAM |
 | `FX1_FPGA` target (fx1_v2_fpga Ethernet image) | no encoder, no DDR |
-| `FX1_FPGA_CAM` target (fx1_v2_fpga camera image `Xmipi_Fisp_Fh264_Feth_1210`: FOX ISP + H.264 2.5.4 at 190 MHz + MAC, DDR4 at `0x8000_0000`) | yes, same registers and DMA view; no PLIC/timer (bare metal); `examples/NET_CAM_STREAM` |
+| `FX1_FPGA_CAM` target (fx1_v2_fpga camera image `Xmipi_Fisp_Fh264_Feth_1210`: FOX ISP + H.264 2.5.4 at 190 MHz + MAC, DDR4 at `0x8000_0000`) | yes, same registers and DMA view; no PLIC/timer (bare metal); `examples/NET_CAM_H264` |
 | `FX1` / `FX1_VP` (VP_FX1_V3.0) | no encoder model; `FX1_H264_H265_CSR_BASE` (`0x1102_0000`) and PLIC source 5 are reserved; accessing the window traps |
 
 So today no platform has the encoder together with Ethernet and FreeRTOS; see
@@ -220,7 +220,7 @@ Added in the Neon tree (not in the SDK): `h264enc_split_chunk()` cuts one activa
 NAL units **in place** and restores the 3 header bytes WA1 loses as a `prefix`, deciding each boundary
 from the chunk's own tail, so no chunk is held back and nothing is copied. Use it with
 `neon_video_enc_encode_frame()` without an output callback when the stream goes out by DMA (RTP:
-`components/neon_rtp/neon_rtp_stream.h`, `examples/NET_CAM_STREAM`). Port of fx1_v2_fpga
+`components/neon_rtp/neon_rtp_stream.h`, `examples/NET_CAM_H264`). Port of fx1_v2_fpga
 `camera_bringup/fw/net_rtp/fx1_nal.c` (board-tested by the FPGA team, 42 captures); the end-of-stream
 NAL is dropped. On synthetic chunks (carry, broken/repaired, start-code boundary, end of stream) it gives
 the same NAL units as `h264enc_wa1_*` in copy mode (2026-12-10).

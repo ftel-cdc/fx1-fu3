@@ -18,13 +18,17 @@ executes and calls the image, which returns to the monitor itself.
   fx1_fpga_uart.py run app.elf.bin                       # flat binary for the window
   fx1_fpga_uart.py run app.elf --log out.log             # ELF: the window decides the path
   fx1_fpga_uart.py run app.elf --loader fx1_fpga_loader.elf   # image beyond the window
+  fx1_fpga_uart.py run app.elf --stop-after-s 300        # streaming app: key after 300 s, wait for the exit
+  fx1_fpga_uart.py run app.elf --detach-s 20             # streaming app: show 20 s, leave it running
+  fx1_fpga_uart.py stop                                  # stop a running streaming app (one key)
 
 The port defaults to $FX1_FPGA_UART, else the board's CP2102N under /dev/serial/by-id, else
 /dev/ttyUSB0.
 
-Exit status of `run`: 0 when the application returned the pass verdict, 1 on a fail verdict or a
-timeout, 2 when the monitor did not answer, 3 when the upload failed, 4 when another process uses the
-port (the board is shared; --force overrides). Needs pyserial only.
+Exit status of `run`: 0 when the application returned the pass verdict (or is left running with
+--detach-s), 1 on a fail verdict or a timeout, 2 when the monitor did not answer, 3 when the upload
+failed, 4 when another process uses the port (the board is shared; --force overrides). `stop`: 0 on the
+pass verdict, 1 otherwise. Needs pyserial only.
 """
 import argparse
 import glob
@@ -273,6 +277,14 @@ def run(console, args):
             status = loader_send(console, address, image, entry)
     if status:
         return status
+    if args.detach_s:
+        # Leave a streaming application running: show its start, send nothing, stop with `stop` later.
+        console.read(args.detach_s, args.until)
+        if re.search(rb'FX1 APP EXIT ([0-9a-fA-F]{8})', console.text) is None:
+            print(f'\n[fx1_fpga] detached after {args.detach_s} s: the application keeps running '
+                  f'(stop it with: fx1_fpga_uart.py stop)', file=sys.stderr)
+            return 0
+        return verdict(console)
     if args.stop_after_s and args.stop_after_s < args.timeout_s:
         # Streaming applications run until a key: send one after --stop-after-s, then wait for the exit.
         output = console.read(args.stop_after_s, args.until)
@@ -283,15 +295,28 @@ def run(console, args):
             console.read(args.timeout_s - args.stop_after_s, args.until)
     else:
         console.read(args.timeout_s, args.until)
+    return verdict(console, args.timeout_s)
+
+
+def stop(console, seconds):
+    """Stop a running application: the streaming examples end on any key, drain and return to the monitor."""
+    console.port.write(b'q')
+    console.port.flush()
+    console.read(seconds, 'FX1 APP EXIT')
+    return verdict(console, seconds)
+
+
+def verdict(console, seconds=0.0):
+    """Report the application's FX1 APP EXIT verdict: 0 on pass, 1 on fail or none."""
     match = re.search(rb'FX1 APP EXIT ([0-9a-fA-F]{8})', console.text)
     if match is None:
-        print(f'\n[fx1_fpga] no "FX1 APP EXIT" within {args.timeout_s} s', file=sys.stderr)
+        print(f'\n[fx1_fpga] no "FX1 APP EXIT" within {seconds} s', file=sys.stderr)
         return 1
-    if b'eth> ' not in console.text[match.end():]:
-        console.read(0.5, 'eth> ')
-    verdict = int(match.group(1), 16)
-    passed = verdict == PASS_VERDICT
-    print(f'\n[fx1_fpga] application verdict 0x{verdict:08x}: {"PASS" if passed else "FAIL"}')
+    if b'eth> ' not in console.text[match.end():] and b'CAMERA READY' not in console.text[match.end():]:
+        console.read(1.0, ('eth> ', 'CAMERA READY'))
+    value = int(match.group(1), 16)
+    passed = value == PASS_VERDICT
+    print(f'\n[fx1_fpga] application verdict 0x{value:08x}: {"PASS" if passed else "FAIL"}')
     return 0 if passed else 1
 
 
@@ -317,7 +342,11 @@ def main():
     run_parser.add_argument('--timeout-s', type=float, default=600.0)
     run_parser.add_argument('--stop-after-s', type=float, default=0.0,
                             help='send a key (q) after this many seconds: stops a streaming application')
+    run_parser.add_argument('--detach-s', type=float, default=0.0,
+                            help='show the console this many seconds, then leave the application running')
     run_parser.add_argument('--log', default=argparse.SUPPRESS, help='same as the global --log')
+    stop_parser = sub.add_parser('stop', help='send a key to a running streaming application, wait for its exit')
+    stop_parser.add_argument('--timeout-s', type=float, default=30.0)
     args = parser.parse_args()
     APP_BASE, APP_MAX_BYTES = args.app_base, args.app_max
     log = None
@@ -336,6 +365,8 @@ def main():
             return 2
         console.command('info')
         return 0
+    if args.action == 'stop':
+        return stop(console, args.timeout_s)
     return run(console, args)
 
 

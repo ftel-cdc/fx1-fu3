@@ -91,8 +91,9 @@
  * FX1_ETH_AXI_CACHE, board 2026-12-01). */
 #define FX1_ETH_DMA_AXI_CACHE FX1_U32(0x33)
 /* Descriptors in DDR4: AXI orders neither the CPU's writes against the DMA's
- * reads nor writes of different IDs, so the driver reads every descriptor
- * word back before the next one (OWN last, then the doorbell). */
+ * reads nor writes of different IDs; every descriptor word is read back before
+ * the next one (fx1_eth.c), as fx1_v2_fpga fw/net_rtp/fx1_eth.c tx_frame() does,
+ * on top of eth_drv.c's read-backs before OWN and before the doorbell. */
 #define FX1_ETH_DESC_READBACK 1
 
 #endif /* FX1_PLATFORM_FPGA_CAMERA_H */

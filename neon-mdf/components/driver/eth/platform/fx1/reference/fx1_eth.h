@@ -37,6 +37,12 @@ extern "C" {
 
 /* Neon: descriptors per ring; a platform may override (fx1/fx1_platform_fpga.h: 64, room for the
  * zero-copy video path, two descriptors per packet). */
+/* Neon: ETH_CSUM_TX_CFG written by eth_init (reset value 3: IPv4 header + TCP/UDP checksum insertion);
+ * a platform without a trusted transmit offload sets 0 (neon_net then needs
+ * CONFIG_NEON_MDF_NET_CHECKSUM_OFFLOAD=n so that lwIP computes every checksum). */
+#ifndef FX1_ETH_CSUM_TX
+#define FX1_ETH_CSUM_TX 3u
+#endif
 #ifndef FX1_ETH_RING
 #define FX1_ETH_RING   16u
 #endif

@@ -55,12 +55,10 @@ static void hal_wr(void* ctx, uint32_t off, uint32_t v)
 }
 
 /* CPU writes to memory the DMA will read: the data, then a fence, so a later
- * OWN=1 store is ordered after it (fx1_dma_prepare). With
- * FX1_ETH_DESC_READBACK (descriptors in DDR4 behind an interconnect that orders
- * neither the CPU's writes against the DMA's reads nor writes of different
- * IDs) every descriptor word is read back: the load returns only once the
- * store has landed, so DES2/DES1 are in memory before OWN, and OWN before the
- * doorbell. */
+ * OWN=1 store is ordered after it (fx1_dma_prepare). eth_drv.c reads the last
+ * descriptor word back before OWN and the FS OWN before the doorbell; with
+ * FX1_ETH_DESC_READBACK (descriptors in DDR4) every descriptor word is read
+ * back, as the camera image's reference stream app does. */
 static void hal_mem_wr(void* ctx, uint32_t off, const void* src, uint32_t n)
 {
     (void)ctx;
@@ -73,7 +71,7 @@ static void hal_mem_wr(void* ctx, uint32_t off, const void* src, uint32_t n)
     if (n == 4 && !(off & 3u) && !((uintptr_t)src & 3u)) {
         *(volatile uint32_t*)d = *(const uint32_t*)src;
 #if defined(FX1_ETH_DESC_READBACK) && FX1_ETH_DESC_READBACK
-        (void)*(volatile uint32_t*)d;
+        (void)*(volatile uint32_t*)d; /* every descriptor word landed before the next (platform) */
 #endif
     } else {
         memcpy(d, src, n);
@@ -185,6 +183,7 @@ void fx1_eth_setup(fx1_eth* e)
     c->coal = 0;
     c->int_en = ETH_INT_USED;
     c->filt_ctrl = ETH_FILT_CTRL_BCAST_ACCEPT_MASK;
+    c->csum_tx = FX1_ETH_CSUM_TX;
     c->dma_base = 0;
     c->dma_size = FX1_ETH_DMA_SIZE;
 }

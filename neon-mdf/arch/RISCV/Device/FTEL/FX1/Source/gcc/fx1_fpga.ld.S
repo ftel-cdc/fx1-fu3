@@ -59,6 +59,9 @@ SECTIONS
     .bss (NOLOAD) : ALIGN(16) {
         __bss_start = .;
         *(.sbss .sbss.* .bss .bss.* COMMON)
+        /* Large zero-initialised application state tagged section(".workspace") (camera ISP/3A owner of
+         * examples/FX1_ISP_FPGA_UART, reused by NET_CAM_STREAM): cleared with .bss. */
+        *(.workspace .workspace.*)
         . = ALIGN(4);
         __bss_end = .;
     } > SYSRAM

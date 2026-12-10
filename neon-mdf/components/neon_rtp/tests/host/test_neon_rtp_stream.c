@@ -31,13 +31,19 @@ static int udp_socket = -1;
 static uint32_t issued, in_flight, frames_sent, frame_errors, busy_returns;
 static uint64_t bytes_sent;
 
+/* Byte-exact tests pause every 16 frames for their receivers; the pace test has none, and a pause longer
+ * than the pacer's burst (heavily loaded host) would lower the measured rate. */
+static int receiver_pause = 1;
+
 uint64_t fx1_mtime(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (uint64_t)now.tv_sec * FX1_MTIME_HZ + (uint64_t)now.tv_nsec / (1000000000U / FX1_MTIME_HZ);
 }
 
-static uint32_t be16(const uint8_t *p) { return ((uint32_t)p[0] << 8) | p[1]; }
+static uint32_t be16(const uint8_t *p) {
+    return ((uint32_t)p[0] << 8) | p[1];
+}
 
 static void frame_error(const char *what) {
     if (frame_errors++ < 10) {
@@ -96,7 +102,7 @@ neon_status_t neon_eth_transmit_ref(neon_eth_handle_t *handle, const neon_eth_se
     in_flight += count;
     issued += count;
     *ticket = issued;
-    if ((frames_sent % 16U) == 0U) {
+    if (receiver_pause != 0 && (frames_sent % 16U) == 0U) {
         usleep(200); /* the receivers on this host keep up */
     }
     return NEON_OK;
@@ -187,6 +193,7 @@ static int test_h264(FILE *expected, uint16_t port) {
     static uint8_t memory[4U * 1024U * 1024U];
     uint32_t used = 0U;
     neon_rtp_stream_t *stream = open_stream(port, 0U);
+
     /* sizes of the data part; prefix lengths; NAL header bytes */
     static const struct {
         uint8_t header;
@@ -200,6 +207,7 @@ static int test_h264(FILE *expected, uint16_t port) {
         {{0x67, 0, 19}, {0x68, 0, 5}, {0x65, 3, 0}, {0, 0, 0}},      /* prefix only */
         {{0x65, 3, 2919}, {0x01, 0, 7}, {0, 0, 0}, {0, 0, 0}},       /* FU-A ending with a short tail */
     };
+
     for (uint32_t a = 0U; a < sizeof(au) / sizeof(au[0]); ++a) {
         neon_rtp_nal_t units[4];
         uint32_t count = 0U;
@@ -242,6 +250,7 @@ static int test_pace(uint16_t port) {
     static uint8_t buffer[1920U * 1088U];
     neon_rtp_stream_t *stream = open_stream(port, 40000U);
     const neon_rtp_raw_frame_t frame = {buffer, 1920U, 1088U, 1920U, 1U, 1U};
+    receiver_pause = 0;
     const uint64_t start = fx1_mtime();
     (void)neon_rtp_stream_send_raw(stream, &frame, 1U);
     drain(stream);

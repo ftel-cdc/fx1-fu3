@@ -174,7 +174,7 @@ int eth_init(eth_dev_t *d, const eth_hal_t *hal, const eth_cfg_t *cfg)
     WR(ETH_DMA_RX_DESC_LEN, cfg->ring_len);
     WR(ETH_DMA_RX_BUF_SIZE, 1514);              /* >= ETH_RX_MAX_FRAME - 4 */
     WR(ETH_CSUM_RX_CFG, 3);
-    WR(ETH_CSUM_TX_CFG, 3);
+    WR(ETH_CSUM_TX_CFG, cfg->csum_tx & 3u);
     WR(ETH_DMA_TX_COAL, cfg->coal);
     WR(ETH_DMA_RX_COAL, cfg->coal);
     WR(ETH_INT_EN, cfg->int_en);
@@ -225,7 +225,9 @@ int eth_sendv(eth_dev_t *d, const eth_seg_t *seg, uint32_t count)
     }
     w32(d, txd(d, i) + 8, buf);                                 /* DES2 */
     w32(d, txd(d, i) + 4, DES1_FS | DES1_LS | len);             /* DES1 */
+    (void)r32(d, txd(d, i) + 4);                                /* Neon: landed before OWN */
     w32(d, txd(d, i), DES0_OWN);                                /* OWN last */
+    (void)r32(d, txd(d, i));                                    /* Neon: landed before the doorbell */
     d->tx_head++;
     d->tx_issued++;
     WR(ETH_DMA_TX_POLL, ETH_DMA_TX_POLL_POLL_MASK);
@@ -254,7 +256,12 @@ int eth_send_ref(eth_dev_t *d, const eth_ref_t *ref, uint32_t count, uint32_t *t
         w32(d, txd(d, first + k) + 8, ref[k].addr);              /* DES2 */
         w32(d, txd(d, first + k) + 4, flags | ref[k].len);       /* DES1 */
     }
+    /* Neon: a load returns only once the store before it has landed (descriptors in DDR4 behind an
+     * interconnect that orders neither the CPU's writes against the DMA's reads nor the doorbell):
+     * DES2/DES1 before any OWN, the FS OWN before the doorbell. */
+    (void)r32(d, txd(d, first + count - 1) + 4);
     for (uint32_t k = count; k-- > 0;) w32(d, txd(d, first + k), DES0_OWN);   /* LS first, FS last */
+    (void)r32(d, txd(d, first));
     d->tx_head += count;
     d->tx_issued += count;
     if (ticket) *ticket = d->tx_issued;

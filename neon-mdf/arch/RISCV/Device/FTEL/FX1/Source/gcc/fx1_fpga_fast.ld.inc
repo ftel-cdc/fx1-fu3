@@ -6,8 +6,9 @@
  * compressed instructions takes 3.2 cycles per instruction from the ISRAM and
  * 7.4 from the SYSRAM (no instruction cache). The ISRAM above the monitor
  * (FX1_FPGA_FAST_BASE, FX1_FPGA_FAST_SIZE) gets the hottest code: the BSP's
- * memcpy/memset and the mbedTLS public-key arithmetic (bignum, ECP, RSA) and
- * SHA-256 that make a TLS 1.2 ECDHE-RSA handshake. Calls between the window
+ * memcpy/memset, the mbedTLS public-key arithmetic (bignum, ECP, RSA) and
+ * SHA-256 that make a TLS 1.2 ECDHE-RSA handshake, and the RTP packetizer
+ * (neon_rtp_stream, thousands of packets per second). Calls between the window
  * and the ISRAM cannot be relaxed (auipc + jalr, 8 bytes): libgcc's
  * -msave-restore helpers, called by every non-leaf function, stay in the
  * window (moving them grew NET_TLS by 7.5 KiB). .fast is linked at its ISRAM address,
@@ -15,7 +16,34 @@
  * (startup_FX1.S) before main(). Patterns that match nothing (an application
  * without mbedTLS) cost nothing. Functions may also be tagged
  * __attribute__((section(".fast"))).
+ * Camera image (FX1_FPGA_PROFILE_CAMERA, bare metal camera streams): also the
+ * Ethernet TX path (neon_eth, fx1_eth, eth_drv: per packet) and the FOX ISP
+ * owner polled by the stream loop (cam_isp, session backend, statistics,
+ * IRQ status), about 31 KiB. On that image a raw I420 stream spent its whole
+ * CPU in these two paths from the SYSRAM (2026-12-10).
  */
+#if defined(FX1_FPGA_PROFILE_CAMERA)
+#define FX1_FPGA_FAST_CAMERA_FILES                                             \
+    *libneon_mdf_driver.a:neon_eth.c.obj                                       \
+    *libneon_mdf_driver.a:fx1_eth.c.obj                                        \
+    *libneon_mdf_driver.a:eth_drv.c.obj                                        \
+    *cam_isp.c.obj                                                             \
+    *fx1_isp_backend.c.obj                                                     \
+    *fx1_isp_stats.c.obj                                                       \
+    *fx1_isp_irq.c.obj
+#define FX1_FPGA_FAST_CAMERA_TEXT                                              \
+    *libneon_mdf_driver.a:neon_eth.c.obj(.text .text.*)                        \
+    *libneon_mdf_driver.a:fx1_eth.c.obj(.text .text.*)                         \
+    *libneon_mdf_driver.a:eth_drv.c.obj(.text .text.*)                         \
+    *cam_isp.c.obj(.text .text.*)                                              \
+    *fx1_isp_backend.c.obj(.text .text.*)                                      \
+    *fx1_isp_stats.c.obj(.text .text.*)                                        \
+    *fx1_isp_irq.c.obj(.text .text.*)
+#else
+#define FX1_FPGA_FAST_CAMERA_FILES
+#define FX1_FPGA_FAST_CAMERA_TEXT
+#endif
+
 #define FX1_FPGA_FAST_FILES                                                    \
     *libneon_mdf_device_FX1.a:fx1_libc.c.obj                                   \
     *libneon_mdf_mbedtls.a:bignum.c.obj                                        \
@@ -23,7 +51,9 @@
     *libneon_mdf_mbedtls.a:ecp.c.obj                                           \
     *libneon_mdf_mbedtls.a:ecp_curves.c.obj                                    \
     *libneon_mdf_mbedtls.a:rsa.c.obj                                           \
-    *libneon_mdf_mbedtls.a:sha256.c.obj
+    *libneon_mdf_mbedtls.a:sha256.c.obj                                        \
+    *libneon_mdf_rtp.a:neon_rtp_stream.c.obj                                   \
+    FX1_FPGA_FAST_CAMERA_FILES
 
 #define FX1_FPGA_FAST_SECTION(load_region)                                     \
     .fast : ALIGN(4) {                                                         \
@@ -36,6 +66,8 @@
         *libneon_mdf_mbedtls.a:ecp_curves.c.obj(.text .text.*)                 \
         *libneon_mdf_mbedtls.a:rsa.c.obj(.text .text.*)                        \
         *libneon_mdf_mbedtls.a:sha256.c.obj(.text .text.*)                     \
+        *libneon_mdf_rtp.a:neon_rtp_stream.c.obj(.text .text.*)                \
+        FX1_FPGA_FAST_CAMERA_TEXT                                              \
         . = ALIGN(4);                                                          \
         __fast_end = .;                                                        \
     } > FAST AT> load_region                                                   \

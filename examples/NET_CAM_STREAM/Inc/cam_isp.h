@@ -1,26 +1,30 @@
 /**
  * @file    cam_isp.h
- * @brief   NET_CAM_STREAM: FOX ISP v1.07 output channel 0 (planar I420 1920x1080) one frame at a time, on the
- *          fx1_v2_fpga camera image (FX1_FPGA_CAM).
- * @details The resident firmware of the image (camera_bringup fw/camera_live_probe.c) has already reset the
- *          IMX274, configured the Xilinx CSI-2 RX (4 lanes RAW10) and the sensor, set up the FOX ISP (stream
- *          input sunk while disarmed, CH0 planar I420 with Y/UV strides 1920) and started streaming; this
- *          module only takes frames, with that firmware's board-tested snapshot sequence, into slots the
- *          caller chooses:
- *            arm:  DMA control without input enable, wait for DMA recovery idle, W1C recovery done,
- *                  DMA soft reset, wait for recovery done; CH0 buffer Y/UV = slot; W1C stream errors and
- *                  CH0 done; CH0 free = 1; input enable;
- *            poll: input frame counter moved -> input disable (one frame admitted); CH0 done and the CH0
- *                  frame counter moved -> the slot holds the frame (every DMA write completed).
- *          The pad step turns the 1920x1080 I420 frame into the 1920x1088 coded frame the H.264 encoder reads
- *          (moves the U and V planes up, repeats the last lines), in place, as the image's stream app does.
- *          Temporary, image-specific code: it moves to an ISP driver when the SoC's camera path is final.
+ * @brief   Camera examples (NET_CAM_STREAM raw I420, NET_CAM_H264): FOX ISP v1.07 owner with the ISP team's tuning
+ *          and 3A, CH0 planar I420 1920x1080 into a pool of DDR4 frame buffers, on the fx1_v2_fpga camera image
+ *          (FX1_FPGA_CAM). NET_CAM_H264 builds this file from examples/NET_CAM_STREAM.
+ * @details The resident firmware has started the IMX274 and the Xilinx CSI-2 RX. This module takes the ISP over
+ *          exactly as examples/FX1_ISP_FPGA_UART does (feature/isp_fx1, hieudt101): common soft reset with
+ *          recovery, sticky errors cleared, then the neon_isp_session FX1 backend with the compiled IQ profile
+ *          (BLC, WB, CCM, LSC 17x13, gamma, NR2D, EE, BPC, GTM, CNF, CSC from config/profile.csrw) and the native
+ *          AEC/AWB loop (libisp_3a/libisp_iq, IMX274 tuning binaries, exposure/gain written over AXI IIC with
+ *          the frame-delay model). The ISP writes continuously through its four CH0 output indices;
+ *          cam_service() polls the backend, runs the 3A worker and frees retired indices at once: an index
+ *          whose frame the application keeps is pointed at a spare buffer first (CAM_BUFFERS), because the
+ *          output DMA claims indices strictly in rotation order and would stall the sensor stream at a held one.
+ *          Differences from FX1_ISP_FPGA_UART: CH0 instead of CH1 + CH2 (on this PDI CH1/CH2 end in an AXI
+ *          write error, CH0 is the channel the FPGA team made planar I420), slots at FX1_FPGA_FRAME_BUF_BASE,
+ *          the newest valid frame is handed to the application (cam_take/cam_release) instead of a UART dump.
+ *          A frame buffer holds Y (1920 x 1080) then U and V (960 x 540 each), contiguous, except with
+ *          CONFIG_CAM_STREAM_PAD_ONE_PLANE (NET_CAM_H264): the UV base is then placed so that V already sits on
+ *          the 1920x1088 coded frame's V plane and NET_CAM_H264's cam_pad() moves only U.
  *          Bare metal, one owner, no interrupt.
  */
 #ifndef __CAM_ISP_H__
 #define __CAM_ISP_H__
 
 #include <stdint.h>
+#include "neon_config.h" /* CONFIG_CAM_STREAM_* (sdkconfig) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,58 +38,70 @@ extern "C" {
 #define CAM_FRAME_BYTES (CAM_Y_BYTES * 3U / 2U)
 #define CAM_CODED_Y_BYTES (CAM_WIDTH * CAM_CODED_HEIGHT)
 #define CAM_CODED_FRAME_BYTES (CAM_CODED_Y_BYTES * 3U / 2U)
+/** ISP output indices (CH0 rotation). */
+#define CAM_SLOTS 4U
+/** Frame buffers behind them, 4 MiB each from FX1_FPGA_FRAME_BUF_BASE: one per index plus the ready frame
+ *  and up to two the application works on (NET_CAM_H264: one being encoded, the next being padded). */
+#define CAM_BUFFERS (CAM_SLOTS + 3U)
+#define CAM_SLOT_BYTES 0x00400000U
+#define CAM_NO_SLOT 0xFFFFFFFFUL
 
-/** cam_* results. */
+/** cam_open() results. */
 typedef enum {
     CAM_OK = 0,
-    CAM_E_VERSION,  /**< not FOX ISP v1.07 */
-    CAM_E_GEOMETRY, /**< active size is not 1920x1080 or the input is not the live stream */
-    CAM_E_RECOVERY, /**< DMA recovery did not finish */
-    CAM_E_NO_INPUT, /**< no input frame admitted within 2 s (sensor or CSI RX not streaming) */
-    CAM_E_NO_DONE,  /**< no CH0 done within 2 s of the input frame */
-    CAM_E_COUNT,    /**< done without a CH0 frame count step */
-    CAM_E_STATE     /**< poll without arm */
+    CAM_E_PROFILE,  /**< IQ profile or 3A package rejected */
+    CAM_E_REVISION, /**< not FOX ISP v1.07 / TUNE revision of the profile */
+    CAM_E_TAKEOVER, /**< recovery or sticky errors at the handoff from the resident firmware */
+    CAM_E_BACKEND,  /**< session backend init, claim or begin failed */
+    CAM_E_INGRESS,  /**< no input frame within 2 s (sensor or CSI not streaming) */
+    CAM_E_SENSOR    /**< IMX274 timing contract or first exposure write failed */
 } cam_status_t;
 
-/** Counters and the last ISP state seen. */
+/** Counters and the last 3A state. */
 typedef struct {
     uint32_t version;
-    uint32_t width;
-    uint32_t height;
-    uint32_t armed;
-    uint32_t done;
-    uint32_t errors;            /**< arm or poll failures */
-    uint32_t stream_errors;     /**< frames done with ISP_STREAM_ERROR set (still delivered) */
-    uint32_t last_stream_error; /**< ISP_STREAM_ERROR of the last frame */
-    uint32_t input_frames;      /**< ISP_INPUT_STREAM_FRAMES at the last done */
-    uint32_t dma_frames;        /**< CH0 frame counter at the last done */
+    uint32_t frames;        /**< outputs retired by the ISP */
+    uint32_t taken;         /**< handed to the application */
+    uint32_t dropped;       /**< newer frame replaced one not taken yet */
+    uint32_t fault;         /**< first fault code (0xF1xx..0xF9xx as in FX1_ISP_FPGA_UART), 0: none */
+    uint32_t stream_errors; /**< ISP framing errors seen */
+    uint32_t stream_drops;  /**< input frames dropped by the ISP (no free slot) */
+    uint32_t aec_results;
+    uint32_t awb_results;
+    uint32_t profiles_applied;
+    uint32_t luma;                /**< AEC measured luma */
+    uint32_t cct;                 /**< AWB measured colour temperature (K) */
+    uint32_t lines;               /**< exposure lines applied to the sensor */
+    uint32_t gain_q8;             /**< analog gain applied (Q8) */
+    uint32_t framing;             /**< framing events seen by the 3A guard */
+    uint32_t short_lines;         /**< polls that saw SHORT_LINE (output DMA without a free buffer) */
+    uint32_t damaged;             /**< outputs not handed out: admitted before a SHORT_LINE observation */
+    uint32_t pump_gap_max_ms;     /**< longest time between two ISP service calls */
+    uint32_t service_ms;          /**< time spent in cam_service() polls (ms, cumulative) */
+    uint32_t lsc_sel_at_takeover; /**< LSC_PROFILE_SEL left by the previous owner */
+    uint32_t selected;            /**< statistics frames selected for AEC/AWB */
 } cam_stats_t;
 
 /**
- * @brief Check the ISP left by the resident firmware (version, 1920x1080, stream input) and remember its CH0
- *        buffer addresses for cam_close().
- * @return CAM_OK, CAM_E_VERSION or CAM_E_GEOMETRY.
+ * @brief Take the ISP over, load the IQ profile, start the CH0 slot ring and the 3A loop.
+ * @return CAM_OK or the failing step.
  */
 cam_status_t cam_open(void);
-/** @brief Disarm the input and give CH0 back its resident buffers (the monitor's snap/thumb still work). */
+/** @brief Drain the ISP, release the session and give the ISP back to the resident firmware. */
 void cam_close(void);
+/** @brief Poll the ISP: retired outputs, statistics, 3A worker, index release. Call often. */
+void cam_service(void);
 /**
- * @brief Start capturing the next frame into `slot` (at least CAM_CODED_FRAME_BYTES, 64-byte aligned).
- * @return CAM_OK or CAM_E_RECOVERY.
+ * @brief Take the newest frame not handed out yet; it stays with the caller until cam_release().
+ * @param[out] slot Frame buffer number (0 .. CAM_BUFFERS - 1).
+ * @param[out] base Frame buffer address (Y plane; chroma per cam_pad()).
+ * @return 1 when a frame was taken, 0 otherwise.
  */
-cam_status_t cam_arm(uint32_t slot);
-/**
- * @brief Advance the capture.
- * @param[out] error The failure when the result is -1.
- * @return 0 still capturing, 1 the slot holds a complete frame, -1 failed (arm again).
- */
-int cam_poll(cam_status_t *error);
-/**
- * @brief Pad a captured 1920x1080 I420 frame in place to the 1920x1088 coded layout (Y, U, V contiguous).
- * @param[in] slot Frame start.
- * @param[in] hook Called every few lines (keeps the network fed), or NULL.
- */
-void cam_pad(uint32_t slot, void (*hook)(void));
+int cam_take(uint32_t *slot, uint32_t *base);
+/** @brief Give a taken frame buffer back (it becomes a spare for the ISP). */
+void cam_release(uint32_t slot);
+/** @brief Print the ISP state registers and the backend observation on the console (diagnostics). */
+void cam_dump(void);
 /** @brief Read the counters. */
 void cam_get_stats(cam_stats_t *stats);
 /** @brief Name of a result. */

@@ -33,7 +33,7 @@
 #define STREAM_IPV4_HEADER_BYTES 20U
 #define STREAM_UDP_HEADER_BYTES 8U
 #define STREAM_RTP_HEADER_BYTES 12U
-#define STREAM_FIXED_HEADER_BYTES                                                                         \
+#define STREAM_FIXED_HEADER_BYTES                                                                                      \
     (STREAM_ETH_HEADER_BYTES + STREAM_IPV4_HEADER_BYTES + STREAM_UDP_HEADER_BYTES + STREAM_RTP_HEADER_BYTES)
 #define STREAM_HEADER_STRIDE_BYTES 128U
 /* Payload headers after the RTP header: RFC 4175 2 + 3 * 6, RFC 6184 FU 2 + prefix 4. */
@@ -45,8 +45,12 @@
 #define STREAM_FU_HEADER_BYTES 2U
 #define STREAM_NAL_TYPE_FU_A 28U
 #define STREAM_PAYLOAD_MIN_BYTES 64U
-/* Rate ceiling: bytes that may go out at once after an idle time. */
-#define STREAM_PACE_BURST_BYTES 32768
+/* Rate ceiling: bytes that may go out back to back after an idle time (about 5 packets: keeps the bursts a
+ * switch port and a USB NIC see short). */
+#define STREAM_PACE_BURST_BYTES 8192
+#define STREAM_PACE_FRACTION_BITS 24U
+/* Longest gap credited at once (100 ms): the product with pace_rate_q24 stays in 64 bits. */
+#define STREAM_PACE_GAP_TICKS (FX1_MTIME_HZ / 10U)
 #define STREAM_ARP_REFRESH_MS 10000U
 #define STREAM_ARP_RETRY_MS 500U
 
@@ -62,11 +66,7 @@ _Static_assert(STREAM_FU_HEADER_BYTES + NEON_RTP_NAL_PREFIX_MAX <= STREAM_PAYLOA
 /*==================================================================================================
 *                                  STRUCTURES AND OTHER TYPEDEFS
 ==================================================================================================*/
-typedef enum {
-    STREAM_JOB_NONE = 0,
-    STREAM_JOB_RAW,
-    STREAM_JOB_H264
-} stream_job_t;
+typedef enum { STREAM_JOB_NONE = 0, STREAM_JOB_RAW, STREAM_JOB_H264 } stream_job_t;
 
 /** One planned packet: payload headers, then the data pieces in order. */
 typedef struct {
@@ -111,8 +111,9 @@ struct neon_rtp_stream_s {
     uint32_t last_ticket;
     /* rate ceiling: token bucket in bytes */
     int64_t pace_tokens;
-    uint64_t pace_carry;
+    uint64_t pace_carry; /**< fraction of a byte, Q24 */
     uint64_t pace_time;
+    uint32_t pace_rate_q24; /**< bytes per fx1_mtime() tick, Q24 (no 64-bit division per packet) */
     neon_rtp_stream_stats_t stats;
 };
 
@@ -136,8 +137,10 @@ static void stream_end_job(neon_rtp_stream_t *stream, int aborted);
 static int stream_pace_allows(neon_rtp_stream_t *stream);
 static void stream_plan_raw(const neon_rtp_stream_t *stream, stream_packet_t *packet);
 static void stream_plan_h264(const neon_rtp_stream_t *stream, stream_packet_t *packet);
-static uint32_t stream_build(neon_rtp_stream_t *stream, uint8_t *header, const stream_packet_t *packet,
-                             neon_eth_segment_t pieces[STREAM_PIECES_MAX], uint32_t *piece_count);
+static uint32_t stream_build(neon_rtp_stream_t *stream, uint8_t *header, const uint8_t *dma_header,
+                             const stream_packet_t *packet, neon_eth_segment_t pieces[STREAM_PIECES_MAX],
+                             uint32_t *piece_count);
+static void stream_copy_header(uint8_t *dma_header, const uint32_t *header, uint32_t size_bytes);
 
 /*==================================================================================================
 *                                         GLOBAL FUNCTIONS
@@ -178,6 +181,8 @@ neon_status_t neon_rtp_stream_open(neon_rtp_stream_t **stream, const neon_rtp_st
             candidate->index = i;
             candidate->config = *config;
             candidate->pace_tokens = STREAM_PACE_BURST_BYTES;
+            candidate->pace_rate_q24 =
+                (uint32_t)((((uint64_t)config->max_rate_kbps * 125U) << STREAM_PACE_FRACTION_BITS) / FX1_MTIME_HZ);
             candidate->pace_time = fx1_mtime();
             *stream = candidate;
             return NEON_OK;
@@ -342,10 +347,15 @@ neon_status_t neon_rtp_stream_pump(neon_rtp_stream_t *stream, neon_eth_handle_t 
         } else {
             stream_plan_h264(stream, &packet);
         }
-        uint8_t *header = stream_headers[stream->index][entry];
+        /* Built in local memory, then copied word by word: the ring is DMA memory (FPGA camera image:
+         * uncached DDR4, where every byte store is a bus transaction). */
+        uint8_t *dma_header = stream_headers[stream->index][entry];
+        uint32_t header[STREAM_HEADER_STRIDE_BYTES / 4U];
         neon_eth_segment_t pieces[STREAM_PIECES_MAX];
         uint32_t piece_count = 0U;
-        (void)stream_build(stream, header, &packet, pieces, &piece_count);
+        const uint32_t header_bytes =
+            stream_build(stream, (uint8_t *)header, dma_header, &packet, pieces, &piece_count);
+        stream_copy_header(dma_header, header, header_bytes);
         uint32_t ticket = 0U;
         status = neon_eth_transmit_ref(eth, pieces, piece_count, &ticket);
         if (status == NEON_BUSY) {
@@ -470,7 +480,8 @@ static void stream_end_job(neon_rtp_stream_t *stream, int aborted) {
     stream->job = STREAM_JOB_NONE;
 }
 
-/* Token bucket: max_rate_kbps * 125 bytes per second, at most STREAM_PACE_BURST_BYTES saved up. */
+/* Token bucket: max_rate_kbps * 125 bytes per second, at most STREAM_PACE_BURST_BYTES saved up. Called per
+ * packet: one 32 x 32 -> 64-bit multiply, no division (a 64-bit division is a libgcc call on RV32). */
 static int stream_pace_allows(neon_rtp_stream_t *stream) {
     if (stream->config.max_rate_kbps == 0U) {
         return 1;
@@ -480,10 +491,10 @@ static int stream_pace_allows(neon_rtp_stream_t *stream) {
     stream->pace_time = now;
     if (stream->pace_tokens < STREAM_PACE_BURST_BYTES) {
         /* elapsed is short (the pump runs often); an idle stream just refills the bucket */
-        const uint64_t capped = elapsed < (uint64_t)FX1_MTIME_HZ ? elapsed : (uint64_t)FX1_MTIME_HZ;
-        stream->pace_carry += capped * stream->config.max_rate_kbps * 125U;
-        stream->pace_tokens += (int64_t)(stream->pace_carry / FX1_MTIME_HZ);
-        stream->pace_carry %= FX1_MTIME_HZ;
+        const uint32_t capped = elapsed < (uint64_t)STREAM_PACE_GAP_TICKS ? (uint32_t)elapsed : STREAM_PACE_GAP_TICKS;
+        stream->pace_carry += (uint64_t)capped * stream->pace_rate_q24;
+        stream->pace_tokens += (int64_t)(stream->pace_carry >> STREAM_PACE_FRACTION_BITS);
+        stream->pace_carry &= (1ULL << STREAM_PACE_FRACTION_BITS) - 1U;
         if (stream->pace_tokens > STREAM_PACE_BURST_BYTES) {
             stream->pace_tokens = STREAM_PACE_BURST_BYTES;
             stream->pace_carry = 0U;
@@ -566,8 +577,7 @@ static void stream_plan_h264(const neon_rtp_stream_t *stream, stream_packet_t *p
             end = total;
         }
         packet->head[0] = (uint8_t)((nal_header & 0xE0U) | STREAM_NAL_TYPE_FU_A);
-        packet->head[1] =
-            (uint8_t)((first != 0U ? 0x80U : 0U) | (end == total ? 0x40U : 0U) | (nal_header & 0x1FU));
+        packet->head[1] = (uint8_t)((first != 0U ? 0x80U : 0U) | (end == total ? 0x40U : 0U) | (nal_header & 0x1FU));
         head = STREAM_FU_HEADER_BYTES;
     }
     /* NAL bytes [start, end): prefix bytes into the head, the rest is one piece of data */
@@ -592,10 +602,21 @@ static void stream_plan_h264(const neon_rtp_stream_t *stream, stream_packet_t *p
     packet->next_pgroup = stream->raw_pgroup;
 }
 
-/* Headers into the entry, small leading pieces copied after them, the rest as DMA pieces (contiguous ones
- * merged). Returns the header piece's size. */
-static uint32_t stream_build(neon_rtp_stream_t *stream, uint8_t *header, const stream_packet_t *packet,
-                             neon_eth_segment_t pieces[STREAM_PIECES_MAX], uint32_t *piece_count) {
+/* Word copy of a built header into its ring entry (both word aligned), made visible to the MAC. */
+static void stream_copy_header(uint8_t *dma_header, const uint32_t *header, uint32_t size_bytes) {
+    volatile uint32_t *destination = (volatile uint32_t *)(void *)dma_header;
+    for (uint32_t i = 0U; i < (size_bytes + 3U) / 4U; ++i) {
+        destination[i] = header[i];
+    }
+    fx1_dma_prepare(dma_header, size_bytes, FX1_DMA_TO_DEVICE);
+}
+
+/* Headers into `header` (local, word aligned), small leading pieces copied after them, the rest as DMA
+ * pieces (contiguous ones merged); piece 0 is the ring entry `dma_header` the caller copies the header
+ * to. Returns the header piece's size. */
+static uint32_t stream_build(neon_rtp_stream_t *stream, uint8_t *header, const uint8_t *dma_header,
+                             const stream_packet_t *packet, neon_eth_segment_t pieces[STREAM_PIECES_MAX],
+                             uint32_t *piece_count) {
     const neon_rtp_stream_config_t *config = &stream->config;
     uint32_t rtp_payload = packet->head_bytes;
     for (uint32_t i = 0U; i < packet->piece_count; ++i) {
@@ -637,16 +658,14 @@ static uint32_t stream_build(neon_rtp_stream_t *stream, uint8_t *header, const s
     at += packet->head_bytes;
     uint32_t first = 0U;
     uint32_t copied = 0U;
-    while (first < packet->piece_count &&
-           copied + packet->pieces[first].size_bytes <= NEON_RTP_STREAM_COPY_MAX_BYTES) {
+    while (first < packet->piece_count && copied + packet->pieces[first].size_bytes <= NEON_RTP_STREAM_COPY_MAX_BYTES) {
         stream_read(packet->pieces[first].data, at, packet->pieces[first].size_bytes);
         at += packet->pieces[first].size_bytes;
         copied += packet->pieces[first].size_bytes;
         ++first;
     }
     const uint32_t header_bytes = (uint32_t)(at - header);
-    fx1_dma_prepare(header, header_bytes, FX1_DMA_TO_DEVICE);
-    pieces[0].data = header;
+    pieces[0].data = dma_header;
     pieces[0].size_bytes = header_bytes;
     uint32_t count = 1U;
     for (uint32_t i = first; i < packet->piece_count; ++i) {

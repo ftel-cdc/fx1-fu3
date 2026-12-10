@@ -36,6 +36,7 @@ typedef struct eth_cfg {
     uint32_t coal;                  /* ETH_DMA_*_COAL */
     uint32_t int_en;                /* ETH_INT_EN */
     uint32_t filt_ctrl;             /* ETH_FILT_CTRL */
+    uint32_t csum_tx;               /* Neon: ETH_CSUM_TX_CFG (3: IPv4 + TCP/UDP insertion, 0: off) */
     uint64_t hash;                  /* multicast hash table */
     /* DMA window: rings and buffers must lie in [dma_base, dma_base + dma_size)
      * of the IP offset space (the platform adds the DRAM base); 0: whole 4 GiB */

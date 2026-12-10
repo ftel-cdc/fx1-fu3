@@ -1,17 +1,12 @@
 menu "NET_CAM_STREAM example"
 
 config CAM_STREAM_DEST_IP
-    string "Receiver IPv4 address (both streams)"
+    string "Receiver IPv4 address"
     default "172.27.54.56"
     help
         Host on the board's LAN segment that runs the receivers
-        (tools/rtp/rtp_h264_rx.py, tools/rtp/rtp_raw_rx.py, ffplay/VLC
-        with the SDP). Off the subnet the packets go to the gateway.
-
-config CAM_STREAM_H264_PORT
-    int "UDP port of the H.264 stream (RTP, RFC 6184)"
-    default 5004
-    range 1024 65534
+        (tools/rtp/rtp_raw_rx.py). Off the subnet the packets go to the
+        gateway.
 
 config CAM_STREAM_RAW_PORT
     int "UDP port of the raw I420 stream (RTP, RFC 4175 framing)"
@@ -19,39 +14,34 @@ config CAM_STREAM_RAW_PORT
     range 1024 65534
 
 config CAM_STREAM_RAW_KBPS
-    int "Rate ceiling of the raw stream (kbit/s, 0: no raw stream)"
-    default 50000
-    range 0 95000
+    int "Rate ceiling of the raw stream (kbit/s)"
+    default 90000
+    range 1000 95000
     help
-        One raw frame is the coded I420 frame (1920 x 1088 x 1.5 =
-        3 133 440 bytes, 2 148 packets). At 50 Mbit/s a frame takes about
-        0.5 s, so the raw stream shows about 2 frames per second while the
-        H.264 stream keeps its rate on the 100 Mbit/s link.
+        One raw frame is the ISP's I420 frame (1920 x 1080 x 1.5 =
+        3 110 400 bytes, about 2 130 packets); the link is 100 Mbit/s.
+        On the camera image the CPU reaches about 62 Mbit/s (2.7 frames
+        per second) below a 90 Mbit/s ceiling. Bursts stay short
+        (neon_rtp_stream, 8 KiB), so the lab switch keeps up.
 
 config CAM_STREAM_RAW_INTERVAL_MS
-    int "Least time between two raw frames (ms, 0: whenever the raw stream is idle)"
+    int "Least time between two raw frames (ms, 0: as soon as the previous one has left)"
     default 0
     range 0 60000
 
-config CAM_STREAM_FPS
-    int "Capture/encode rate ceiling (frames per second)"
-    default 10
-    range 1 30
-
-config CAM_STREAM_QP
-    int "H.264 quantizer (0..51)"
-    default 28
-    range 0 51
-
-config CAM_STREAM_GOP_M
-    int "H.264 I-to-I distance (1: I only, 2: I P I P ...)"
-    default 2
-    range 1 15
-
-config CAM_STREAM_SLOTS
-    int "Capture slots in DDR4 (4 MiB each)"
-    default 4
-    range 2 8
+config CAM_STREAM_3A_TOLERATE_SHORT_LINES
+    bool "AEC/AWB keep running on frames with short input lines"
+    default y
+    help
+        The camera stream reaches the ISP through a small FIFO and cannot
+        wait. When the ISP's output DMA finds no free buffer at the head of
+        its rotation it back-pressures the pipeline, pixels are lost and
+        the ISP input reports SHORT_LINE (the line is repaired). The frame
+        buffer pool (cam_isp.c) makes this rare; when it happens, the 3A
+        guard of FX1_ISP_FPGA_UART would quarantine statistics, so this
+        option lets exposure and white balance keep updating. Frames
+        admitted before such an event are never streamed. Other framing
+        errors keep quarantining.
 
 config CAM_STREAM_SECONDS
     int "Stop after this many seconds (0: until a UART key)"

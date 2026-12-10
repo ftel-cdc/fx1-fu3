@@ -18,8 +18,8 @@ neon_rtp/
   tests/host/            host test: packets over 127.0.0.1 to GStreamer/tools depacketizers
 ```
 
-Users: `examples/NET_CAM_STREAM` (bare metal: camera H.264 + raw I420, two ports),
-`examples/NET_RTP_RAW` (FreeRTOS slot ring, RGB). Host receivers: `neon-mdf/tools/rtp/`.
+Users: `examples/NET_CAM_STREAM` (bare metal: camera raw I420), `examples/NET_CAM_H264` (bare metal: camera
+H.264), `examples/NET_RTP_RAW` (FreeRTOS slot ring, RGB). Host receivers: `neon-mdf/tools/rtp/`.
 
 ## Build
 
@@ -61,7 +61,9 @@ while (busy) neon_rtp_stream_pump(s, neon_net_get_eth(net), 16, &queued);   /* f
   `prefix` bytes (restored header bytes, copied) + `data`; marker on the access unit's last packet.
 - IPv4 header checksum computed here, UDP checksum 0 (allowed over IPv4): nothing depends on the MAC's
   transmit offload.
-- Rate ceiling: token bucket of `max_rate_kbps`, at most 32 KiB saved up.
+- Rate ceiling: token bucket of `max_rate_kbps`, at most 8 KiB saved up (a 32 KiB burst lost ~4 % of a
+  raw stream at the lab switch, 8 KiB 0.02 %); refilled per packet with a Q24 bytes-per-tick multiply (a 64-bit
+  division is a libgcc call on RV32: it cost tens of µs per packet on the FPGA camera image).
 - Route: `neon_rtp_stream_resolve()` finds the next hop (receiver, or the gateway off the subnet) in
   lwIP's ARP cache, asks every 500 ms while unknown and every 10 s to refresh; a fixed
   `destination_mac` skips ARP. Without a route a job is dropped (`jobs_unrouted`).
@@ -100,7 +102,7 @@ while (busy) neon_rtp_stream_pump(s, neon_net_get_eth(net), 16, &queued);   /* f
 - RGB (`NET_RTP_RAW`): `tools/rtp/rtp_raw_rx.py` (reassembly, ffplay pipe, PPM), or the SDP
   (`rtp_raw_rx.py --write-sdp`: `a=rtpmap:96 raw/90000`, `sampling=RGB; depth=8`) for ffmpeg builds whose
   `rtpdec_rfc4175.c` takes RGB, or GStreamer `rtpvrawdepay`.
-- I420 (`NET_CAM_STREAM`): `rtp_raw_rx.py --format i420`.
+- I420 (`NET_CAM_STREAM`): `rtp_raw_rx.py --format i420 --height 1080`.
 - H.264: `tools/rtp/rtp_h264_rx.py` (Annex-B file/pipe, counters), its SDP for ffplay/VLC, or GStreamer
   `rtph264depay`.
 
@@ -115,7 +117,7 @@ while (busy) neon_rtp_stream_pump(s, neon_net_get_eth(net), 16, &queued);   /* f
 | raw RGB 640x360 x 5, padded lines | GStreamer `rtpvrawdepay` and `rtp_raw_rx.py` | PASS, PASS |
 | raw I420 1920x1088 x 3 (1-byte pgroups) | `rtp_raw_rx.py --format i420 --raw-coded` | PASS |
 | H.264: SPS/PPS/IDR 150 KB, prefix-restored P, 1460/1461-byte edges, prefix-only unit, short FU tail | GStreamer `rtph264depay` and `rtp_h264_rx.py` | PASS, PASS |
-| rate ceiling 40 Mbit/s | measured | 40.6 Mbit/s |
+| rate ceiling 40 Mbit/s | measured | 40.2 Mbit/s |
 
 ## Limits
 

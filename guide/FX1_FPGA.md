@@ -13,7 +13,7 @@ Từ 2026-12-09 VP không còn được phát triển; mọi kiểm thử chạy
 |---|---|---|---|
 | `FX1_FPGA` | SYSRAM `0xC0000000`, cả ảnh ≤ **200 KiB** (cửa sổ CVA6 chạy lệnh được) | monitor (`load`, XMODEM; `run app`) | mọi example: `FX1_FreeRTOS_Smoke`, `NET_LAN`, `NET_MQTT`, `NET_TLS`, `NET_PERF` |
 | `FX1_FPGA_SYSRAM` | `.text` ≤ 200 KiB trong cửa sổ, `.rodata/.data` ở SYSRAM phía trên (ảnh ≤ 1 MiB) | loader tầng 2 (`fx1_fpga_loader`) qua monitor | ảnh lớn hơn cửa sổ (vd. bản chẩn đoán của `NET_TLS`) |
-| `FX1_FPGA_CAM` | như `FX1_FPGA`, cho **ảnh camera** (FOX ISP + H.264 + MAC, không PLIC/timer: bare metal), `.eth_dma` ở DDR4 | monitor camera (`CAMERA READY`, `load`/`run app`) | `NET_CAM_STREAM` (§9) |
+| `FX1_FPGA_CAM` | như `FX1_FPGA`, cho **ảnh camera** (FOX ISP + H.264 + MAC, không PLIC/timer: bare metal), `.eth_dma` ở DDR4 | monitor camera (`CAMERA READY`, `load`/`run app`) | `NET_CAM_STREAM`, `NET_CAM_H264` (§9) |
 
 ## 1. Ảnh FPGA cung cấp gì
 
@@ -175,6 +175,9 @@ set_property PROGRAM.FILE /home/shared/fx1_fpga/runs/eth_irq_timer_0912/fx1_eth.
 program_hw_devices $dev        ;# "DONE bit: HIGH", rồi prompt eth> trên UART0
 ```
 
+Cùng việc đó bằng một lệnh: `neon-mdf/tools/fx1_fpga/fx1_fpga_program.sh <file.pdi>` (Vivado 2025.1, `VIVADO` và
+`HW_SERVER` đổi được mặc định).
+
 ## 6. Ethernet trên ảnh này
 
 - `neon_net` mặc định chạy FreeRTOS: tcpip thread là chủ driver `neon_eth`; ngắt MAC (PLIC ID 6,
@@ -232,25 +235,33 @@ MAC FTEL. Giá trị riêng của ảnh: `Include/fx1/fx1_platform_fpga_camera.h
 | DDR4 | `0x80000000`–`0xBFFFFFFF` (1 GiB); `0xD0000000` lỗi |
 | DMA của MAC | chỉ tới DDR4 (không tới SYSRAM): linker đặt `.eth_dma` ở `FX1_FPGA_ETH_DMA_BASE` `0xA0000000` (1 MiB) |
 | `ETH_DMA_AXI_CFG` | phải là `0x33` (bufferable + modifiable): reset = 0 thì upsizer 32→512 bit trước DDR4 cắt burst, DMA đọc nhầm DES1 (team FPGA đo 2026-12-01); driver ghi trước `eth_init` (`FX1_ETH_DMA_AXI_CACHE`) |
-| Descriptor | ở DDR4: driver đọc lại từng word descriptor trước OWN, OWN trước doorbell (`FX1_ETH_DESC_READBACK`) |
+| Descriptor | ở DDR4: driver đọc lại word descriptor cuối trước OWN và OWN của FS trước doorbell (`eth_drv.c`, mọi platform); trên ảnh camera còn đọc lại **từng** word descriptor (`FX1_ETH_DESC_READBACK`, như `fx1_v2_fpga fw/net_rtp/fx1_eth.c`) |
+| ISRAM (`.fast`) | thêm đường TX Ethernet (`neon_eth`, `fx1_eth`, `eth_drv`) và đường poll ISP (`cam_isp`, backend/stats/IRQ ISP), ~30 KB / 48 KB (`fx1_fpga_fast.ld.inc`, chỉ khi `FX1_FPGA_PROFILE_CAMERA`) |
+| ISP | ODMA dùng 4 index theo thứ tự xoay vòng và **chờ** ở index phần mềm còn giữ; luồng sensor không chờ được (FIFO 4096 beat) → mất pixel (`SHORT_LINE`). Giữ frame lâu thì trỏ index sang buffer khác (pool trong `NET_CAM_STREAM/Src/cam_isp.c`) |
 | Monitor | firmware thường trú `camera_live_probe.c`: khởi tạo sensor/CSI/ISP lúc boot, in `CSI LIVE CHECK` mỗi giây; trả `CAMERA READY: snap \| dump thumb \| load \| run app \| help` cho lệnh lạ (dòng trống: im lặng); cùng loader XMODEM, app ≤ 200 KiB ở `0xC0000000` |
 
 Bản đồ DDR4 (giống app stream của team FPGA): reference H.264 `0x80000000` (16 MiB), NAL `0x81000000`
-(2 × 8 MiB), slot capture ISP `0x90000000` (`FX1_FPGA_FRAME_BUF_*`, 32 MiB = 8 × 4 MiB), `.eth_dma`
-`0xA0000000`. ISP `0x08210000`, H.264 `0x08300000`, CSI RX `0x08100000`.
+(2 × 8 MiB), frame buffer ISP `0x90000000` (`FX1_FPGA_FRAME_BUF_*`, 32 MiB = 8 × 4 MiB, pool dùng 7),
+`.eth_dma` `0xA0000000`. ISP `0x08210000`, H.264 `0x08300000`, CSI RX `0x08100000`.
 
 ```sh
-cd neon_mdf/examples/NET_CAM_STREAM
+cd neon_mdf/examples/NET_CAM_STREAM          # hoặc NET_CAM_H264
 cmake --preset FX1_FPGA_CAM && cmake --build --preset FX1_FPGA_CAM
 cmake --build --preset FX1_FPGA_CAM --target run-fpga    # stream 120 s rồi gửi phím dừng (--stop-after-s)
 ```
 
-`NET_CAM_STREAM`: 2 luồng RTP tới cùng máy nhận, 2 port: H.264 (RFC 6184, port 5004, driver `neon_video`
-của BuuPQ + `h264enc_split` không copy) và frame I420 gốc của ISP (RFC 4175 framing, port 5006, trần
-50 Mbit/s ≈ 2 frame/s); xem README của example và `neon-mdf/tools/rtp/` (`rtp_h264_rx.py`,
-`rtp_raw_rx.py --format i420`). Nạp PDI: như trên, `PROGRAM.FILE` là PDI camera (board dùng chung: chỉ
-nạp khi rảnh).
+Cả hai example dùng chủ ISP của nhóm ISP (takeover, IQ profile, AEC/AWB của `FX1_ISP_FPGA_UART`):
+- `NET_CAM_STREAM`: frame I420 1080 gốc của ISP, RFC 4175 framing, port 5006, trần 90 Mbit/s (CPU đạt ~62,
+  2.7 frame/s).
+- `NET_CAM_H264`: H.264 RFC 6184, port 5004 (driver `neon_video` của BuuPQ + `h264enc_split` không copy), pad
+  1088 bằng CPU chạy song song với encode.
 
-Trạng thái 2026-12-10: build PASS (69.9 KB / 200 KiB, `.eth_dma` 276 KB ở DDR4); engine RTP và bộ tách
-NAL kiểm trên host (GStreamer `rtph264depay`/`rtpvrawdepay` byte-exact); chạy trên board: chưa.
+Máy nhận dùng `neon-mdf/tools/rtp/` (`rtp_play_h264.sh`, `rtp_play_raw.sh`, hoặc `rtp_h264_rx.py`,
+`rtp_raw_rx.py --format i420 --height 1080`). Nạp PDI: `fx1_fpga_program.sh` với PDI camera (board dùng chung: chỉ
+nạp khi rảnh); app stream chạy tới khi có phím: `fx1_fpga_uart.py run <elf> --detach-s 20` để chạy tiếp,
+`fx1_fpga_uart.py stop` để dừng. Sau một phiên có AEC/AWB, lần takeover kế tiếp có thể lỗi (`LSC_ERROR=2`, exit
+`0x11`): nạp lại PDI. Hướng dẫn nhanh từng bước (cho nhóm ISP): `guide/FX1_CAM_STREAM_QUICKSTART.md`.
+
+Trạng thái 2026-12-10: chạy trên board — RAW 2.7 frame/s, H.264 6.6 frame/s (pad 1 mặt phẳng song song với
+encode), đúng màu, không dịch khung; chi tiết `docs/md/net/cam_dual_stream.md` (superproject).
 
