@@ -42,6 +42,7 @@ extern "C" {
 *                                  STRUCTURES AND OTHER TYPEDEFS
 ==================================================================================================*/
 typedef struct neon_net_handle_s neon_net_handle_t;
+struct netif; /* lwIP interface (lwip/netif.h), see neon_net_get_netif() */
 
 typedef enum { NEON_NET0 = 0 } neon_net_t;
 
@@ -174,6 +175,21 @@ neon_status_t neon_net_get_stats(neon_net_handle_t *handle, neon_net_stats_t *st
  * @return Current state, RESET for an invalid handle.
  */
 neon_net_state_t neon_net_get_state(neon_net_handle_t *handle);
+/**
+ * @brief The lwIP interface, for raw-API users that build their own frames (neon_rtp).
+ * @param[in] handle Initialized handle.
+ * @return The netif while the interface is added (state RUNNING), otherwise NULL.
+ * @note Read its addresses and use etharp under LOCK_TCPIP_CORE() (bare metal: from the main loop).
+ */
+struct netif *neon_net_get_netif(neon_net_handle_t *handle);
+/**
+ * @brief The Ethernet driver handle the stack owns, for zero-copy transmit (neon_eth_transmit_ref).
+ * @param[in] handle Initialized handle.
+ * @return The driver handle while running, otherwise NULL.
+ * @note The stack is the driver's single owner: call the driver only under LOCK_TCPIP_CORE()
+ *       (bare metal: from the main loop), and never stop or configure it directly.
+ */
+neon_eth_handle_t *neon_net_get_eth(neon_net_handle_t *handle);
 /**
  * @brief Remove the interface from lwIP and stop the MAC/DMA.
  * @param[in,out] handle Initialized handle.

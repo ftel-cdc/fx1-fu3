@@ -1,0 +1,78 @@
+menu "NET_RTP_RAW example"
+
+config NET_RTP_WIDTH
+    int "Frame width (pixels)"
+    default 640
+    range 16 2048
+
+config NET_RTP_HEIGHT
+    int "Frame height (lines)"
+    default 640
+    range 16 2048
+
+config NET_RTP_FPS
+    int "Frames per second of the simulated camera"
+    default 5
+    range 1 30
+    help
+        640 x 640 RGB888 is 1 228 800 bytes: at the 100 Mbit/s RMII link
+        (about 94 Mbit/s of UDP payload) at most about 9 frames per second.
+
+config NET_RTP_SLOTS
+    int "Frame slots in DDR4"
+    default 4
+    range 2 8
+
+config NET_RTP_MAX_KBPS
+    int "Streaming rate ceiling (kbit/s of pixels)"
+    default 80000
+    range 1000 95000
+
+config NET_RTP_SELF_TEST
+    bool "PHY loopback self test before streaming"
+    default y
+    help
+        The board streams to its own address through the PHY loopback
+        (no LAN needed), receives the packets with lwIP and checks the RTP
+        sequence, the RFC 4175 line headers and every pixel against the
+        frame slot.
+
+config NET_RTP_SELF_TEST_FRAMES
+    int "Frames the self test must receive complete"
+    default 6
+    range 1 100
+    depends on NET_RTP_SELF_TEST
+
+config NET_RTP_SELF_TEST_KBPS
+    int "Self test rate ceiling (kbit/s): the receive path checks every byte"
+    default 8000
+    range 1000 50000
+    depends on NET_RTP_SELF_TEST
+
+config NET_RTP_STREAM_SECONDS
+    int "Stream to the host this long (s; 0: no streaming; 'q' on the console ends earlier)"
+    default 120
+    range 0 86400
+
+config NET_RTP_DEST_IP
+    string "Receiver host IPv4 address"
+    default "172.27.54.56"
+
+config NET_RTP_DEST_PORT
+    int "Receiver RTP port"
+    default 5004
+    range 1024 65535
+
+config NET_RTP_STATIC_IP
+    string "Board IPv4 address"
+    default "172.27.54.12"
+
+config NET_RTP_STATIC_NETMASK
+    string "Netmask"
+    default "255.255.255.192"
+
+config NET_RTP_STATIC_GATEWAY
+    string "Gateway (0.0.0.0 for none)"
+    default "172.27.54.10"
+
+endmenu

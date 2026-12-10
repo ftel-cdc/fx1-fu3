@@ -14,12 +14,12 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${NEON_MDF_PATH}/mcu-description/tools/mcu_desc/loader.py"
   "${NEON_MDF_PATH}/mcu-description/tools/backends/riscv/gen_fx1_bsp.py"
   "${NEON_MDF_PATH}/mcu-description/tools/backends/riscv/gen_fx1_registers.py")
-# Targets FX1_FPGA and FX1_FPGA_SYSRAM: same BSP for the fx1_v2_fpga Ethernet
+# Targets FX1_FPGA, FX1_FPGA_SYSRAM, FX1_FPGA_CAM: same BSP for the fx1_v2_fpga Ethernet
 # bring-up image (fx1/fx1_platform_fpga.h): RV32IMC without FPU/atomics, FU3
 # PLIC + FU3 timer interrupts, mcycle time base. FX1_FPGA: one image in the
 # executable SYSRAM window (200 KiB) loaded by the UART monitor.
 # FX1_FPGA_SYSRAM: .text in that window, .rodata/.data above it, loaded by the
-# stage-2 loader below.
+# stage-2 loader below. FX1_FPGA_CAM: the camera image (FOX ISP, H.264, MAC), linked like FX1_FPGA.
 if(NEON_MDF_TARGET STREQUAL "FX1_FPGA")
   set(_fx1_platform_defs FX1_PLATFORM_FPGA)
   set(_fx1_linker_source "${_fx1_root}/Source/gcc/fx1_fpga.ld.S")
@@ -27,6 +27,14 @@ if(NEON_MDF_TARGET STREQUAL "FX1_FPGA")
   set(_fx1_mabi ilp32)
   # Code size first: the image must fit the monitor's 200 KiB window. Shared prologue/epilogue
   # routines of libgcc instead of inline register saves.
+  set(_fx1_extra_flags -msave-restore)
+elseif(NEON_MDF_TARGET STREQUAL "FX1_FPGA_CAM")
+  # Camera image (fx1/fx1_platform_fpga_camera.h): same CPU and monitor window, no PLIC/timer
+  # (bare metal only), DDR4 at 0x80000000 holding the MAC DMA memory.
+  set(_fx1_platform_defs FX1_PLATFORM_FPGA FX1_FPGA_PROFILE_CAMERA)
+  set(_fx1_linker_source "${_fx1_root}/Source/gcc/fx1_fpga.ld.S")
+  set(_fx1_march rv32imc_zicsr_zifencei)
+  set(_fx1_mabi ilp32)
   set(_fx1_extra_flags -msave-restore)
 elseif(NEON_MDF_TARGET STREQUAL "FX1_FPGA_SYSRAM")
   set(_fx1_platform_defs FX1_PLATFORM_FPGA FX1_FPGA_IMAGE_SYSRAM)
@@ -52,7 +60,8 @@ if(NOT _fx1_result EQUAL 0)
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${_fx1_linker_source}" "${_fx1_root}/Include/fx1/fx1_memory_map.h"
-  "${_fx1_root}/Include/fx1/fx1_platform_fpga.h" "${_fx1_root}/Source/gcc/fx1_fpga_fast.ld.inc")
+  "${_fx1_root}/Include/fx1/fx1_platform_fpga.h" "${_fx1_root}/Include/fx1/fx1_platform_fpga_camera.h"
+  "${_fx1_root}/Source/gcc/fx1_fpga_fast.ld.inc")
 add_library(neon_mdf_device_FX1 STATIC
   "${_fx1_root}/Source/gcc/startup_FX1.S"
   "${_fx1_root}/Source/fx1_fw.c" "${_fx1_root}/Source/fx1_libc.c"
@@ -69,7 +78,7 @@ if(NEON_MDF_TARGET MATCHES "^FX1_FPGA")
   # Stage-2 loader (Source/fpga/fx1_fpga_loader.c): runs in the monitor's ISRAM window and loads an
   # image into SYSRAM/DDR4 over UART0; tools/fx1_fpga/fx1_fpga_uart.py `run <elf> --loader <this>`.
   set(_fx1_loader_ld "${CMAKE_CURRENT_BINARY_DIR}/fx1_fpga_loader.ld")
-  execute_process(COMMAND "${CMAKE_C_COMPILER}" -E -P -x c -DFX1_LINKER_SCRIPT -DFX1_PLATFORM_FPGA
+  execute_process(COMMAND "${CMAKE_C_COMPILER}" -E -P -x c -DFX1_LINKER_SCRIPT ${_fx1_platform_flags}
     "-I${_fx1_root}/Include" "${_fx1_root}/Source/fpga/fx1_fpga_loader.ld.S" -o "${_fx1_loader_ld}"
     RESULT_VARIABLE _fx1_result)
   if(NOT _fx1_result EQUAL 0)
@@ -81,7 +90,7 @@ if(NEON_MDF_TARGET MATCHES "^FX1_FPGA")
     "${_fx1_root}/Source/fpga/fx1_fpga_loader.S" "${_fx1_root}/Source/fpga/fx1_fpga_loader.c")
   set_target_properties(fx1_fpga_loader PROPERTIES SUFFIX ".elf" LINK_DEPENDS "${_fx1_loader_ld}")
   target_include_directories(fx1_fpga_loader PRIVATE "${_fx1_root}/Include")
-  target_compile_definitions(fx1_fpga_loader PRIVATE FX1 FX1_PLATFORM_FPGA)
+  target_compile_definitions(fx1_fpga_loader PRIVATE FX1 ${_fx1_platform_defs})
   target_compile_options(fx1_fpga_loader PRIVATE
     -march=rv32imc_zicsr_zifencei -mabi=ilp32 -mcmodel=medany -Os -fno-builtin -Wall -Wextra)
   target_link_options(fx1_fpga_loader PRIVATE

@@ -14,6 +14,7 @@ osource "$(NEON_MDF_APP_KCONFIG)"
 menu "FTEL FX1 camera stack"
 
 rsource "components/driver/isp/Kconfig"
+rsource "components/driver/video/Kconfig"
 
 rsource "components/neon_camera_runtime/Kconfig"
 
@@ -24,5 +25,7 @@ menu "FTEL FX1 network stack"
 rsource "components/neon_net/Kconfig"
 
 rsource "components/neon_tls/Kconfig"
+
+rsource "components/neon_rtp/Kconfig"
 
 endmenu

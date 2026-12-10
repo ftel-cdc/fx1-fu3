@@ -1,4 +1,4 @@
-# FX1 trên FPGA — target `FX1_FPGA`, `FX1_FPGA_SYSRAM`
+# FX1 trên FPGA — target `FX1_FPGA`, `FX1_FPGA_SYSRAM`, `FX1_FPGA_CAM`
 
 Hai target dùng chung BSP FX1 (`neon-mdf/arch/RISCV/Device/FTEL/FX1`) cho ảnh FPGA Ethernet của repo
 `fx1_v2_fpga` (`scripts/eth`, board HUINS MFP-VP1902-S). Các giá trị riêng của ảnh FPGA nằm trong
@@ -13,6 +13,7 @@ Từ 2026-12-09 VP không còn được phát triển; mọi kiểm thử chạy
 |---|---|---|---|
 | `FX1_FPGA` | SYSRAM `0xC0000000`, cả ảnh ≤ **200 KiB** (cửa sổ CVA6 chạy lệnh được) | monitor (`load`, XMODEM; `run app`) | mọi example: `FX1_FreeRTOS_Smoke`, `NET_LAN`, `NET_MQTT`, `NET_TLS`, `NET_PERF` |
 | `FX1_FPGA_SYSRAM` | `.text` ≤ 200 KiB trong cửa sổ, `.rodata/.data` ở SYSRAM phía trên (ảnh ≤ 1 MiB) | loader tầng 2 (`fx1_fpga_loader`) qua monitor | ảnh lớn hơn cửa sổ (vd. bản chẩn đoán của `NET_TLS`) |
+| `FX1_FPGA_CAM` | như `FX1_FPGA`, cho **ảnh camera** (FOX ISP + H.264 + MAC, không PLIC/timer: bare metal), `.eth_dma` ở DDR4 | monitor camera (`CAMERA READY`, `load`/`run app`) | `NET_CAM_STREAM` (§9) |
 
 ## 1. Ảnh FPGA cung cấp gì
 
@@ -89,7 +90,8 @@ hạn) tới khi STATUS đọc lại 0, để MTIP đã hạ trước `mret`.
 | `.text`, `.rodata`, `.data` | cửa sổ `0xC0000000`, cả ảnh ≤ 200 KiB | monitor nạp nguyên vẹn, không copy |
 | `.fast` | ISRAM `0x14000`..`0x1FFFF` (48 KiB), mang theo sau `.data` | start-up chép vào ISRAM trước `main` |
 | `.bss` (gồm heap FreeRTOS) | SYSRAM `0xC0032000`.. | xoá ở start-up |
-| `.eth_dma` | SYSRAM, căn 4 KiB | descriptor + buffer Ethernet |
+| `.eth_dma` | SYSRAM, căn 4 KiB | descriptor + buffer Ethernet: 64 descriptor mỗi ring trên FPGA (`FX1_ETH_RING`, VP 16), header ring của `neon_rtp` |
+| frame buffer | DDR4 `FX1_FPGA_FRAME_BUF_BASE` (`0xD0000000`, 32 MiB) | ngoài mọi vùng linker: slot frame camera/ISP, video (`neon_rtp`) |
 | stack | DSRAM `0x01004000`..`0x0100C000` | 32 KiB; FreeRTOS dùng lại làm stack ngắt (`__freertos_irq_stack_top`) |
 
 `.fast` (`Source/gcc/fx1_fpga_fast.ld.inc`): code nóng chạy nhanh hơn 2.3 lần ở ISRAM: `memcpy/memset`
@@ -145,7 +147,9 @@ neon-mdf/tools/fx1_fpga/fx1_fpga_uart.py run build/FX1_FPGA_SYSRAM/net_tls.elf \
 ```
 
 `fx1_fpga_uart.py` (chỉ cần pyserial): cổng mặc định `$FX1_FPGA_UART`, nếu không thì CP2102N của board
-trong `/dev/serial/by-id` (đã đổi từ `/dev/ttyUSB0` sang `ttyUSB2` trên máy lab); đánh thức `eth>`,
+trong `/dev/serial/by-id` (đã đổi từ `/dev/ttyUSB0` sang `ttyUSB2` trên máy lab); **từ chối chạy (mã 4)
+khi một tiến trình khác có tên cổng trong dòng lệnh** (board dùng chung, ví dụ công cụ stream H.264 của
+nhóm khác; `--force` để bỏ qua; nhưng không thấy được một ảnh khác đang chạy mà không ai mở cổng); đánh thức `eth>`,
 `load`, XMODEM-CRC 128 byte, `run app`, in console, dừng ở `FX1 APP EXIT`; mã thoát 0 khi pass. Ảnh
 200 KiB nạp trong khoảng 24 s. PDI cũ (cửa sổ 48 KiB ở `0x14000`): `--app-base 0x14000 --app-max 49152`.
 
@@ -179,6 +183,10 @@ program_hw_devices $dev        ;# "DONE bit: HIGH", rồi prompt eth> trên UART
 - Lớp altcp TLS (mbedTLS 3.6) dùng được ở cả hai chế độ: ở FreeRTOS, MQTT/HTTP client (raw API) chạy
   trong tcpip thread, task của app gọi raw API dưới `LOCK_TCPIP_CORE()`; handshake TLS chạy trong tcpip
   thread nên stack tcpip 16 KiB (`CONFIG_NEON_MDF_NET_TCPIP_STACK_BYTES`).
+- TX zero-copy: `neon_eth_transmit_ref()` cho một frame tối đa 4 mảnh ở bộ nhớ của người gọi (mỗi mảnh
+  một descriptor, FS…LS, OWN bật từ cuối về đầu theo MAS Table 9-4); bộ nhớ thuộc DMA tới khi
+  `neon_eth_get_tx_retired()` vượt ticket (descriptor bị bỏ khi stop/recover cũng tính là đã nhả).
+  `neon_rtp` (video RFC 4175 từ slot DDR4, `examples/NET_RTP_RAW`) dùng đường này.
 - PHY VSC8531-02 port 1 đã rework sang RMII, unmanaged, MDIO địa chỉ 0. Monitor của PDI này đã ghi
   `ETH_CTRL = 0x9` (MDIO nhả reset, `58a2334`).
 
@@ -192,6 +200,7 @@ program_hw_devices $dev        ;# "DONE bit: HIGH", rồi prompt eth> trên UART
 | `NET_MQTT` (FreeRTOS) | 10/10 với broker.emqx.io:1883: CONNECT 567 ms, PUBLISH QoS 1 ×3 nhận lại 0.19–0.40 s |
 | `NET_TLS` (FreeRTOS) | 14/14: HTTPS GET assets.emqx.com 200 (1338 byte, 3.98 s), **MQTTS broker.emqx.io:8883** CONNECT 4.79 s, PUBLISH QoS 1 ×3 nhận lại 0.21–0.42 s |
 | `NET_PERF` (bare metal) | 7/7, TCP qua PHY loopback 7.4 Mbit/s (9.4 trên PDI cũ khi code ở ISRAM) |
+| `NET_RTP_RAW` | chưa chạy trên board (board bận); công cụ host đã thử trên localhost |
 
 Ghi chú TLS:
 
@@ -208,3 +217,40 @@ Ghi chú TLS:
   hơn: target `FX1_FPGA_SYSRAM` (chỉ `.text` bị giới hạn).
 - Không cache: code ở SYSRAM chậm hơn ISRAM 2.3 lần; I-cache sẽ tăng tốc toàn bộ.
 - Không lệnh atomic (RVA = 0), không ngắt UART, PDI mất khi tắt nguồn.
+
+## 9. Ảnh camera — target `FX1_FPGA_CAM`
+
+PDI `/home/shared/fx1_fpga/runs/Xmipi_Fisp_Fh264_Feth_1210/m_fpt_fx1_camera_board_top.pdi`
+(2026-12-10, profile `live-fox-isp-h264-eth-190mhz` của `fx1_v2_fpga/camera_bringup`, `ISP_BRINGUP.md`):
+IMX274 → Xilinx CSI-2 RX → FOX ISP v1.07 (100 MHz) → I420 trong DDR4 → SISLAB H.264 2.5.4 (190 MHz) →
+MAC FTEL. Giá trị riêng của ảnh: `Include/fx1/fx1_platform_fpga_camera.h` (được
+`fx1_platform_fpga.h` include khi có `FX1_FPGA_PROFILE_CAMERA`; CMake định nghĩa cho target này).
+
+| Khác với ảnh Ethernet | Ảnh camera |
+|---|---|
+| PLIC `0x0C000000`, timer `0x0C000200` | **không có** (probe: truy cập bị lỗi) → `FX1_HAS_INTERRUPTS 0`, chỉ bare metal (`CONFIG_NEON_MDF_NET_NO_SYS`), không FreeRTOS |
+| DDR4 | `0x80000000`–`0xBFFFFFFF` (1 GiB); `0xD0000000` lỗi |
+| DMA của MAC | chỉ tới DDR4 (không tới SYSRAM): linker đặt `.eth_dma` ở `FX1_FPGA_ETH_DMA_BASE` `0xA0000000` (1 MiB) |
+| `ETH_DMA_AXI_CFG` | phải là `0x33` (bufferable + modifiable): reset = 0 thì upsizer 32→512 bit trước DDR4 cắt burst, DMA đọc nhầm DES1 (team FPGA đo 2026-12-01); driver ghi trước `eth_init` (`FX1_ETH_DMA_AXI_CACHE`) |
+| Descriptor | ở DDR4: driver đọc lại từng word descriptor trước OWN, OWN trước doorbell (`FX1_ETH_DESC_READBACK`) |
+| Monitor | firmware thường trú `camera_live_probe.c`: khởi tạo sensor/CSI/ISP lúc boot, in `CSI LIVE CHECK` mỗi giây; trả `CAMERA READY: snap \| dump thumb \| load \| run app \| help` cho lệnh lạ (dòng trống: im lặng); cùng loader XMODEM, app ≤ 200 KiB ở `0xC0000000` |
+
+Bản đồ DDR4 (giống app stream của team FPGA): reference H.264 `0x80000000` (16 MiB), NAL `0x81000000`
+(2 × 8 MiB), slot capture ISP `0x90000000` (`FX1_FPGA_FRAME_BUF_*`, 32 MiB = 8 × 4 MiB), `.eth_dma`
+`0xA0000000`. ISP `0x08210000`, H.264 `0x08300000`, CSI RX `0x08100000`.
+
+```sh
+cd neon_mdf/examples/NET_CAM_STREAM
+cmake --preset FX1_FPGA_CAM && cmake --build --preset FX1_FPGA_CAM
+cmake --build --preset FX1_FPGA_CAM --target run-fpga    # stream 120 s rồi gửi phím dừng (--stop-after-s)
+```
+
+`NET_CAM_STREAM`: 2 luồng RTP tới cùng máy nhận, 2 port: H.264 (RFC 6184, port 5004, driver `neon_video`
+của BuuPQ + `h264enc_split` không copy) và frame I420 gốc của ISP (RFC 4175 framing, port 5006, trần
+50 Mbit/s ≈ 2 frame/s); xem README của example và `neon-mdf/tools/rtp/` (`rtp_h264_rx.py`,
+`rtp_raw_rx.py --format i420`). Nạp PDI: như trên, `PROGRAM.FILE` là PDI camera (board dùng chung: chỉ
+nạp khi rảnh).
+
+Trạng thái 2026-12-10: build PASS (69.9 KB / 200 KiB, `.eth_dma` 276 KB ở DDR4); engine RTP và bộ tách
+NAL kiểm trên host (GStreamer `rtph264depay`/`rtpvrawdepay` byte-exact); chạy trên board: chưa.
+

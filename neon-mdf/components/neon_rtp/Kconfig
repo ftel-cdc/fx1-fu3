@@ -1,0 +1,13 @@
+config NEON_MDF_RTP
+    bool "Build Neon RTP (raw video RFC 4175, H.264 RFC 6184, zero copy)"
+    default n
+    depends on NEON_MDF_NET
+    help
+        neon_rtp_stream.h: RTP/UDP packetizers for raw video frames
+        (RFC 4175) and H.264 access units (RFC 6184), polled, without an
+        OS; the MAC reads the payload straight from DRAM
+        (neon_eth_transmit_ref). Bare metal (NEON_MDF_NET_NO_SYS) or
+        FreeRTOS. With FreeRTOS also neon_rtp.h: a ring of frame slots
+        between a producer task and a streaming task that sends the
+        newest frame. The application adds it with neon_mdf_add_rtp()
+        after neon_mdf_add_net().

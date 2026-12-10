@@ -141,6 +141,7 @@ int eth_init(eth_dev_t *d, const eth_hal_t *hal, const eth_cfg_t *cfg)
     d->tx_errors = d->rx_errors = d->tx_done = d->rx_done = 0;
     d->tx_dropped = 0;
     d->tx_unconfirmed = 0;
+    d->tx_issued = 0;
     d->int_en = cfg->int_en;
 
     /* status and build configuration before any write */
@@ -226,6 +227,37 @@ int eth_sendv(eth_dev_t *d, const eth_seg_t *seg, uint32_t count)
     w32(d, txd(d, i) + 4, DES1_FS | DES1_LS | len);             /* DES1 */
     w32(d, txd(d, i), DES0_OWN);                                /* OWN last */
     d->tx_head++;
+    d->tx_issued++;
+    WR(ETH_DMA_TX_POLL, ETH_DMA_TX_POLL_POLL_MASK);
+    return ETH_OK;
+}
+
+int eth_send_ref(eth_dev_t *d, const eth_ref_t *ref, uint32_t count, uint32_t *ticket)
+{
+    if (count == 0 || count > d->cfg.ring_len) return ETH_E_LEN;
+    uint32_t len = 0;
+    const uint64_t win_lo = d->cfg.dma_base;
+    const uint64_t win_hi = d->cfg.dma_size ? win_lo + d->cfg.dma_size : (1ull << 32);
+    for (uint32_t k = 0; k < count; k++) {
+        if (ref[k].len == 0 || ref[k].len > 1514u) return ETH_E_LEN;     /* BUFLEN != 0 (CFG_LEN_ZERO) */
+        if (ref[k].addr < win_lo || (uint64_t)ref[k].addr + ref[k].len > win_hi) return ETH_E_CFG;
+        len += ref[k].len;
+    }
+    if (len > 1514u) return ETH_E_LEN;
+    if (d->tx_head - d->tx_tail > d->cfg.ring_len - count) {
+        eth_tx_reclaim(d);
+        if (d->tx_head - d->tx_tail > d->cfg.ring_len - count) return ETH_E_FULL;
+    }
+    const uint32_t first = d->tx_head;
+    for (uint32_t k = 0; k < count; k++) {
+        const uint32_t flags = (k == 0 ? DES1_FS : 0u) | (k == count - 1 ? DES1_LS : 0u);
+        w32(d, txd(d, first + k) + 8, ref[k].addr);              /* DES2 */
+        w32(d, txd(d, first + k) + 4, flags | ref[k].len);       /* DES1 */
+    }
+    for (uint32_t k = count; k-- > 0;) w32(d, txd(d, first + k), DES0_OWN);   /* LS first, FS last */
+    d->tx_head += count;
+    d->tx_issued += count;
+    if (ticket) *ticket = d->tx_issued;
     WR(ETH_DMA_TX_POLL, ETH_DMA_TX_POLL_POLL_MASK);
     return ETH_OK;
 }

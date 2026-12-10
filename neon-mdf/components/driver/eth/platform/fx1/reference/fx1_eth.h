@@ -29,12 +29,17 @@
 #include <stdint.h>
 
 #include "eth_drv.h"
+#include "fx1/fx1_memory_map.h"   /* Neon: platform overrides (FX1_ETH_RING) */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+/* Neon: descriptors per ring; a platform may override (fx1/fx1_platform_fpga.h: 64, room for the
+ * zero-copy video path, two descriptors per packet). */
+#ifndef FX1_ETH_RING
 #define FX1_ETH_RING   16u
+#endif
 #define FX1_ETH_STRIDE 2048u      /* rx_lead 2 + 1514 fits */
 #define FX1_ETH_PHY    1u         /* MDIO address of the board PHY */
 
@@ -146,6 +151,11 @@ int fx1_eth_send(fx1_eth* e, const void* frame, uint32_t len);
 /* Neon: the same for a frame in pieces (eth_sendv), copied straight into the
  * descriptor's DMA buffer. */
 int fx1_eth_sendv(fx1_eth* e, const eth_seg_t* seg, uint32_t count);
+/* Neon, zero copy: the same checks, then eth_send_ref(); `ref` addresses are
+ * IP offsets (fx1_eth_offset). */
+int fx1_eth_send_ref(fx1_eth* e, const eth_ref_t* ref, uint32_t count, uint32_t* ticket);
+/* Neon: reclaim, then eth_tx_retired() (no state check: valid in every state). */
+uint32_t fx1_eth_tx_retired(fx1_eth* e);
 /* The owner's half: errors, received frames (to rx_cb), reclaimed transmit
  * descriptors, write-backs in flight. Returns after how many milliseconds it
  * must run again even if no interrupt comes (0 only when not RUNNING):

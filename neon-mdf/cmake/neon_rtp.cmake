@@ -1,0 +1,16 @@
+# RTP video component (components/neon_rtp). Call after neon_mdf_add_net() (and neon_mdf_add_freertos()
+# unless CONFIG_NEON_MDF_NET_NO_SYS); the application then links neon_mdf::rtp.
+function(neon_mdf_add_rtp)
+  if(TARGET neon_mdf::rtp)
+    return()
+  endif()
+  include(${CMAKE_BINARY_DIR}/config/sdkconfig.cmake)
+  if(NOT TARGET neon_mdf::net OR (NOT CONFIG_NEON_MDF_NET_NO_SYS AND NOT TARGET neon_mdf::freertos))
+    message(FATAL_ERROR "Call neon_mdf_add_net() (and neon_mdf_add_freertos() with FreeRTOS) before neon_mdf_add_rtp()")
+  endif()
+  if(NOT CONFIG_NEON_MDF_RTP)
+    message(FATAL_ERROR "neon_mdf_add_rtp: enable CONFIG_NEON_MDF_RTP (menuconfig or sdkconfig)")
+  endif()
+  add_subdirectory("${NEON_MDF_PATH}/components/neon_rtp"
+                   "${CMAKE_CURRENT_BINARY_DIR}/neon-rtp")
+endfunction()

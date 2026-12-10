@@ -54,6 +54,8 @@ typedef struct eth_dev {
     uint32_t tx_dropped;                        /* queued frames abandoned by stop/recover */
     uint32_t tx_unconfirmed;                    /* frames written back (in the TX FIFO) since the
                                                    Tx MAC was last seen idle */
+    uint32_t tx_issued;                         /* Neon: descriptors queued since eth_init (free
+                                                   running, never reset by a ring rebuild) */
 } eth_dev_t;
 
 /* Result of eth_quiesce(). */
@@ -113,6 +115,26 @@ int eth_send(eth_dev_t *d, const void *frame, uint32_t len);
 /* Neon: the same for a frame in `count` pieces, copied one after the other
  * into the descriptor's buffer (a stack's buffer chain, no staging copy) */
 int eth_sendv(eth_dev_t *d, const eth_seg_t *seg, uint32_t count);
+/* Neon, zero copy: one piece of a transmit frame left in the caller's memory
+ * (eth_send_ref): an IP offset inside the DMA window and its length (1..1514). */
+typedef struct eth_ref {
+    uint32_t addr;
+    uint32_t len;
+} eth_ref_t;
+/* Neon, zero copy: queue one frame of `count` pieces without copying them, one
+ * descriptor per piece: FS on the first, LS on the last, and OWN set from the
+ * last descriptor to the first (MAS Table 9-4), so the engine never fetches a
+ * frame whose tail it does not own; rings the doorbell. The pieces belong to
+ * the DMA until eth_tx_retired() reaches *ticket (eth_tx_done()). ETH_E_FULL
+ * when fewer than `count` descriptors are free after a reclaim, ETH_E_LEN for
+ * a length out of range, ETH_E_CFG for a piece outside the DMA window. */
+int eth_send_ref(eth_dev_t *d, const eth_ref_t *ref, uint32_t count, uint32_t *ticket);
+/* Neon: descriptors issued and no longer in the ring (written back, or
+ * abandoned by a stop/recover, which rebuilds the ring): tx_issued minus those
+ * still queued. Reclaim first (eth_tx_reclaim) for a fresh value. */
+static inline uint32_t eth_tx_retired(const eth_dev_t *d) { return d->tx_issued - (d->tx_head - d->tx_tail); }
+/* Neon: 1 when the frame queued with `ticket` is out of the ring (its memory is free again). */
+static inline int eth_tx_done(uint32_t retired, uint32_t ticket) { return (int32_t)(retired - ticket) >= 0; }
 /* reclaim written-back transmit descriptors; returns how many */
 int eth_tx_reclaim(eth_dev_t *d);
 /* one received frame into buf; returns its length, 0 if none, <0 on error;

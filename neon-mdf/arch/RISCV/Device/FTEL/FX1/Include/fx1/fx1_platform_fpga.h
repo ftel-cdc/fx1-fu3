@@ -118,6 +118,10 @@
 #undef FX1_ETH_CSR_BASE
 #define FX1_ETH_CSR_BASE FX1_U32(0x08400000)
 #define FX1_ETH_CTRL_OFF FX1_U32(0x0004)
+/* Descriptors per ring of the Ethernet driver (fx1_eth.h; 16 on the VP): the zero-copy video
+ * path (neon_rtp) uses two or three per packet and keeps tens of packets in flight. Buffers:
+ * 2 x 64 x 2 KiB in .eth_dma (SYSRAM). */
+#define FX1_ETH_RING FX1_U32(64)
 
 /* ---- memories ------------------------------------------------------------ */
 /* CVA6 ISRAM: 64 KiB of BRAM holding the UART monitor (first 16 KiB);
@@ -165,10 +169,21 @@
  * CPU and the Ethernet DMA. Data only (not executable). */
 #define FX1_FPGA_DDR4_BASE FX1_U32(0xD0000000)
 #define FX1_FPGA_DDR4_SIZE FX1_U32(0x10000000)
+/* Frame buffers (camera/ISP output, video streaming) at the start of the DDR4,
+ * outside every linker region: 32 MiB, e.g. 8 slots of 640 x 640 RGB888
+ * (1 228 800 bytes, 4 KiB aligned slots of 1 232 896 bytes). */
+#define FX1_FPGA_FRAME_BUF_BASE FX1_FPGA_DDR4_BASE
+#define FX1_FPGA_FRAME_BUF_SIZE FX1_U32(0x02000000)
 
 /* Ethernet DMA view: the MAC issues system addresses, so its "IP offset" is
  * the CPU address itself (on the VP it is the offset into DDR). */
 #define FX1_ETH_DMA_BASE FX1_U32(0x00000000)
 #define FX1_ETH_DMA_SIZE (FX1_FPGA_DDR4_BASE + FX1_FPGA_DDR4_SIZE)
+
+/* Camera image (target FX1_FPGA_CAM): same CPU, monitor and SYSRAM, no PLIC or
+ * timer, DDR4 at 0x80000000, MAC DMA in the DDR4. */
+#if defined(FX1_FPGA_PROFILE_CAMERA)
+#include "fx1/fx1_platform_fpga_camera.h"
+#endif
 
 #endif /* FX1_PLATFORM_FPGA_H */

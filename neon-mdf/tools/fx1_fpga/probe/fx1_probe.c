@@ -25,7 +25,6 @@
 
 #define SYSRAM_BASE 0xC0000000u
 #define EXEC_WINDOW_SIZE 0x00032000u
-#define DDR4_BASE 0xD0000000u
 #define ISRAM_BASE 0x00010000u
 #define ISRAM_SIZE 0x00010000u
 #define DSRAM_BASE 0x01000000u
@@ -223,13 +222,22 @@ static void probe_memories(void)
     line_hex("sysram_bytes_at_least", sysram_bytes);
     expect(sysram_bytes >= 0x00400000u, "SYSRAM 4 MiB");
 
-    uint32_t value = 0u;
-    uint32_t cause = probe_try_store(DDR4_BASE + 0x00100000u, 0x5A5A1234u);
-    if (cause == 0u) cause = probe_try_load(DDR4_BASE + 0x00100000u, &value);
-    put_text(cause ? "P ddr4 fault mcause " : "P ddr4 rw ");
-    put_hex(cause ? cause : value);
-    put_char('\n');
-    line_dec("ddr4_present", cause == 0u && value == 0x5A5A1234u);
+    /* DDR4 windows: ETH image 0xD0000000; camera/H.264 images 0x80000000..0xBFFFFFFF (avoid the
+     * capture slots at 0x90000000 and the H.264 rings at 0x80000000..0x8FFFFFFF: test above). */
+    static const uint32_t ddr_test[] = {0xA0000000u, 0xB0000000u, 0xBFF00000u, 0xD0100000u, 0xDFF00000u};
+    uint32_t ddr_ok = 0u;
+    for (uint32_t i = 0; i < sizeof(ddr_test) / sizeof(ddr_test[0]); ++i) {
+        uint32_t value = 0u;
+        uint32_t cause = probe_try_store(ddr_test[i], 0x5A5A0000u | i);
+        if (cause == 0u) cause = probe_try_load(ddr_test[i], &value);
+        put_text("P ddr ");
+        put_hex(ddr_test[i]);
+        put_text(cause ? " fault mcause " : " rw ");
+        put_hex(cause ? cause : value);
+        put_char('\n');
+        if (cause == 0u && value == (0x5A5A0000u | i)) ddr_ok |= 1u << i;
+    }
+    line_hex("ddr_ok_mask", ddr_ok);
 
     /* The monitor's ISRAM image: last nonzero word. */
     uint32_t last = ISRAM_BASE;
@@ -285,6 +293,7 @@ static void probe_exec(void)
     try_exec("window_end", SYSRAM_BASE + EXEC_WINDOW_SIZE - 8u, 1);
     try_exec("after_window", SYSRAM_BASE + EXEC_WINDOW_SIZE, 0);
     try_exec("sysram_1m", SYSRAM_BASE + 0x00100000u, -1);
+    try_exec("ddr_a0000000", 0xA0000000u, -1);
     try_exec("dsram", DSRAM_BASE + 0x00006000u, -1);
     /* ISRAM above the monitor only when that word range is unused (zero). */
     uint32_t free_isram = 1u;
@@ -305,9 +314,9 @@ static void probe_exec(void)
         for (uint32_t i = 0; i < 256u; ++i) dst[i] = 0u;
     }
     static const uint32_t load_targets[] = {SYSRAM_BASE + 0x00200000u, DSRAM_BASE + 0x00006000u,
-                                            ISRAM_BASE + 0x0000C000u, DDR4_BASE + 0x00200000u};
+                                            ISRAM_BASE + 0x0000C000u, 0xA0200000u};
     static const char *const load_names[] = {"load1k_cycles_sysram", "load1k_cycles_dsram", "load1k_cycles_isram",
-                                             "load1k_cycles_ddr4"};
+                                             "load1k_cycles_ddr_a0200000"};
     for (uint32_t t = 0; t < 4u; ++t) {
         uint32_t dummy;
         if (probe_try_load(load_targets[t], &dummy) != 0u) continue;
@@ -347,8 +356,21 @@ static void dump(const char *name, uint32_t base, uint32_t words, uint32_t skip_
     put_char('\n');
 }
 
+static int probe_present(const char *name, uint32_t address)
+{
+    uint32_t value = 0u;
+    const uint32_t cause = probe_try_load(address, &value);
+    put_text("P present ");
+    put_text(name);
+    put_text(cause ? " no (mcause " : " yes (");
+    put_hex(cause ? cause : value);
+    put_text(")\n");
+    return cause == 0u;
+}
+
 static void probe_timer(void)
 {
+    if (!probe_present("timer", TIMER_BASE + 0x24u)) return;
     dump("timer", TIMER_BASE, 16u, 0xFFFFFFFFu);
     line_hex("timer_id", REG(TIMER_BASE + 0x24u));
     /* Which word counts: run free with a large LOAD and read every word twice. */
@@ -444,6 +466,7 @@ static void probe_timer(void)
 
 static void probe_plic(void)
 {
+    if (!probe_present("plic", PLIC_BASE + PLIC_ENABLE)) return;
     dump("plic", PLIC_BASE, 128u, PLIC_CLAIM);
     /* Priority width: write all ones to source 6. */
     REG(PLIC_BASE + PLIC_PRIORITY(ETH_IRQ_ID)) = 0xFFFFFFFFu;

@@ -1,0 +1,73 @@
+menu "NET_CAM_STREAM example"
+
+config CAM_STREAM_DEST_IP
+    string "Receiver IPv4 address (both streams)"
+    default "172.27.54.56"
+    help
+        Host on the board's LAN segment that runs the receivers
+        (tools/rtp/rtp_h264_rx.py, tools/rtp/rtp_raw_rx.py, ffplay/VLC
+        with the SDP). Off the subnet the packets go to the gateway.
+
+config CAM_STREAM_H264_PORT
+    int "UDP port of the H.264 stream (RTP, RFC 6184)"
+    default 5004
+    range 1024 65534
+
+config CAM_STREAM_RAW_PORT
+    int "UDP port of the raw I420 stream (RTP, RFC 4175 framing)"
+    default 5006
+    range 1024 65534
+
+config CAM_STREAM_RAW_KBPS
+    int "Rate ceiling of the raw stream (kbit/s, 0: no raw stream)"
+    default 50000
+    range 0 95000
+    help
+        One raw frame is the coded I420 frame (1920 x 1088 x 1.5 =
+        3 133 440 bytes, 2 148 packets). At 50 Mbit/s a frame takes about
+        0.5 s, so the raw stream shows about 2 frames per second while the
+        H.264 stream keeps its rate on the 100 Mbit/s link.
+
+config CAM_STREAM_RAW_INTERVAL_MS
+    int "Least time between two raw frames (ms, 0: whenever the raw stream is idle)"
+    default 0
+    range 0 60000
+
+config CAM_STREAM_FPS
+    int "Capture/encode rate ceiling (frames per second)"
+    default 10
+    range 1 30
+
+config CAM_STREAM_QP
+    int "H.264 quantizer (0..51)"
+    default 28
+    range 0 51
+
+config CAM_STREAM_GOP_M
+    int "H.264 I-to-I distance (1: I only, 2: I P I P ...)"
+    default 2
+    range 1 15
+
+config CAM_STREAM_SLOTS
+    int "Capture slots in DDR4 (4 MiB each)"
+    default 4
+    range 2 8
+
+config CAM_STREAM_SECONDS
+    int "Stop after this many seconds (0: until a UART key)"
+    default 0
+    range 0 86400
+
+config CAM_STREAM_STATIC_IP
+    string "Board IPv4 address"
+    default "172.27.54.12"
+
+config CAM_STREAM_STATIC_NETMASK
+    string "Netmask"
+    default "255.255.255.192"
+
+config CAM_STREAM_STATIC_GATEWAY
+    string "Gateway"
+    default "172.27.54.10"
+
+endmenu

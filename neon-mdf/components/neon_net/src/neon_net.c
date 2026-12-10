@@ -321,6 +321,29 @@ neon_status_t neon_net_get_stats(neon_net_handle_t *handle, neon_net_stats_t *st
     return status;
 }
 
+/** @copydoc neon_net_get_netif */
+struct netif *neon_net_get_netif(neon_net_handle_t *handle) {
+    if (!net_valid(handle)) {
+        return NULL;
+    }
+    NET_LOCK();
+    struct netif *netif = (handle->state == NEON_NET_STATE_RUNNING && handle->netif_added != 0U) ? &handle->netif
+                                                                                                   : NULL;
+    NET_UNLOCK();
+    return netif;
+}
+
+/** @copydoc neon_net_get_eth */
+neon_eth_handle_t *neon_net_get_eth(neon_net_handle_t *handle) {
+    if (!net_valid(handle)) {
+        return NULL;
+    }
+    NET_LOCK();
+    neon_eth_handle_t *eth = handle->state == NEON_NET_STATE_RUNNING ? handle->eth : NULL;
+    NET_UNLOCK();
+    return eth;
+}
+
 /** @copydoc neon_net_get_state */
 neon_net_state_t neon_net_get_state(neon_net_handle_t *handle) {
     if (!net_valid(handle)) {

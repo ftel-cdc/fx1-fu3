@@ -18,6 +18,7 @@ typedef struct {
     uint8_t rx_buf[FX1_ETH_STRIDE * FX1_ETH_RING];
 } eth_pool;
 static eth_pool pool __attribute__((section(".eth_dma"), aligned(4096)));
+_Static_assert(FX1_ETH_RING >= 4u && FX1_ETH_RING <= 64u, "FX1_ETH_RING: both rings and the pad fit the first 4 KiB");
 
 /* ---- HAL --------------------------------------------------------------------- */
 static void (*hal_yield)(void);
@@ -54,7 +55,12 @@ static void hal_wr(void* ctx, uint32_t off, uint32_t v)
 }
 
 /* CPU writes to memory the DMA will read: the data, then a fence, so a later
- * OWN=1 store is ordered after it (fx1_dma_prepare). */
+ * OWN=1 store is ordered after it (fx1_dma_prepare). With
+ * FX1_ETH_DESC_READBACK (descriptors in DDR4 behind an interconnect that orders
+ * neither the CPU's writes against the DMA's reads nor writes of different
+ * IDs) every descriptor word is read back: the load returns only once the
+ * store has landed, so DES2/DES1 are in memory before OWN, and OWN before the
+ * doorbell. */
 static void hal_mem_wr(void* ctx, uint32_t off, const void* src, uint32_t n)
 {
     (void)ctx;
@@ -64,10 +70,14 @@ static void hal_mem_wr(void* ctx, uint32_t off, const void* src, uint32_t n)
     }
     uint8_t* d = (uint8_t*)fx1_eth_cpu(off);
     /* Neon: word-wise copy (fx1_libc.c memcpy); the fence below orders it before OWN = 1 */
-    if (n == 4 && !(off & 3u) && !((uintptr_t)src & 3u))
+    if (n == 4 && !(off & 3u) && !((uintptr_t)src & 3u)) {
         *(volatile uint32_t*)d = *(const uint32_t*)src;
-    else
+#if defined(FX1_ETH_DESC_READBACK) && FX1_ETH_DESC_READBACK
+        (void)*(volatile uint32_t*)d;
+#endif
+    } else {
         memcpy(d, src, n);
+    }
     fx1_dma_prepare(d, n, FX1_DMA_TO_DEVICE);
 }
 
@@ -225,6 +235,11 @@ int fx1_eth_start(fx1_eth* e)
     case FX1_ETH_STOPPING:
         return ETH_E_STATE;
     case FX1_ETH_UNINIT:
+#if defined(FX1_ETH_DMA_AXI_CACHE)
+        /* Platform AXI cache attributes of the DMA (fx1/fx1_platform_fpga_camera.h), before the
+         * DMA reads its first descriptor; ETH_DMA_AXI_CFG resets to 0. */
+        WR(ETH_DMA_AXI_CFG, FX1_ETH_DMA_AXI_CACHE);
+#endif
         e->cfg.speed100 = e->speed100;
         WR(RMON_CTRL, RMON_CTRL_RMON_EN_MASK);           /* no READ_CLEAR_EN, no FREEZE */
         rc = eth_init(&e->dev, &e->hal, &e->cfg);
@@ -350,6 +365,27 @@ int fx1_eth_sendv(fx1_eth* e, const eth_seg_t* seg, uint32_t count)
     if (rc == ETH_OK) e->c.tx_frames++;
     else if (rc == ETH_E_FULL) e->c.tx_full++;
     return rc;
+}
+
+/* Neon: same state checks as fx1_eth_sendv, then the descriptors point at the caller's memory. */
+int fx1_eth_send_ref(fx1_eth* e, const eth_ref_t* ref, uint32_t count, uint32_t* ticket)
+{
+    if (e->state != FX1_ETH_RUNNING) return ETH_E_STATE;
+    if (e->err_halted & 2u) return ETH_E_STATE;
+    if (RD(ETH_DMA_TX_STAT) & ETH_DMA_TX_STAT_HALTED_MASK) {
+        service_error(e, 1);
+        if ((e->err_halted & 2u) || e->state != FX1_ETH_RUNNING) return ETH_E_STATE;
+    }
+    const int rc = eth_send_ref(&e->dev, ref, count, ticket);
+    if (rc == ETH_OK) e->c.tx_frames++;
+    else if (rc == ETH_E_FULL) e->c.tx_full++;
+    return rc;
+}
+
+uint32_t fx1_eth_tx_retired(fx1_eth* e)
+{
+    if (e->state == FX1_ETH_RUNNING) (void)eth_tx_reclaim(&e->dev);
+    return eth_tx_retired(&e->dev);
 }
 
 uint32_t fx1_eth_isr(fx1_eth* e)

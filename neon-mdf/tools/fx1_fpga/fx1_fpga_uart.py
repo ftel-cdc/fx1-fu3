@@ -23,7 +23,8 @@ The port defaults to $FX1_FPGA_UART, else the board's CP2102N under /dev/serial/
 /dev/ttyUSB0.
 
 Exit status of `run`: 0 when the application returned the pass verdict, 1 on a fail verdict or a
-timeout, 2 when the monitor did not answer, 3 when the upload failed. Needs pyserial only.
+timeout, 2 when the monitor did not answer, 3 when the upload failed, 4 when another process uses the
+port (the board is shared; --force overrides). Needs pyserial only.
 """
 import argparse
 import glob
@@ -61,6 +62,26 @@ def default_port():
         return os.environ['FX1_FPGA_UART']
     ports = sorted(glob.glob('/dev/serial/by-id/*CP2102N*'))
     return ports[0] if ports else '/dev/ttyUSB0'
+
+
+def port_users(port):
+    """Other processes whose command line names the port (Linux /proc; best effort). The board is
+    shared: another team's console or stream tool on its UART means it is in use."""
+    names = {port, os.path.realpath(port)}
+    users = []
+    me = os.getpid()
+    for entry in os.listdir('/proc') if os.path.isdir('/proc') else []:
+        if not entry.isdigit() or int(entry) in (me, os.getppid()):
+            continue
+        try:
+            with open(f'/proc/{entry}/cmdline', 'rb') as handle:
+                args = handle.read().split(b'\0')
+        except OSError:
+            continue
+        text = [arg.decode('latin-1') for arg in args if arg]
+        if any(name in arg for arg in text for name in names) and 'fx1_fpga_uart.py' not in ' '.join(text):
+            users.append(f'pid {entry}: {" ".join(text)[:160]}')
+    return users
 
 
 def load_image(path):
@@ -124,9 +145,11 @@ class Console:
         return self.read(seconds, until)
 
     def prompt(self):
-        """Wake the monitor; True when it shows `eth> `."""
+        """Wake the monitor; True when it answers: `eth> ` (ETH image console) or `CAMERA READY` (camera
+        images: the probe answers any unknown command with its ready line, an empty line with nothing)."""
         for _ in range(3):
-            if b'eth> ' in self.command('', 1.0):
+            answer = self.command('help', 1.5, until=('eth> ', 'CAMERA READY'))
+            if b'eth> ' in answer or b'CAMERA READY' in answer:
                 return True
         return False
 
@@ -173,7 +196,7 @@ class Console:
 def monitor_load_and_start(console, image, what):
     """`load` (XMODEM) and `run app` on the monitor; 0 or an exit status."""
     if not console.prompt():
-        print('[fx1_fpga] no `eth>` prompt: is the ETH PDI programmed and an application still running?',
+        print('[fx1_fpga] no monitor (`eth>` / `CAMERA READY`): is the PDI programmed, an application still running?',
               file=sys.stderr)
         return 2
     console.port.write(b'load\r')
@@ -190,7 +213,7 @@ def monitor_load_and_start(console, image, what):
           f'in {time.monotonic() - started:.1f} s')
     if not ok or b'LOAD OK' not in console.read(5.0, 'LOAD OK'):
         return 3
-    console.read(0.3, 'eth> ')
+    console.read(0.3, ('eth> ', 'CAMERA READY'))
     console.port.write(b'run app\r')
     return 0
 
@@ -250,7 +273,16 @@ def run(console, args):
             status = loader_send(console, address, image, entry)
     if status:
         return status
-    console.read(args.timeout_s, args.until)
+    if args.stop_after_s and args.stop_after_s < args.timeout_s:
+        # Streaming applications run until a key: send one after --stop-after-s, then wait for the exit.
+        output = console.read(args.stop_after_s, args.until)
+        if args.until.encode() not in output:
+            print(f'\n[fx1_fpga] {args.stop_after_s} s: sending a key to stop the application', file=sys.stderr)
+            console.port.write(b'q')
+            console.port.flush()
+            console.read(args.timeout_s - args.stop_after_s, args.until)
+    else:
+        console.read(args.timeout_s, args.until)
     match = re.search(rb'FX1 APP EXIT ([0-9a-fA-F]{8})', console.text)
     if match is None:
         print(f'\n[fx1_fpga] no "FX1 APP EXIT" within {args.timeout_s} s', file=sys.stderr)
@@ -274,6 +306,7 @@ def main():
     parser.add_argument('--baud', type=int, default=115200)
     parser.add_argument('--log', help='append the console output to this file')
     parser.add_argument('--quiet', action='store_true', help='do not echo the console')
+    parser.add_argument('--force', action='store_true', help='use the port even if another process names it')
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('info', help='show the monitor prompt and `info`')
     run_parser = sub.add_parser('run', help='load an image (ELF, or objcopy -O binary for the window) and run it')
@@ -282,6 +315,8 @@ def main():
                                              'monitor window')
     run_parser.add_argument('--until', default='FX1 APP EXIT', help='stop capturing at this text')
     run_parser.add_argument('--timeout-s', type=float, default=600.0)
+    run_parser.add_argument('--stop-after-s', type=float, default=0.0,
+                            help='send a key (q) after this many seconds: stops a streaming application')
     run_parser.add_argument('--log', default=argparse.SUPPRESS, help='same as the global --log')
     args = parser.parse_args()
     APP_BASE, APP_MAX_BYTES = args.app_base, args.app_max
@@ -289,6 +324,12 @@ def main():
     if args.log:
         pathlib.Path(args.log).parent.mkdir(parents=True, exist_ok=True)
         log = open(args.log, 'ab')
+    users = [] if args.force else port_users(args.port)
+    if users:
+        print(f'[fx1_fpga] {args.port} is in use (the board is shared; --force to override):', file=sys.stderr)
+        for user in users:
+            print(f'  {user}', file=sys.stderr)
+        return 4
     console = Console(args.port, args.baud, not args.quiet, log)
     if args.action == 'info':
         if not console.prompt():

@@ -32,6 +32,8 @@ extern "C" {
 
 /** Most pieces neon_eth_transmit_segments() takes for one frame. */
 #define NEON_ETH_TX_SEGMENTS_MAX 8U
+/** Most pieces neon_eth_transmit_ref() takes for one frame (one descriptor each). */
+#define NEON_ETH_TX_REF_SEGMENTS_MAX 4U
 
 /** RX descriptor status (callback descriptor_status, DES0): error bits [18:16]. */
 #define NEON_ETH_RX_STATUS_ERROR_MASK 0x00070000UL
@@ -98,7 +100,8 @@ typedef struct {
     uint32_t mac_rx_dropped;    /**< RMON_RX_DROP_EVENTS: no RX FIFO space or descriptor. */
 } neon_eth_stats_t;
 
-/** One piece of a transmit frame (neon_eth_transmit_segments). */
+/** One piece of a transmit frame (neon_eth_transmit_segments: copied; neon_eth_transmit_ref: left in
+ *  place for the DMA). */
 typedef struct neon_eth_segment_s {
     const uint8_t *data;
     uint32_t size_bytes;
@@ -176,6 +179,39 @@ neon_status_t neon_eth_transmit(neon_eth_handle_t *handle, const uint8_t *frame,
  */
 neon_status_t neon_eth_transmit_segments(neon_eth_handle_t *handle, const neon_eth_segment_t *segments,
                                          uint32_t count);
+/**
+ * @brief Queue one frame without copying it: one TX descriptor per piece points at the caller's memory.
+ * @param[in,out] handle Acquired, running handle.
+ * @param[in] segments 1..NEON_ETH_TX_REF_SEGMENTS_MAX pieces in memory the MAC reaches (FPGA: SYSRAM,
+ *            DDR4), each 1..NEON_ETH_FRAME_MAX_BYTES, any byte alignment, together at most
+ *            NEON_ETH_FRAME_MAX_BYTES (the MAC pads short frames).
+ * @param[in] count Number of pieces.
+ * @param[out] ticket Retirement ticket: the pieces belong to the DMA, and must not change, until
+ *             neon_eth_get_tx_retired() passes it (neon_eth_tx_ticket_done()), also after a stop.
+ * @return NEON_OK, NEON_BUSY if the ring lacks room or TX is halted, or NEON_INVALID_PARAM.
+ * @note Same owner serialization as neon_eth_transmit(). The caller makes the data visible to the DMA
+ *       first (fx1_dma_prepare(..., FX1_DMA_TO_DEVICE)). IPv4 header and TCP/UDP checksums are filled
+ *       by the MAC (unfragmented IPv4, checksum fields 0).
+ */
+neon_status_t neon_eth_transmit_ref(neon_eth_handle_t *handle, const neon_eth_segment_t *segments, uint32_t count,
+                                    uint32_t *ticket);
+/**
+ * @brief Reclaim written-back TX descriptors and report the retirement counter.
+ * @param[in,out] handle Acquired handle.
+ * @param[out] retired Free-running count of retired descriptors; compare with neon_eth_tx_ticket_done().
+ * @return NEON_OK or NEON_INVALID_PARAM.
+ * @note Owner context. Descriptors abandoned by a stop or a TX recovery count as retired.
+ */
+neon_status_t neon_eth_get_tx_retired(neon_eth_handle_t *handle, uint32_t *retired);
+/**
+ * @brief Whether the frame queued with `ticket` has left the TX ring (its memory is free again).
+ * @param[in] retired Value from neon_eth_get_tx_retired().
+ * @param[in] ticket Value from neon_eth_transmit_ref().
+ * @return 1 when retired, 0 otherwise.
+ */
+static inline int neon_eth_tx_ticket_done(uint32_t retired, uint32_t ticket) {
+    return (int32_t)(retired - ticket) >= 0;
+}
 /**
  * @brief Service completion/errors, reclaim TX and deliver RX callbacks.
  * @param[in,out] handle Acquired handle.
