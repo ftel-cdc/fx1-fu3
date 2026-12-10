@@ -1,0 +1,97 @@
+[
+  {
+    "source": "algorithms/3a/aec.c",
+    "copy": "algorithms/isp_3a/algorithms/3a/aec.c",
+    "sha256": "f49f6d66d7403b33692523683c44ec36119addc70a66b9544caf04029df2b21b"
+  },
+  {
+    "source": "algorithms/3a/awb.c",
+    "copy": "algorithms/isp_3a/algorithms/3a/awb.c",
+    "sha256": "540283a1efbc638ac84f0a6c0e37c555079d04411f37024a8230c4fe2b762c9b"
+  },
+  {
+    "source": "algorithms/3a/stats.c",
+    "copy": "algorithms/isp_3a/algorithms/3a/stats.c",
+    "sha256": "7cdaa2d74f3163426dcded9807b7ce1d0e5670c4666742824aad2cad63750123"
+  },
+  {
+    "source": "algorithms/iq.c",
+    "copy": "algorithms/isp_3a/algorithms/iq.c",
+    "sha256": "adfe337472ae4ced25c742e33bd61d398bbb6fbfec51378bd76c0be3a700d216"
+  },
+  {
+    "source": "algorithms/iq_interpolation.c",
+    "copy": "algorithms/isp_3a/algorithms/iq_interpolation.c",
+    "sha256": "879a7b2d0156393373e37dea7b382506c1771acd2a55e6c3f4df55c04f142106"
+  },
+  {
+    "source": "core/isp_bin.c",
+    "copy": "algorithms/isp_3a/core/isp_bin.c",
+    "sha256": "eff586476188798457ee3a51bf46bf25cef3c2edfb718193c714ae3a12523b5e"
+  },
+  {
+    "source": "include/isp/isp_3a.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_3a.h",
+    "sha256": "b49e5f782fefde83d00f0b5ac28a1683e71d0fc8cf1e93da86023923724927bb"
+  },
+  {
+    "source": "include/isp/isp_bin.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_bin.h",
+    "sha256": "8a3879bd067e300ac11fe70755a72430a687ef265a211e01723c325c1a90296c"
+  },
+  {
+    "source": "include/isp/isp_types.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_types.h",
+    "sha256": "c11b9b3ec442432d887d7d4bdb6e9d580732aa32a42dba249e93cc3e439a0c2e"
+  },
+  {
+    "source": "include/isp/isp_iq.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_iq.h",
+    "sha256": "fd961e363ed46517106d3d2ad402ac211087e08769483ad24b4d9fa172de3e40"
+  },
+  {
+    "source": "include/isp/isp_iq_setting.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_iq_setting.h",
+    "sha256": "c6e057e423376ad54529f0662caaa845c09da67cbc940ce679d17421fcdcfa21"
+  },
+  {
+    "source": "include/isp/isp_iq_interpolation.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_iq_interpolation.h",
+    "sha256": "cae95f19cd3a8546f9c9f578c387c8cfd0cbe49ac04b2ec4f87e0dfa4eb68f5c"
+  },
+  {
+    "source": "include/isp/isp_trigger_interpolation.h",
+    "copy": "algorithms/isp_3a/include/isp/isp_trigger_interpolation.h",
+    "sha256": "25e11204c8022a3cc3c50331e43d1c2806da461ca9e2f712f8980756b4fae47b"
+  },
+  {
+    "source": "out/imx274-fx1-softfloat/libisp_sdk.a",
+    "copy": "algorithms/isp_3a/lib/fx1/libisp_sdk.a",
+    "sha256": "480ffe3a0388050d3499aa3c5171a8578b5b49a51ebf46b7ef64caabae4df5b1"
+  },
+  {
+    "source": "out/imx274-fx1-softfloat/libisp_3a.a",
+    "copy": "algorithms/isp_3a/lib/fx1/libisp_3a.a",
+    "sha256": "2a75a3f911f739184f856bea2fbe798d24cdc36e5ab4190b9844fe03dfeab4a6"
+  },
+  {
+    "source": "out/imx274-fx1-softfloat/libisp_iq.a",
+    "copy": "algorithms/isp_3a/lib/fx1/libisp_iq.a",
+    "sha256": "45b8f87288df5a8bcd22116a4ffa41d864e3222c7dbfae1ff409d1ef1da05504"
+  },
+  {
+    "source": "out/imx274-fx1-softfloat/bins/fpt.tuned.sony_imx274.bin",
+    "copy": "tuning/imx274/fpt.tuned.sony_imx274.bin",
+    "sha256": "de38cbdbe45ef209e60322eea96dafb45ad2e632527a589da341949affee4165"
+  },
+  {
+    "source": "out/imx274-fx1-softfloat/bins/fpt.sensormodule.sony_imx274.bin",
+    "copy": "tuning/imx274/fpt.sensormodule.sony_imx274.bin",
+    "sha256": "70237a3cd4687a8f3cd23209d63dea86794b2df3c963b08b7e02438a6ca34a9c"
+  },
+  {
+    "source": "out/imx274-fx1-softfloat/bins/imx274_demo.manifest.json",
+    "copy": "tuning/imx274/imx274_demo.manifest.json",
+    "sha256": "bb67c55513f1a97f8a5a257807d78c95576497d6aa6c40cba307cab7fd7ce4b5"
+  }
+]

@@ -1,0 +1,438 @@
+{
+  "actuator_id": null,
+  "artifacts": {
+    "sensormodule": {
+      "bytes": 3627,
+      "file": "fpt.sensormodule.sony_imx274.bin",
+      "sha256": "70237a3cd4687a8f3cd23209d63dea86794b2df3c963b08b7e02438a6ca34a9c"
+    },
+    "tuning": {
+      "bytes": 25848,
+      "file": "fpt.tuned.sony_imx274.bin",
+      "sha256": "de38cbdbe45ef209e60322eea96dafb45ad2e632527a589da341949affee4165"
+    }
+  },
+  "binary_version": 1,
+  "board_id": "imx274_reference_board",
+  "bringup_status": "template_only_no_device_backend",
+  "build_data_status": "host_reference_only",
+  "build_profile": "host_reference",
+  "calibration_layout_id": null,
+  "calibration_policy": "tuning_defaults",
+  "compilation": {
+    "pipeline": [
+      {
+        "id": 1,
+        "name": "input_formatter",
+        "payload_bytes": 24,
+        "schema_revision": 2,
+        "source": "pipeline/input_formatter.json"
+      },
+      {
+        "id": 2,
+        "name": "lsc",
+        "payload_bytes": 14232,
+        "schema_revision": 2,
+        "source": "pipeline/lsc.json"
+      },
+      {
+        "id": 3,
+        "name": "bpc",
+        "payload_bytes": 200,
+        "schema_revision": 4,
+        "source": "pipeline/bpc.json"
+      },
+      {
+        "id": 4,
+        "name": "wb",
+        "payload_bytes": 8,
+        "schema_revision": 1,
+        "source": "pipeline/wb.json"
+      },
+      {
+        "id": 5,
+        "name": "dg",
+        "payload_bytes": 4,
+        "schema_revision": 1,
+        "source": "pipeline/dg.json"
+      },
+      {
+        "id": 6,
+        "name": "demosaic",
+        "payload_bytes": 8,
+        "schema_revision": 2,
+        "source": "pipeline/demosaic.json"
+      },
+      {
+        "id": 7,
+        "name": "gamma",
+        "payload_bytes": 1616,
+        "schema_revision": 2,
+        "source": "pipeline/gamma.json"
+      },
+      {
+        "id": 8,
+        "name": "csc",
+        "payload_bytes": 24,
+        "schema_revision": 2,
+        "source": "pipeline/csc.json"
+      },
+      {
+        "id": 9,
+        "name": "gtm",
+        "payload_bytes": 137,
+        "schema_revision": 2,
+        "source": "pipeline/gtm.json"
+      },
+      {
+        "id": 10,
+        "name": "cnf",
+        "payload_bytes": 164,
+        "schema_revision": 2,
+        "source": "pipeline/cnf.json"
+      },
+      {
+        "id": 11,
+        "name": "resizer",
+        "payload_bytes": 7,
+        "schema_revision": 1,
+        "source": "build.output_stream"
+      },
+      {
+        "id": 12,
+        "name": "output_formatter",
+        "payload_bytes": 12,
+        "schema_revision": 2,
+        "source": "build.output_stream"
+      },
+      {
+        "id": 13,
+        "name": "blc",
+        "payload_bytes": 324,
+        "schema_revision": 3,
+        "source": "pipeline/blc.json"
+      },
+      {
+        "id": 14,
+        "name": "ccm",
+        "payload_bytes": 284,
+        "schema_revision": 2,
+        "source": "pipeline/ccm.json"
+      },
+      {
+        "id": 15,
+        "name": "2dnr",
+        "payload_bytes": 548,
+        "schema_revision": 2,
+        "source": "pipeline/2dnr.json"
+      },
+      {
+        "id": 16,
+        "name": "sharpness",
+        "payload_bytes": 3444,
+        "schema_revision": 2,
+        "source": "pipeline/sharpness.json"
+      }
+    ],
+    "three_a": {
+      "aec": {
+        "algorithm_source": "algorithms/3a/aec.c",
+        "base_revision": 2,
+        "encoded_groups": [
+          "statistics",
+          "startupAEC",
+          "metering",
+          "lux_index.target_regions",
+          "exposure.knee_table.entries",
+          "exposure.increment_priority",
+          "exposure.anti_banding",
+          "convergence numeric controls",
+          "histogram bright-tail targets and filtering"
+        ],
+        "extension_revision": 6,
+        "fixed_runtime_policy": {
+          "convergence.algorithm": "fast",
+          "convergence.frame_skip_method": "SmoothNoSkip"
+        },
+        "sections": [
+          "0x100",
+          "0x103"
+        ],
+        "stats_hal": "hal/ftel_isp_v1/stats/aec/ftel_isp_aec.c",
+        "validated_authoring_only": [
+          "histogram.adrc_enabled",
+          "histogram.dark_boost_enabled",
+          "histogram.target_regions[].hist_dark_low_ref",
+          "histogram.target_regions[].hist_dark_high_ref",
+          "histogram.target_regions[].hist_dark_range",
+          "histogram.target_regions[].max_drc_gain",
+          "histogram.target_regions[].max_adrc_gain",
+          "histogram.target_regions[].max_dark_boost_gain",
+          "histogram.ev_handling (optional)",
+          "histogram.sensor_hdr_gain_adjust (optional)",
+          "histogram.nonlinear_target_estimate_enabled (optional)",
+          "histogram.anti_banding_priority_over_adrc (optional)",
+          "histogram.anti_banding_priority_trigger_range_exposure_index (optional)",
+          "histogram.wb_clipping_enabled (optional)",
+          "histogram.bin_grouping_enabled (optional)",
+          "exposure.knee_table.sensitivity_correction_factor (optional)"
+        ]
+      },
+      "af": {
+        "algorithm_source": "algorithms/3a/af.c",
+        "encoded_groups": [
+          "enabled=false"
+        ],
+        "revision": 2,
+        "runtime_enabled": false,
+        "sections": [
+          "0x102"
+        ],
+        "stats_hal": "hal/ftel_isp_v1/stats/af/ftel_isp_af.c",
+        "validated_authoring_only": [
+          "stats",
+          "search"
+        ]
+      },
+      "awb": {
+        "algorithm_source": "algorithms/3a/awb.c",
+        "encoded_groups": [
+          "stats",
+          "initial",
+          "white_balance_gain_limits_q8",
+          "reference_points",
+          "distance_weight_vector",
+          "illuminant_weight_vector",
+          "roi_screening",
+          "convergence.temporal_convergence"
+        ],
+        "revision": 8,
+        "roi_population_source": "BSP same-frame scalar sample/UE/OE counts required",
+        "sections": [
+          "0x101"
+        ],
+        "stats_hal": "hal/ftel_isp_v1/stats/awb/ftel_isp_awb.c",
+        "validated_authoring_only": [
+          "advanced_gray_world"
+        ]
+      }
+    }
+  },
+  "data_status": "schema_example_values_are_not_product_tuning",
+  "focus": "fixed",
+  "hardware_id_status": "host_placeholder_not_rtl_release",
+  "host_simulation": {
+    "control_latency_frames": 1
+  },
+  "hw_id": 1,
+  "inputs": {
+    "backend/ftel_isp_hal.h": "313e8ec229ef73f084378ef3c851f7491315c5a09e2cd966268957d95b5e9421",
+    "backend/ftel_isp_v1.c": "7cfa8c90a05b8b7d3b9fc864b9e897389e050f8a6606742861195882105078b0",
+    "backend/ftel_isp_v1.h": "4c8b4df7f60aa2ba601c9a63c949608dbfd2bacfdf1b0c600186674577ad09bb",
+    "backend/ftel_isp_v1_regs.h": "c448257b9d0c52929aee1c8a9d83d5f12e522fd8823e04b3c924f1a0ed97b4c1",
+    "board.json": "4b62b93f88f23ea0f46ecb07ee0049b3b839c3c225e70395099f0ba2fca2905c",
+    "build.json": "56393ca67049163682fbb0de5287a2fdbc38aa2dd2f1e01d7ad856cd62ef6297",
+    "cdk/camxcdktypes.h": "46361160e8fef29f434eae1d170deb9188aad01a7162f1c71848079c8426d476",
+    "cdk/sensor/camxsensordriverapi.h": "f49f71873ddb906f11d20e6d177b35f926eb2770c4b06cf5afe606fc72811f53",
+    "compiler/actuator_reference.py": "8b79d2d0f416c9ca34df6b0285c828a6c0d237c230b6cc1e2a30c5e37202d578",
+    "compiler/build_config.py": "1211efd4a1b2daf3b6856fe59763436e64cd17b6b0901ac02b6d6ac81988b360",
+    "compiler/buildbins.py": "950687fc39e9488d8c6d33c4593672fbe7822acb669f20cf96479f4ee1b218cc",
+    "compiler/camera_project.py": "7d7b04378257002959394f7d4de4c11c2747e831c363ef329a9a56829d09cbcd",
+    "compiler/camx_sensor_source.py": "b8b7d89dd562dc75c26ffde912f9f77e12d1d70921e42b05f0fff4225c3babb8",
+    "compiler/tuning_compiler/__init__.py": "e3c36811b82d3aa91c21e8ecc6ed8134a03aca05a4566b993daee95b7ce976c8",
+    "compiler/tuning_compiler/binding.py": "cde66d346044595d04cbd8eae13adfa3ac125928b415e2982de628107379ac0c",
+    "compiler/tuning_compiler/common.py": "842d10b558619ac897f5cde0a8af7d6ba12f78dfd0e7c936b26530357331f9fc",
+    "compiler/tuning_compiler/constants.py": "54aa1fa9144fdb975d52e8c442d20694ead47d6a4226fc9a8d298c9ee5d4fb52",
+    "compiler/tuning_compiler/container.py": "6e1936dc495f6d9448d26f8127b78187f5176f2c4bc57fe4b8441e22ed740d0e",
+    "compiler/tuning_compiler/pipeline/_2dnr.py": "ef9cf02b7ae2a3cef2ec7a767f8957c9e98478504c7a384492b18e5860e9e4c5",
+    "compiler/tuning_compiler/pipeline/__init__.py": "de2aedfd3b407b10f13dec1ac90fe8ec664ff8dd936b3000f83f5ef9cc53310d",
+    "compiler/tuning_compiler/pipeline/blc.py": "ea2b66c1d37b4bf3618a66c8a8a66444f354ddf1500357aa9465d62cf767d8b4",
+    "compiler/tuning_compiler/pipeline/bpc.py": "d918d80c9f58603f5b9a8522b7717ad57d95b82fa7627be00a51b105df2927d6",
+    "compiler/tuning_compiler/pipeline/ccm.py": "5781a13851d42a4ae3b2a9b356f4e87bc91024a708c133950634e1af781ecccb",
+    "compiler/tuning_compiler/pipeline/cnf.py": "f1fa29c09b368213828be6d27932bbcb2b3c703aef4d241825074dbdf0978dce",
+    "compiler/tuning_compiler/pipeline/csc.py": "cd20f71efb7dc9e5743ce2747d9a426f5b597d0373208ee9c12d0ec6b8ae2229",
+    "compiler/tuning_compiler/pipeline/demosaic.py": "95aab3a6a23d0b35e2c0af159ad431815c56276be7a42f78d9b303731a42b235",
+    "compiler/tuning_compiler/pipeline/gains.py": "e74cc411e9f23cea900b399400d9b298d2327b2f1045748f2d3fa41a887cb2ad",
+    "compiler/tuning_compiler/pipeline/gamma.py": "d8444a5611882eb5397129ad66b6b56fbddf0edfd647c2a05564d5f6f2f3faea",
+    "compiler/tuning_compiler/pipeline/gtm.py": "8c15cf0acf38b38e908bdd1cdc35c5a919c7593d0334c18180021e9d185c8fd8",
+    "compiler/tuning_compiler/pipeline/helpers.py": "b578113272aa5516069940e39b271b2edb32782579c70bc975d5938cc2218e13",
+    "compiler/tuning_compiler/pipeline/input_formatter.py": "3a243f8a90964f74a1999563f637af7471f5bb31b08bc9037a859f65a2b118ba",
+    "compiler/tuning_compiler/pipeline/lsc.py": "cd1c4c997456d41624e2f69c25a315a89ee82d1a6c60fea93d4dd12e18d33c46",
+    "compiler/tuning_compiler/pipeline/output_formatter.py": "f933fff58ca193dfefed4b39bea24f03a2a445764e350a3e9ae01832cae1e1af",
+    "compiler/tuning_compiler/pipeline/resizer.py": "4b998670e24eb8dd8189bfdd16392d401a678f7e8e64afb3389f91ee12533d33",
+    "compiler/tuning_compiler/pipeline/sharpness.py": "1f9dd162c5b2ab5272950f5ec8b366ae0eb8aacd00d8789b19814839adc63a49",
+    "compiler/tuning_compiler/project.py": "bb51bd77c9856130c2c809d977cf7931227a4cea88b4c9f78bb8bf8501313def",
+    "compiler/tuning_compiler/report.py": "e5fc184c5228c6a7f59fb3e47df678ca78fc8de9434bf425e5840a9a8686d267",
+    "compiler/tuning_compiler/sensor.py": "9e6f2f603035596a96d0ded9712feb5970c09e50d7eb2b4d02f02c9f0b67cad6",
+    "compiler/tuning_compiler/three_a/__init__.py": "592fa0c8cd79e87df52079a42d9ee2f853d569ee24b2c0f26e2890e46cb753c7",
+    "compiler/tuning_compiler/three_a/aec.py": "600ce2edcd6cad7140d2b273db59fdbd9adcd1b8f3d41a6d5711669da905a29e",
+    "compiler/tuning_compiler/three_a/af.py": "ba15ac69b032ca338ddbcd9ac18638453ca7a47d7f57a1a690fc8efab883e114",
+    "compiler/tuning_compiler/three_a/awb.py": "dc9600222c902d44b45feb8a155f56627dc2248a5122470e5f7303c021882b7a",
+    "compiler/tuningc.py": "7bfd9099b49444867746d50ebf9e0d0734416602d8d3becd54a02fe6e40a6404",
+    "hal/ftel_isp_v1/common/ftel_isp_common.c": "9a1687a534b6034fcde5f2c15d5f272f8e97952bac7eb1a560ea14b0ecae325c",
+    "hal/ftel_isp_v1/ftel_isp_internal.h": "4b9aeb326f8e119fcd4d96f35235acc6d5e42f3f03760bc9df4ecce8993c4b45",
+    "hal/ftel_isp_v1/io/dma/ftel_isp_dma.c": "1f054b97842eca1d83896015dfbb4aba1c4018337aec82c800e8c8c9d1be322c",
+    "hal/ftel_isp_v1/io/output/ftel_isp_output.c": "5faaead51539881792be530102729de8fe4117edff97f21e4073a83177df4755",
+    "hal/ftel_isp_v1/pipeline/blc/ftel_isp_blc.c": "0f412c64e52ee612fa013abc2284eca86fc7bad4b27ff441a6ee5148e8474183",
+    "hal/ftel_isp_v1/pipeline/bpc/ftel_isp_bpc.c": "d85777368e681005ef0348f1b2e6cc5324e19524ae976232f2dc09e764af71ac",
+    "hal/ftel_isp_v1/pipeline/ccm/ftel_isp_ccm.c": "60d44200c24896eaaa4e6e54e1f50337cdf1371c8ffc69c271422799a6c48388",
+    "hal/ftel_isp_v1/pipeline/cnf/ftel_isp_cnf.c": "6710647640357c08cae911b852941f5e8c7a085eb64ccdba89bf7317d745b529",
+    "hal/ftel_isp_v1/pipeline/csc/ftel_isp_csc.c": "26185c1ec2cf24a04984353034fac631e8ef0ea5d982693ccbaf27c4413753a7",
+    "hal/ftel_isp_v1/pipeline/demosaic/ftel_isp_demosaic.c": "32526f8aaf49a054402e2140f8be627c90111a17216d69b0d98851de8b8d3e4f",
+    "hal/ftel_isp_v1/pipeline/dg/ftel_isp_dg.c": "872ceed4efa28fd84d2935cb3d2598c41c9642711f1905afad1f020d56fdfd88",
+    "hal/ftel_isp_v1/pipeline/ee/ftel_isp_ee.c": "4189f898356cafad77c3ca12b358a003c29cdce3536cd287f91f4b736e2d1988",
+    "hal/ftel_isp_v1/pipeline/ftel_isp_init.c": "66e8b4f23842717c8ed52d6b026804f9b704db2d80e554ff2706e4053013d21a",
+    "hal/ftel_isp_v1/pipeline/ftel_isp_profile.c": "f12ada73e8af07a8ef88afa55a8ddb89b60fa418b76b14611efc9ec01540fb67",
+    "hal/ftel_isp_v1/pipeline/ftel_isp_stream.c": "44616a559bfa707baa156ed4a64a878aa7e3f16ff7d775ccd409fd1705bc23e4",
+    "hal/ftel_isp_v1/pipeline/gamma/ftel_isp_gamma.c": "5be004b3f142d9d0b842828d42956296c72ae48158b972143933cfa0ad248510",
+    "hal/ftel_isp_v1/pipeline/gtm/ftel_isp_gtm.c": "332bf3080127839cfcff2b0bbd94a9e706daa237d353eb493e9dbb34dda526b9",
+    "hal/ftel_isp_v1/pipeline/ifmt/ftel_isp_ifmt.c": "eadf8d2c5d8cdb7ddacadf9f6a73fbf3fd77ff1302fb1412d3eb6d1048d8d435",
+    "hal/ftel_isp_v1/pipeline/lsc/ftel_isp_lsc.c": "76bed7095f5dc0ba6ccc082bc1185599bca71a373422dd3142cf6cd90790ff66",
+    "hal/ftel_isp_v1/pipeline/nr/ftel_isp_nr.c": "b2da7b694dbdf4617c5f3fd94f487abf3adb2207a4d137485780cf318ecc4928",
+    "hal/ftel_isp_v1/pipeline/wb/ftel_isp_wb.c": "3eb889a1dd2144878eefa55dc0ced3e266b1a2cae9e60675a81e2e2141e6e3f2",
+    "hal/ftel_isp_v1/registers/ftel_isp_regs.h": "ae94f74444824f138b159ff2d98f7cccf264933a49757b6e1f86bed1d88b4118",
+    "hal/ftel_isp_v1/stats/aec/ftel_isp_aec.c": "6d4cb2e15e279c7b7a67b99b69aec0f7787674bd75416549b351e9bd91fc6258",
+    "hal/ftel_isp_v1/stats/af/ftel_isp_af.c": "0091ac03e03820ab41dbcfffdb880e4d609a1a0ff4a301cebc8a13239f96b51e",
+    "hal/ftel_isp_v1/stats/awb/ftel_isp_awb.c": "7a1408b1ed38da646c7cc8d5bde35ac7f6cb79aa9b948c720d81698d3f54d28a",
+    "hal/ftel_isp_v1/stats/ftel_isp_3a.c": "09dc264659e710fc093b08b79f132e630784a74c7960ce3035c3905e4f2b4ec7",
+    "hal/include/common/ftel_isp_common.h": "2654a924436e8004bc9fbcb52cd206ffe7e7e1441a8265817eb31604a21ee73d",
+    "hal/include/io/dma/ftel_isp_dma.h": "3691aa20939e8867e4b8d367d438d954a9c00e53d60d4ac7657d73bf3bbe50c2",
+    "hal/include/io/output/ftel_isp_output.h": "8c44a86f2e606b3c9b8843b3662b92add6d2ba6e72fca3a99143b433e42137c3",
+    "hal/include/pipeline/blc/ftel_isp_blc.h": "78e2ae7bba7701574a50424453cfcd9060392a0fac5d100049ce1c77df5a979d",
+    "hal/include/pipeline/bpc/ftel_isp_bpc.h": "7ee0cd7d92b5558d7d5ee67c28a6a84a8a1d38b35a828441d7c11b0b254e370b",
+    "hal/include/pipeline/ccm/ftel_isp_ccm.h": "507f107e3b198a5c36e94cf73b6e990e3dde92c96dc129fcb018bbd8198319a7",
+    "hal/include/pipeline/cnf/ftel_isp_cnf.h": "ecbbbdf3cec5a60984a40d57482218d687173be77c6bf36d65473b25ca528dee",
+    "hal/include/pipeline/csc/ftel_isp_csc.h": "8ed3a355a6537245237871766dbe31f40ff5d0ce8fe51c6e05d8c939a254dc50",
+    "hal/include/pipeline/demosaic/ftel_isp_demosaic.h": "bd64eced40dad261a2bbd1867d2deb20fe7e56d84edb48dbe0fb895b14a0c0de",
+    "hal/include/pipeline/dg/ftel_isp_dg.h": "2a4a3e4e5659a962fbc20047e847e773e88969e6384a5f9339457d44194d509b",
+    "hal/include/pipeline/ee/ftel_isp_ee.h": "95da52bf7c58bd2a7407d2fe58e59e4f49f30e103fa1a00dee5adbb3f72a8d58",
+    "hal/include/pipeline/ftel_isp_init.h": "f8d16fedaebb5fdb9b9e5b01889243539a345635c6f0ccf8150b7b048731a5b6",
+    "hal/include/pipeline/ftel_isp_stream.h": "561b336e8c45f4e8bf753d14c4a2d9e10d55b6e30c301d1ffd59ac6585bc4d61",
+    "hal/include/pipeline/gamma/ftel_isp_gamma.h": "5005f16a43b047ba2938d8b0a95fee8f4d4629d2cfeff7b3817ec74378229806",
+    "hal/include/pipeline/gtm/ftel_isp_gtm.h": "ce2f512293a67fbb1570cc248a3fd55c0aa2a9f2e1251c5350ac71e608757302",
+    "hal/include/pipeline/ifmt/ftel_isp_ifmt.h": "dec203f12c07d4457035597fbc0db2105d63a8abf27250a9ba381db5b62dd000",
+    "hal/include/pipeline/lsc/ftel_isp_lsc.h": "0cf3cd00d869d0336c2bbe5776a4ab3221f91e8c4f4c8bbe58231987a75d96fc",
+    "hal/include/pipeline/nr/ftel_isp_nr.h": "672264325f5bb3684431b1872e7a1d5ff69410db6ef19e8e6e8e98c6a3d96e6b",
+    "hal/include/pipeline/wb/ftel_isp_wb.h": "0e83cefffa7012e203b0209deb1ffa336d6366458baf00fb1c21ebaabf8d30bc",
+    "hal/include/stats/aec/ftel_isp_aec.h": "4500fe83dbe47e87a04e979459799af0a82e1e8533406d50080fc7994bd1c317",
+    "hal/include/stats/af/ftel_isp_af.h": "1224d367771f69922ef2e88dc7ba30334004d479342627c7dca6161708cb5e9b",
+    "hal/include/stats/awb/ftel_isp_awb.h": "fd8ce0134dcdb2671b6f934ef0a1adb042831aaabc7a082e3888be867321674d",
+    "hal/include/stats/ftel_isp_3a.h": "2dc3e9a2b332ece88ee8d20f5b271cfa43971023dba01abbebe87e6c4b0a0682",
+    "include/isp/sensors/camx_sensor.h": "f365e1fcfb1d630f41f06b5e290d0e5239fe94f103c46e3bfa41bb769547151f",
+    "module.json": "782388d229ecf1a120f74ecbfce0b34cea34eb6a75f84a51b597ca9876581a35",
+    "runtime/algorithms/3a/aec.c": "f49f6d66d7403b33692523683c44ec36119addc70a66b9544caf04029df2b21b",
+    "runtime/algorithms/3a/af.c": "2f2651a9a0c5fc2bffa9670f99b81d2e886704dee789fe225530958b652e68d1",
+    "runtime/algorithms/3a/awb.c": "540283a1efbc638ac84f0a6c0e37c555079d04411f37024a8230c4fe2b762c9b",
+    "runtime/algorithms/3a/stats.c": "7cdaa2d74f3163426dcded9807b7ce1d0e5670c4666742824aad2cad63750123",
+    "runtime/algorithms/iq.c": "adfe337472ae4ced25c742e33bd61d398bbb6fbfec51378bd76c0be3a700d216",
+    "runtime/algorithms/iq_interpolation.c": "879a7b2d0156393373e37dea7b382506c1771acd2a55e6c3f4df55c04f142106",
+    "runtime/core/isp_sdk.c": "dbd97b4745225798e0dbd93c00bc9edf2027d0f155806c295c8ac51a580c0379",
+    "runtime/drivers/pipeline.c": "dcfadf6be1b284c1ea52497ac84aad25ce3a0398c2c70f6f4becc3575fbbec97",
+    "runtime/include/isp/isp_3a.h": "b49e5f782fefde83d00f0b5ac28a1683e71d0fc8cf1e93da86023923724927bb",
+    "runtime/include/isp/isp_driver.h": "1c48f7f3bb6aa2a0f49a8585a9d3d1e8160b568cc9f22e6bd804da53d6e172d7",
+    "runtime/include/isp/isp_iq_setting.h": "c6e057e423376ad54529f0662caaa845c09da67cbc940ce679d17421fcdcfa21",
+    "runtime/include/isp/isp_pipeline.h": "6ca89682c1a2f40d50ac189af3eeffea4da2ca0c02b1d984452762c79ef85ab7",
+    "runtime/include/isp/isp_types.h": "c11b9b3ec442432d887d7d4bdb6e9d580732aa32a42dba249e93cc3e439a0c2e",
+    "runtime/runtime/iq_update_manager.c": "0c94b7a2e939af1d1f4f00828dcc09b63dd07b7bc61337ee7fd304aab81e4c79",
+    "sensor/camx_xml": "e41e2526be4519d73896b3f0380b000ee2a8e30c4e2025b95b5dd4a48a0296e1",
+    "sensor/driver/imx274_sensor.cpp": "c4d1ba20db8e0e3dcadcd8c08fd8ed464c9d5dbc7f4e9cc33e64adb4071a5e7c",
+    "sensors/camx_plugin.cpp": "a017b136b9f605f3688d48c6246f0726794b19eeaa36e0c94d8a2211c6f14024",
+    "tuning/3a/aec.json": "4d6a5ba2be4132dfd25fde65c6e8c4d9203452ceb1a84f0f1af749ce75d3b32a",
+    "tuning/3a/af.json": "45ff5c3dc193557f8da94a68fb1321a4859e30ce734a0b7663c8b2343e32e45a",
+    "tuning/3a/awb.json": "4745b953e7a7672b4c1cf96560bc1b5405de77ac42db2e80235fb9a6197c4531",
+    "tuning/manifest.json": "c20d09a17608e1fe9c71e91ef769488c97571cf72c707d280c72b92fe4a480fb",
+    "tuning/pipeline/2dnr.json": "01bb29d0f15c8b8a0b5b78616496f4f4f86d3e557148931445ee65a9a9ec5d6d",
+    "tuning/pipeline/blc.json": "910b587bad26b413d6dacd09ae44c17f1e72a96a0f4363f91126cb3552ef0e80",
+    "tuning/pipeline/bpc.json": "bff078a23b09b62a9a7ae1ec08e0c7920c0a9a2203bbb6867a5cb004931fd38e",
+    "tuning/pipeline/ccm.json": "49f9b848d27143b9a68d01260ff4c4d0e9885ad9d63217345099e41311c5de02",
+    "tuning/pipeline/cnf.json": "41a5ae6a221a2143251fb924a6f4ba5519d7c33232433112d202bf3c24fe99aa",
+    "tuning/pipeline/csc.json": "dabb3a9bbecfa1422fa083a59d3bc43948216094cae9b9bbf88494492ee4f448",
+    "tuning/pipeline/demosaic.json": "a9cc3c43f8fb03e666cc25a097879667aebf0bab4c5c2bdadbacf6972e9d90da",
+    "tuning/pipeline/dg.json": "e6fffd44c396399eb6dd41eb5f192b15d9845a591a916748f67c945bc57823a6",
+    "tuning/pipeline/gamma.json": "5e2fef5359613fe8f74b6490c29fdcd68a6c9a3344277a4319be0a883f96f430",
+    "tuning/pipeline/gtm.json": "396672673f71e56f3f8fc0caa88dca6fce2620c279c6a77f9fffd7caf520f3d7",
+    "tuning/pipeline/input_formatter.json": "4f1aa485e7c7af23a506a42c96e8a29925bec99f33a9b966748984876f04efe3",
+    "tuning/pipeline/lsc.json": "4ccac954bd0ecf72cca08d9bbba0dd47a4170b3da9d0123478880ce6e2454f14",
+    "tuning/pipeline/sharpness.json": "e13ae313e54c745b36485e43ef77c7251d88eaf9f3b979b6e09fdee6e13554c3",
+    "tuning/pipeline/wb.json": "b0f8265bbb44d04b9f6fbc93b5a93fb7a0f3c6fd2a9d5ede1a6b9d27f37f3a04"
+  },
+  "mode_id": 0,
+  "module_id": "imx274_demo_module",
+  "pipeline_blocks_compiled": [
+    "input_formatter",
+    "lsc",
+    "bpc",
+    "wb",
+    "dg",
+    "demosaic",
+    "gamma",
+    "csc",
+    "gtm",
+    "cnf",
+    "resizer",
+    "output_formatter",
+    "blc",
+    "ccm",
+    "2dnr",
+    "sharpness"
+  ],
+  "pipeline_blocks_fixed_no_csr": [
+    "demosaic"
+  ],
+  "pipeline_blocks_legacy_demo": [],
+  "pipeline_blocks_normalized_schema": [
+    "input_formatter",
+    "lsc",
+    "bpc",
+    "wb",
+    "dg",
+    "demosaic",
+    "gamma",
+    "csc",
+    "gtm",
+    "cnf",
+    "resizer",
+    "output_formatter",
+    "blc",
+    "ccm",
+    "2dnr",
+    "sharpness"
+  ],
+  "pipeline_blocks_register_mapped": [
+    "input_formatter",
+    "lsc",
+    "bpc",
+    "wb",
+    "dg",
+    "gamma",
+    "csc",
+    "gtm",
+    "cnf",
+    "resizer",
+    "output_formatter",
+    "blc",
+    "ccm",
+    "2dnr",
+    "sharpness"
+  ],
+  "pipeline_hardware_mapping_status": "reference_backend_not_silicon_verified",
+  "pipeline_placeholders_not_compiled": [],
+  "project_id": "imx274_demo",
+  "register_map": {
+    "register_header_sha256": "c448257b9d0c52929aee1c8a9d83d5f12e522fd8823e04b3c924f1a0ed97b4c1",
+    "source_workbook_sha256": "444e72f8d7fd3f35d83a7ce47d455b87dc6df6cda833b11302c6a45fb8b721fa",
+    "target": "ftel_isp_v1",
+    "version_date": "0x18102026",
+    "version_id": "0x00010007"
+  },
+  "schema_version": 1,
+  "sensor_id": 274,
+  "sensor_library": {
+    "abi_version": 1,
+    "buildable": true,
+    "built_by": "CMake",
+    "entrypoint": "isp_sensor_plugin_get_api",
+    "file": "fpt.sensor.imx274.so"
+  },
+  "tuning_schema_version": 5
+}

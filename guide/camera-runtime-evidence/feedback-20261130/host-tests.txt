@@ -1,0 +1,6 @@
+test_camera_session: 547 checks, 0 failures
+test_camera_profiles: 220 checks, 0 failures
+test_camera_pipeline: 103 checks, 0 failures
+test_fx1_camera_irq: 431 checks, 0 failures
+test_camera_freertos: 2461 checks, 0 failures
+Host fixtures do not prove algorithm accuracy, pixel datapaths or FPGA timing.

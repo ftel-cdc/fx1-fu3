@@ -1,0 +1,2 @@
+ISP_IDMA reads=45600 read_bytes=40857600 read_done=45600 read_errors=0 read_lo=0x81000000 read_hi=0x847cafff writes=0 write_bytes=0 write_done=0 write_errors=0 outstanding=0
+ISP_ODMA reads=0 read_bytes=0 read_done=0 read_errors=0 writes=38425 write_bytes=30580110 write_done=38425 write_errors=0 write_lo=0x88000000 write_hi=0x8b9f217d outstanding=0

@@ -1,0 +1,7 @@
+{
+  "sensor.bin": "d78c431f81533efe4c42d45851443870d95125f466b5583dcd22497cf9699401",
+  "tuning.bin": "38e9c9a302ebfac709ecf19eed6e954fb0ef61db495ee0482753678f6de63031",
+  "input.isp16": "5294dcd7db8c92a147daa32e45e67ca5c074ace3462297985bac44ae3f702118",
+  "a_awb_populations.h": "57b6c6e0a71e68ea4ec3bc05b1e3f182c6d35221e19b2bd866d2ad3d76dbda21",
+  "note": "Fresh offline producer/256-ROI MAS validation; byte-identical to the fixture embedded/preloaded in this VP run."
+}
