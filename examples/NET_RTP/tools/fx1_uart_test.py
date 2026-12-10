@@ -18,6 +18,13 @@ Examples (run in FX1/hw/fpga; the board image must run the UART app):
   scripts/h264/fx1_uart_test.py --model --res 1280x720 --fps 5 --duration 10 --deliver store   # no board
   scripts/h264/fx1_uart_test.py --boot build/fw/cpu_h264_uart_app_ddr/cpu_h264_uart_app_ddr.img  # new firmware, no PDI
 
+camera_bringup images (NET_RTP make PLATFORM=cam; load it first with
+tools/fx1_app_load.py --detach): 1080p is coded 1920x1088 with crop 4, e.g.
+  tools/fx1_uart_test.py --res 1920x1080 --frames 60 --no-pace --modes ionly,ip --deliver store --baud 1562500 --exit-app
+  tools/fx1_uart_test.py --source camera --cam-mode 1080p --cam-raw off --res 1920x1080 --frames 30 --fps 30 --modes ip ...
+PSNR is reported for Y, U and V (U/V show whether the encoder and the source agree
+on the chroma plane offsets).
+
 Logs: <logs-root>/<timestamp>_uart_test_<WxH>_<fps>fps_<dur>s.log plus a sibling
 folder with stream.h264, decoded.yuv (optional), frames.csv, uart_text.log,
 uart_raw.bin and summary.json. Needs the dialout group for /dev/ttyUSB0.
@@ -44,16 +51,19 @@ from pathlib import Path
 EX_ROOT = Path(__file__).resolve().parents[1]     # fx1-fu3/examples/NET_RTP
 WORKSPACE = EX_ROOT.parents[2]                   # /home/buupq/fx1_fpga (logs/)
 CPU_HZ = 100_000_000
+# Clock of the encoder PERF counter (enc_cycles); --enc-hz, e.g. 190e6 for the 190 MHz H.264 image.
+ENC_HZ = CPU_HZ
 BOOT_BAUD = 115200
 BOOT_DIVISOR = 54
 
 CMD_PING, CMD_INFO, CMD_BAUD, CMD_CFG, CMD_PATTERN, CMD_START, CMD_DUMP = 1, 2, 3, 4, 5, 6, 7
-CMD_WRITE, CMD_READ, CMD_MEMTEST, CMD_BOOT = 0x10, 0x11, 0x12, 0x13
+CMD_WRITE, CMD_READ, CMD_MEMTEST, CMD_BOOT, CMD_EXIT = 0x10, 0x11, 0x12, 0x13, 0x14
 CMD_CAM_INIT, CMD_CAM_STATUS, CMD_CAM_WB, CMD_CAM_RAW = 0x20, 0x21, 0x22, 0x23
 CAM_MODES = {"pattern": 0, "720p": 1, "1080p": 2}
 SOURCES = {"pattern": 0, "load": 1, "camera": 2}
 DELIVERY = {"stream": 0, "store": 1}
 CFG_FLAG_VERBOSE, CFG_FLAG_NOPACE, CFG_FLAG_ORDER = 1, 2, 4
+CFG_FLAG_CAM_NOFIX = 32   # cam platform: encode the writer's 1080-row I420 slot without the chroma relayout
 NAL_MODES = {"aligned": 0, "contiguous": 8, "keep": 16}
 # GOP modes: name -> (M, N). Inter GOPs use the SISLAB closed-GOP order.
 MODES = {"ionly": (1, 1), "ip": (2, 2), "ipb": (4, 2), "ipb8": (8, 2)}
@@ -416,6 +426,19 @@ def psnr_y(a: bytes, b: bytes, w: int, h: int) -> float:
     return 99.0 if mse == 0 else 10 * np.log10(255 * 255 / mse)
 
 
+def psnr_uv(a: bytes, b: bytes, w: int, h: int) -> tuple[float, float]:
+    """PSNR of the U and V planes of two w x h I420 frames."""
+    import numpy as np
+    out = []
+    n = (w // 2) * (h // 2)
+    for off in (w * h, w * h + n):
+        pa = np.frombuffer(a, np.uint8, n, off).astype(np.float64)
+        pb = np.frombuffer(b, np.uint8, n, off).astype(np.float64)
+        mse = float(((pa - pb) ** 2).mean())
+        out.append(99.0 if mse == 0 else 10 * np.log10(255 * 255 / mse))
+    return out[0], out[1]
+
+
 def crop_frame(frame: bytes, w: int, coded_h: int, h: int) -> bytes:
     if coded_h == h:
         return frame
@@ -553,6 +576,7 @@ def run_case(app: App, info: dict, case: Case, args, outdir: Path, say) -> dict:
     else:
         slots = min(frames, 8)
     flags = (CFG_FLAG_VERBOSE if args.verbose_fw else 0) | (CFG_FLAG_NOPACE if args.no_pace else 0)
+    flags |= CFG_FLAG_CAM_NOFIX if args.cam_nofix else 0
     flags |= NAL_MODES[args.nal_mode]
     order = encoding_order(gop_m, gop_n, frames)
     ftype = [t for _, _, t in order]          # by encode index
@@ -663,7 +687,7 @@ def run_case(app: App, info: dict, case: Case, args, outdir: Path, say) -> dict:
                 continue
             hdr = received[i][0]
             state = "repaired" if i in repaired else ("BAD" if i in bad_boundary else "ok")
-            csv.write(f"{i},{hdr[1]},{hdr[2]},{hdr[2] / CPU_HZ * 1000:.3f},{hdr[3] * tick:.2f},"
+            csv.write(f"{i},{hdr[1]},{hdr[2]},{hdr[2] / ENC_HZ * 1000:.3f},{hdr[3] * tick:.2f},"
                       f"{hdr[4] * tick:.2f},{hdr[5] & 1},{display_of[i] % slots},{state},{ftype[i]},{display_of[i]}\n")
     if repaired:
         say(f"NAL repair: restored the start code + IDR header before {len(repaired)} frame(s) "
@@ -679,14 +703,14 @@ def run_case(app: App, info: dict, case: Case, args, outdir: Path, say) -> dict:
         "nal_bytes": nal_total, "avg_frame_bytes": nal_total / max(len(received), 1),
         "bitrate_kbps": nal_total * 8 / 1000 / max(run.get("frames_done", 1) / max(case.fps, 1e-9), 1e-9),
         "enc_cycles_avg": enc_avg, "enc_cycles_max": run.get("max_cycles", 0),
-        "encoder_fps_capacity": CPU_HZ / enc_avg if enc_avg else 0,
+        "encoder_fps_capacity": ENC_HZ / enc_avg if enc_avg else 0, "enc_hz": ENC_HZ,
         "late_frames": run.get("late", 0), "board_wall_s": wall_s,
         "achieved_fps": run.get("frames_done", 0) / wall_s if wall_s else 0,
         "host_run_s": host_run, "bad_frames": bad, "repaired_boundaries": len(repaired),
     }
 
     # Decode and PSNR.
-    decoded_frames, psnrs = 0, []
+    decoded_frames, psnrs, psnrs_uv = 0, [], []
     if args.model:
         res["decode"] = "skipped (host model emits fake NAL)"
         res["model_signature_ok"] = all(b"\x65\x88" in nal[:16] for _, nal in received.values())
@@ -702,6 +726,7 @@ def run_case(app: App, info: dict, case: Case, args, outdir: Path, say) -> dict:
                 for i in range(decoded_frames):   # decoder output is in display order
                     ref = crop_frame(src[i % slots], w, coded_h, h)
                     psnrs.append(psnr_y(raw[i * out_bytes:(i + 1) * out_bytes], ref, w, h))
+                    psnrs_uv.append(psnr_uv(raw[i * out_bytes:(i + 1) * out_bytes], ref, w, h))
             pass
         res["decode"] = "ffmpeg OK" if proc.returncode == 0 else f"ffmpeg errors: {proc.stderr.strip()[:300]}"
         if source == "camera" and decoded_frames:
@@ -712,9 +737,13 @@ def run_case(app: App, info: dict, case: Case, args, outdir: Path, say) -> dict:
             raw_cam = app.read_mem(slot_base, frame_bytes)
             (outdir / "last_camera_frame.yuv").write_bytes(raw_cam)
             last_dec = raw[(decoded_frames - 1) * out_bytes:decoded_frames * out_bytes]
-            res["camera_last_frame_psnr_y"] = psnr_y(last_dec, crop_frame(raw_cam, w, coded_h, h), w, h)
+            # --cam-nofix: the slot holds the writer's packed w x h I420 frame as it is.
+            ref_cam = raw_cam[:out_bytes] if args.cam_nofix else crop_frame(raw_cam, w, coded_h, h)
+            res["camera_last_frame_psnr_y"] = psnr_y(last_dec, ref_cam, w, h)
+            pu, pv = psnr_uv(last_dec, ref_cam, w, h)
+            res["camera_last_frame_psnr_u"], res["camera_last_frame_psnr_v"] = pu, pv
             say(f"camera: last encoded frame (slot {st['lock_slot']}) vs its decode: "
-                f"PSNR-Y {res['camera_last_frame_psnr_y']:.2f} dB; writer frames {st['frames_done']}, "
+                f"PSNR-Y {res['camera_last_frame_psnr_y']:.2f} U {pu:.2f} V {pv:.2f} dB; writer frames {st['frames_done']}, "
                 f"overflow {st['err_overflow']}, short {st['err_short']}")
             for name, src_file in (("last_camera_frame.png", outdir / "last_camera_frame.yuv"),):
                 subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p",
@@ -740,6 +769,9 @@ def run_case(app: App, info: dict, case: Case, args, outdir: Path, say) -> dict:
         if psnrs:
             res["psnr_y_avg"] = sum(psnrs) / len(psnrs)
             res["psnr_y_min"] = min(psnrs)
+            res["psnr_u_avg"] = sum(u for u, _ in psnrs_uv) / len(psnrs_uv)
+            res["psnr_v_avg"] = sum(v for _, v in psnrs_uv) / len(psnrs_uv)
+            res["psnr_uv_min"] = min(min(u, v) for u, v in psnrs_uv)
             with open(outdir / "psnr.csv", "w") as f:
                 f.write("frame,psnr_y\n" + "".join(f"{i},{p:.2f}\n" for i, p in enumerate(psnrs)))
     # Per frame type: frames (= slice NALs), bytes, encoder cycles, boundary
@@ -872,6 +904,10 @@ def main() -> int:
                          "over UART, so UART speed does not limit the frame rate; stream: send each "
                          "frame during the run (UART-limited)")
     ap.add_argument("--no-pace", action="store_true", help="encode back to back (measures max fps)")
+    ap.add_argument("--cam-nofix", action="store_true",
+                    help="cam platform: encode the writer's 1080-row slot without moving its chroma planes")
+    ap.add_argument("--exit-app", action="store_true",
+                    help="cam platform: EXIT at the end, back to the resident firmware prompt")
     ap.add_argument("--allow-late", action="store_true", help="late frames do not fail the test")
     ap.add_argument("--min-psnr", type=float, default=30.0)
     ap.add_argument("--verbose-fw", action="store_true", help="firmware prints one LOG line per frame")
@@ -887,7 +923,12 @@ def main() -> int:
     ap.add_argument("--logs-root", type=Path, default=Path(os.environ.get("FX1_LOGS_ROOT", WORKSPACE / "logs")))
     ap.add_argument("--model", action="store_true",
                     help="run against the host model (build/fw/host/test_cpu_h264_uart_app), no board")
+    ap.add_argument("--enc-hz", type=float, default=CPU_HZ,
+                    help="clock of the encoder PERF counter behind enc_cycles (default 100e6; 190e6 for the "
+                         "190 MHz H.264 image): enc ms and encoder fps capacity")
     args = ap.parse_args()
+    global ENC_HZ
+    ENC_HZ = args.enc_hz
 
     if args.source == "load" and not args.input:
         ap.error("--source load needs --input")
@@ -1024,6 +1065,11 @@ def main() -> int:
     finally:
         try:
             app.restore_baud()
+            if args.exit_app and not args.model:
+                st, _ = app.port.command(CMD_EXIT, idle_timeout=5)
+                say(f"EXIT: {err_name(st) if st else 'OK'} (back to the resident firmware)")
+        except Exception as error:  # noqa: BLE001 - best effort
+            say(f"WARNING: EXIT failed: {error}")
         finally:
             port.close()
             raw_log.close()
@@ -1048,7 +1094,7 @@ def main() -> int:
         for r in results:
             for t, v in r.get("per_type", {}).items():
                 say(f"{r['case']:38s} {t:4s} {v['frames']:6d} {v['bytes_avg'] / 1000:7.1f} "
-                    f"{v['enc_cycles_avg'] / CPU_HZ * 1000:7.2f} {v['boundary_repaired']:8d} {v['boundary_bad']:8d} "
+                    f"{v['enc_cycles_avg'] / ENC_HZ * 1000:7.2f} {v['boundary_repaired']:8d} {v['boundary_bad']:8d} "
                     f"{v['decoded_low_psnr']:8d} {v['not_decoded']:5d}")
     verdict = "PASS" if results and all(r["verdict"] == "PASS" for r in results) and rc == 0 else "FAIL"
     say(f"=== RESULT: {verdict}")

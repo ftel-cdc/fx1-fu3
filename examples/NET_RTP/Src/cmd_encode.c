@@ -39,10 +39,19 @@ void cmd_cfg(const uint8_t *p, uint32_t len) {
     /* A live camera has no future frames: I-only/IP encode the latest slot
      * (>= 4 slots); B frames (GOP M > 2) are captured at their display time and
      * encoded later (cam_capture_slot), which needs a larger ring (>= 16). */
+#ifdef NET_RTP_CAM
+    /* camera_bringup writer: two fixed 1920x1080 slots, so no B frames, and the
+     * coded picture is 1920 wide and at most 1088 rows (camera_xv.c). */
+    if (source == SRC_CAMERA && (w != XV_WIDTH || h > XV_HEIGHT + 8u || CFG_GOP_M(get_u32(p + 24)) > 2u)) {
+        send_response(ERR_BAD_CFG, 0, 0u);
+        return;
+    }
+#else
     if (source == SRC_CAMERA && (slots < 4u || (CFG_GOP_M(get_u32(p + 24)) > 2u && slots < 16u))) {
         send_response(ERR_BAD_CFG, 0, 0u);
         return;
     }
+#endif
     cfg.width = w;
     cfg.height = h;
     cfg.frame_bytes = frame_bytes;
@@ -76,7 +85,7 @@ void cmd_cfg(const uint8_t *p, uint32_t len) {
     // fills the slots; START restarts it for a camera run. Not gated on
     // cam.ready: the writer may have been started by the firmware that ran
     // before a BOOT.
-    cam_wr(CR_WR_CTRL, 0u);
+    cam_writer_stop();
     delay_us(20000u);
     const uint32_t words[5] = {frame_bytes, stride, CMB_BASE, CMB_BYTES / stride, cfg.period_cycles};
     send_response(0u, words, 5u);
@@ -145,11 +154,8 @@ void cmd_start(void) {
             cap_late = cap.late - late0;
             cmb = slot_addr(slot);
         } else if (cfg.source == SRC_CAMERA) {
-            // Latest complete camera frame; lock its slot while it is encoded
-            // (and afterwards, so the host can read the last encoded frame).
-            const uint32_t slot = cam_rd(CR_LAST_SLOT) & 0xffu;
-            cam_wr(CR_LOCK, slot);
-            cmb = slot_addr(slot);
+            result = cam_frame(&cmb);   // latest complete camera frame, kept until the next call
+            if (result != 0u) break;
         }
         uint32_t nal = NAL_BASE;
         if (cfg.deliver == DELIVER_STORE) {

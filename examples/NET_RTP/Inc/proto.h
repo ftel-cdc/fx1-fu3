@@ -20,7 +20,8 @@
 #define CMD_WRITE        0x10u
 #define CMD_READ         0x11u
 #define CMD_MEMTEST      0x12u
-#define CMD_BOOT         0x13u
+#define CMD_BOOT         0x13u   // fu3 platform only
+#define CMD_EXIT         0x14u   // cam platform: return to the resident firmware (UART back to 115200)
 #define CMD_CAM_INIT     0x20u   // FX1_APP_CAMERA images
 #define CMD_CAM_STATUS   0x21u
 #define CMD_CAM_WB       0x22u   // r, g, b gains (8.8 fixed point)
@@ -46,6 +47,9 @@
 // the first frame, the encoder advances it itself.
 #define CFG_FLAG_NAL_CONTIG 8u
 #define CFG_FLAG_NAL_KEEP   16u
+// cam platform, camera source: encode the writer's 1080-row I420 slot as it is,
+// without moving the chroma planes to the coded height (camera_xv.c).
+#define CFG_FLAG_CAM_NOFIX  32u
 #define CFG_GOP_M(f)     (((f) >> 8) & 15u)   // 0 = 1 (I-only)
 #define CFG_GOP_N(f)     (((f) >> 12) & 15u)  // 0 = 1
 #define MAX_ORDER_FRAMES (STAGING_BYTES / 2u)

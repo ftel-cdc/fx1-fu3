@@ -43,8 +43,10 @@ typedef struct {
 
 extern app_cfg_t cfg;
 extern app_run_t run;
+extern uint32_t h264_perf_cycles;
 uint32_t slot_addr(uint32_t slot);
 uint32_t encoder_init(void);
+uint32_t encoder_restart(void);
 uint32_t encode_frame(uint32_t index, uint32_t cmb, uint32_t nal, uint32_t final_frame, uint32_t *nal_len, uint32_t *enc_cycles);
 
 #endif

@@ -5,7 +5,11 @@
 #include <stdint.h>
 #include "board.h"
 
+#ifdef NET_RTP_CAM
+int ddr_ready(void) { return 1; }   // no status window on the camera_bringup bus (board.h)
+#else
 int ddr_ready(void) { return read32(DDR_STATUS_ADDR) == DDR_STATUS_READY; }
+#endif
 
 // INFO/PING flags: bit 0 = DDR image, bit 1 = DDR calibrated.
 // bit 2 = camera image, bit 3 = Ethernet image.

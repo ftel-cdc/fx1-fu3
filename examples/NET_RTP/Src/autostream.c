@@ -26,6 +26,22 @@
 #ifndef FX1_AUTO_DEST_PORT
 #define FX1_AUTO_DEST_PORT  5004u
 #endif
+// Camera mode and coded picture: 720p on fu3; the camera_bringup images have
+// only 1080p30, coded 1920x1088 with SPARA2 frame_crop_bottom = 4 (1080 rows).
+#ifdef NET_RTP_CAM
+#define AUTO_CAM_MODE   2u
+#define AUTO_W          1920u
+#define AUTO_H          1088u
+#define AUTO_SPARA2     (4u << 6)
+#else
+#define AUTO_CAM_MODE   1u
+#define AUTO_W          1280u
+#define AUTO_H          720u
+#define AUTO_SPARA2     0u
+#endif
+#ifndef FX1_AUTO_FPS_MILLI
+#define FX1_AUTO_FPS_MILLI 10000u
+#endif
 static void put_u16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void put_u32(uint8_t *p, uint32_t v) { put_u16(p, v); put_u16(p + 2, v >> 16); }
 
@@ -36,7 +52,7 @@ void autostream(void) {
     }
     uint8_t b[28];
     uart_puts("LOG AUTO plain UDP stream, no host: send any byte on UART0 to stop\r\n");
-    put_u32(b, 1u); put_u32(b + 4, 0u); put_u32(b + 8, 0u);   // CAM_INIT 720p, bayer phase 0
+    put_u32(b, AUTO_CAM_MODE); put_u32(b + 4, 0u); put_u32(b + 8, 0u);   // CAM_INIT, bayer phase 0
     cmd_cam_init(b, 12u);
     const uint32_t source = cam.ready ? SRC_CAMERA : SRC_PATTERN;
     if (cam.ready) {
@@ -56,11 +72,11 @@ void autostream(void) {
         }
         if (fx1_eth.up && !cfg.valid) {
             uint8_t c[28];
-            put_u16(c, 1280u); put_u16(c + 2, 720u);
-            put_u32(c + 4, 10000u);          // fps_milli
+            put_u16(c, AUTO_W); put_u16(c + 2, AUTO_H);
+            put_u32(c + 4, FX1_AUTO_FPS_MILLI);
             put_u32(c + 8, 30000u);          // frames per encoder sequence
             c[12] = 28u; c[13] = (uint8_t)source; c[14] = (uint8_t)DELIVER_STREAM; c[15] = 8u;
-            put_u32(c + 16, 1u); put_u32(c + 20, 0u);
+            put_u32(c + 16, 1u); put_u32(c + 20, AUTO_SPARA2);
             put_u32(c + 24, CFG_FLAG_ORDER | (2u << 8) | (2u << 12));   // GOP I P I P
             cmd_cfg(c, 28u);
             if (cfg.valid && source == SRC_PATTERN) cmd_pattern();

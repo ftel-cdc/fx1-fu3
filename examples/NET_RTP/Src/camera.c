@@ -10,6 +10,8 @@
 #include "h264enc.h"
 #include "camera.h"
 
+#ifndef NET_RTP_CAM   /* the camera_bringup images use camera_xv.c */
+
 // ---------------------------------------------------------------------------
 // Camera (FX1_APP_CAMERA): IMX274 on FMC01 -> CSI-2 RX -> demosaic -> I420
 // writer (rtl/platform/camera/m_fpt_fx1_camera_subsystem.sv). The sensor
@@ -260,6 +262,17 @@ void cmd_cam_raw(const uint8_t *p, uint32_t len) {
     send_response(0u, &source, 1u);
 }
 
+void cam_writer_stop(void) { cam_wr(CR_WR_CTRL, 0u); }
+
+// Latest complete camera frame; its slot stays locked while it is encoded (and
+// afterwards, so the host can read the last encoded frame).
+uint32_t cam_frame(uint32_t *cmb_out) {
+    const uint32_t slot = cam_rd(CR_LAST_SLOT) & 0xffu;
+    cam_wr(CR_LOCK, slot);
+    *cmb_out = slot_addr(slot);
+    return 0u;
+}
+
 // Start the frame writer into the CMB slots for the configured size.
 uint32_t cam_writer_start(void) {
     if (!cam.ready) return ERR_CAM_NOT_INIT;
@@ -312,3 +325,5 @@ uint32_t cam_capture_slot(uint32_t display, uint64_t t0, uint32_t *slot_out) {
     *slot_out = slot;
     return 0u;
 }
+
+#endif /* !NET_RTP_CAM */

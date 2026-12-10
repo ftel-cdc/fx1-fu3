@@ -11,15 +11,40 @@
 #   make AUTO_DEST_IP=0xFFFFFFFFu auto              broadcast instead
 #   make clean
 # .img: BOOT image (tools/fx1_eth_stream_ctl.py --boot); .mem: 64 KiB ISRAM init for a PDI.
+#
+# PLATFORM=cam: the camera_bringup images live-xilinx-isp-h264-eth[-190mhz]
+# (Xilinx CSI-2 RX + v_demosaic + v_csc + I420 writer, SISLAB H.264 2.5.4, FTEL MAC).
+# UART0 0x040E_0000; the firmware is a UART app at 0xC000_0000 (<= 200 KiB) that the
+# resident camera firmware loads ("load", XMODEM) and runs ("run app"); EXIT returns.
+#   make PLATFORM=cam         build/cam/net_rtp.{elf,bin,dump,map}  (tools/fx1_app_load.py --detach)
+#   make PLATFORM=cam auto    build/cam/net_rtp_auto.*  1080p camera, plain UDP without a host
 
 RISCV_PREFIX ?= $(if $(shell command -v riscv-none-elf-gcc 2>/dev/null),riscv-none-elf-,/opt/riscv-tools/xpack-riscv-none-elf-gcc-14.2.0-3/bin/riscv-none-elf-)
 CC      := $(RISCV_PREFIX)gcc
 OBJCOPY := $(RISCV_PREFIX)objcopy
 OBJDUMP := $(RISCV_PREFIX)objdump
+SIZE    := $(RISCV_PREFIX)size
 PYTHON  ?= /usr/bin/python3
 
 ROOT  := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+PLATFORM ?= fu3
+ifeq ($(PLATFORM),fu3)
 BUILD ?= $(ROOT)/build
+LINKER    := $(ROOT)/boot/app.ld
+STARTUP   := $(ROOT)/boot/startup.S
+PLAT_DEFS :=
+CC_ARCH   := rv32imc
+LD_ARCH   := rv32imc_zicsr
+else ifeq ($(PLATFORM),cam)
+BUILD ?= $(ROOT)/build/cam
+LINKER    := $(ROOT)/boot/app_cam.ld
+STARTUP   := $(ROOT)/boot/startup_cam.S
+PLAT_DEFS := -DNET_RTP_CAM
+CC_ARCH   := rv32imc_zicsr_zifencei
+LD_ARCH   := rv32imc_zicsr_zifencei
+else
+$(error PLATFORM=$(PLATFORM): use fu3 or cam)
+endif
 MDF   := $(abspath $(ROOT)/../../neon-mdf)
 ETH_DRV_DIR := $(MDF)/components/driver/eth/platform/fx1/reference
 
@@ -28,30 +53,41 @@ UART_DIVISOR   ?= 54
 # Autostream destination, host order: 172.27.54.10:5004; 0xFFFFFFFFu = broadcast.
 AUTO_DEST_IP   ?= 0xAC1B360Au
 AUTO_DEST_PORT ?= 5004u
+# Autostream frame rate (fps * 1000).
+AUTO_FPS_MILLI ?= 10000u
 
 # Inc/ must come before the neon-mdf include folders: neon-mdf has its own fx1_eth.h.
 INCLUDES := -I$(ROOT)/Inc -I$(ETH_DRV_DIR) -I$(MDF)/arch/RISCV/Device/FTEL/FX1/Include
-CFLAGS := -march=rv32imc -mabi=ilp32 -mno-relax -mcmodel=medany -O2 -g \
+CFLAGS := -march=$(CC_ARCH) -mabi=ilp32 -mno-relax -mcmodel=medany -O2 -g \
 	-ffreestanding -fno-builtin -fno-common -fno-pic -fno-pie \
 	-msmall-data-limit=0 -ffunction-sections -fdata-sections \
-	-Wall -Wextra -Werror -DFX1_UART_DIVISOR=$(UART_DIVISOR) $(INCLUDES)
-LDFLAGS := -march=rv32imc_zicsr -mabi=ilp32 -mno-relax -nostdlib -nostartfiles -static \
-	-Wl,--build-id=none -Wl,--no-relax -Wl,--gc-sections -Wl,-T,$(ROOT)/boot/app.ld
+	-Wall -Wextra -Werror -DFX1_UART_DIVISOR=$(UART_DIVISOR) $(PLAT_DEFS) $(INCLUDES)
+LDFLAGS := -march=$(LD_ARCH) -mabi=ilp32 -mno-relax -nostdlib -nostartfiles -static \
+	-Wl,--build-id=none -Wl,--no-relax -Wl,--gc-sections -Wl,-T,$(LINKER)
 
 SRCS := $(wildcard $(ROOT)/Src/*.c) $(ETH_DRV_DIR)/eth_drv.c
-DEPS := $(SRCS) $(wildcard $(ROOT)/Inc/*.h) $(ROOT)/boot/startup.S $(ROOT)/boot/app.ld
+DEPS := $(SRCS) $(wildcard $(ROOT)/Inc/*.h) $(STARTUP) $(LINKER) $(ROOT)/Makefile
 DEFS_net_rtp      :=
-DEFS_net_rtp_auto := -DFX1_APP_AUTOSTREAM -DFX1_AUTO_DEST_IP=$(AUTO_DEST_IP) -DFX1_AUTO_DEST_PORT=$(AUTO_DEST_PORT)
+DEFS_net_rtp_auto := -DFX1_APP_AUTOSTREAM -DFX1_AUTO_DEST_IP=$(AUTO_DEST_IP) -DFX1_AUTO_DEST_PORT=$(AUTO_DEST_PORT) \
+	-DFX1_AUTO_FPS_MILLI=$(AUTO_FPS_MILLI)
 
 .PHONY: all auto clean
+ifeq ($(PLATFORM),fu3)
 all: $(BUILD)/net_rtp.img $(BUILD)/net_rtp.mem $(BUILD)/net_rtp.dump
 	@echo "NET_RTP: $(BUILD)/net_rtp.img (BOOT image), .mem (ISRAM)"
 auto: $(BUILD)/net_rtp_auto.img $(BUILD)/net_rtp_auto.mem $(BUILD)/net_rtp_auto.dump
 	@echo "NET_RTP autostream: $(BUILD)/net_rtp_auto.img, .mem (ISRAM of a PDI)"
+else
+all: $(BUILD)/net_rtp.bin $(BUILD)/net_rtp.dump
+	@$(SIZE) $(BUILD)/net_rtp.elf
+	@echo "NET_RTP cam: $(BUILD)/net_rtp.bin ($$(stat -c %s $(BUILD)/net_rtp.bin) bytes), load with tools/fx1_app_load.py"
+auto: $(BUILD)/net_rtp_auto.bin $(BUILD)/net_rtp_auto.dump
+	@echo "NET_RTP cam autostream: $(BUILD)/net_rtp_auto.bin, load with tools/fx1_app_load.py"
+endif
 
 $(BUILD)/%.elf: $(DEPS)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(DEFS_$*) $(LDFLAGS) -Wl,-Map,$(BUILD)/$*.map $(ROOT)/boot/startup.S $(SRCS) -o $@
+	$(CC) $(CFLAGS) $(DEFS_$*) $(LDFLAGS) -Wl,-Map,$(BUILD)/$*.map $(STARTUP) $(SRCS) -o $@
 
 $(BUILD)/%.bin: $(BUILD)/%.elf
 	$(OBJCOPY) -O binary $< $@

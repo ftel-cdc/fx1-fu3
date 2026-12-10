@@ -93,7 +93,10 @@ def main() -> int:
     ap.add_argument("--res", default="1280x720")
     ap.add_argument("--fps", type=float, default=10.0)
     ap.add_argument("--qp", type=int, default=28)
-    ap.add_argument("--mode", choices=["ionly", "ip"], default="ip", help="GOP: I-only or I P I P")
+    ap.add_argument("--mode", default="ip",
+                    help="GOP: ionly, ip (I P I P), ibp (M=3: I B P), ipb (M=4: I B P P), ipb8, or gopN "
+                         "(N = I-to-I distance 1..15; N >= 3 has B frames). B GOPs need firmware with B-frame STREAM "
+                         "and --slots >= 16 for the camera")
     ap.add_argument("--seq-frames", type=int, default=30000, help="frames per encoder sequence (<= 32768)")
     ap.add_argument("--slots", type=int, default=8)
     ap.add_argument("--board-ip", default="172.27.54.13")
@@ -118,8 +121,18 @@ def main() -> int:
     ap.add_argument("--duration", type=float, default=0, help="stop after N seconds (0 = Ctrl-C)")
     ap.add_argument("--status-ms", type=int, default=1000)
     ap.add_argument("--verbose-fw", action="store_true", help="one LOG line per frame")
+    ap.add_argument("--enc-mhz", type=int, default=0,
+                    help="encoder (PERF counter) clock in MHz, e.g. 190 or 200: the firmware logs encode "
+                         "times with it (STREAM word 4; needs the encode-log firmware, 0 = not sent)")
+    ap.add_argument("--cam-nofix", action="store_true",
+                    help="cam platform: encode the writer's 1080-row slot without moving its chroma planes")
+    ap.add_argument("--no-eth", action="store_true",
+                    help="encode-only STREAM (flag bit 1): no ETH_INIT/ETH_CFG/ETH_STATUS, for PDIs without "
+                         "Ethernet (needs the encode-only STREAM firmware)")
     ap.add_argument("--logs-root", type=Path, default=WORKSPACE / "logs")
     args = ap.parse_args()
+    if args.no_eth and (args.dest_lock or args.loopback or args.eth_test or args.detach):
+        ap.error("--no-eth excludes --dest-lock, --loopback, --eth-test and --detach")
     if args.dest_lock and not args.dest_ip:
         ap.error("--dest-lock needs --dest-ip (the PC that receives the UDP stream, or 255.255.255.255)")
     # SIGTERM (and SIGINT, ignored by a background job of a non-interactive shell)
@@ -173,49 +186,54 @@ def main() -> int:
         if boot:
             app.boot(boot, info["staging"])
             info = app.connect(args.baud)
-        if not info["flags"] & APP_FLAG_ETH:
+        if not args.no_eth and not info["flags"] & APP_FLAG_ETH:
             raise u.AppError("the running firmware has no Ethernet (flags 0x%x); BOOT cpu_h264_uart_app_cam_eth.img"
                              % info["flags"])
         if not info["ddr_calibrated"]:
             raise u.AppError("DDR not calibrated")
 
-        # Ethernet
-        st, v = wait_response(port, CMD_ETH_INIT, send(port, CMD_ETH_INIT, struct.pack("<I", 5000)), 30)
-        say("ETH_INIT: %s id=0x%08x buildcfg=0x%08x phy=0x%08x reg23=0x%04x bmsr=0x%04x aux=0x%04x link=%d"
-            % (u.err_name(st) if st else "OK", *v[:7]))
-        if st:
-            raise u.AppError(f"ETH_INIT: {u.err_name(st)}")
-        if not v[6]:
-            say("WARNING: no Ethernet link (cable to the gateway PC, its card up?); streaming starts anyway")
-        mac = bytes(int(x, 16) for x in args.board_mac.split(":")) if args.board_mac else bytes(6)
-        cfg = struct.pack("<I6sHIHHHH", ip_u32(args.board_ip), mac, ETH_CFG_LOCK if args.dest_lock else 0,
-                          ip_u32(args.dest_ip), args.dest_port, args.src_port, args.mtu, 0)
-        st, v = wait_response(port, CMD_ETH_CFG, send(port, CMD_ETH_CFG, cfg), 10)
-        locked = len(v) > 8 and v[8]
-        if args.dest_lock and not locked:
-            raise u.AppError("ETH_CFG: the running firmware has no fixed destination (BOOT firmware v5 or newer)")
-        say(f"ETH_CFG: {u.err_name(st) if st else 'OK'} board {ip_str(v[0])}, destination "
-            + (f"{ip_str(v[1])}:{v[2]} (MAC {'known' if v[3] else 'unknown, ARP retried every second'})"
-               + (", fixed: plain UDP, no subscribe or timeout" if locked else "") if v[1] else
-               "= the subscriber (start fx1_rtsp_relay.py on the gateway PC)") + f", MTU {v[5]}")
-        if args.loopback:
-            # PHY near-end loopback self-test: TX DMA (one and two descriptors, payload
-            # from DDR), MAC, RMII, PHY and RX DMA without any cable partner.
-            st, v = wait_response(port, CMD_ETH_TEST, send(port, CMD_ETH_TEST,
-                                  struct.pack("<III", args.loopback, args.loopback_size, 1)), 60)
-            k = dict(zip(["sent", "ok", "bad", "lost", "other", "tx_err", "desc_rb_err", "first_bad", "link"], v or []))
-            say(f"LOOPBACK {args.loopback} x {args.loopback_size} B: {u.err_name(st) if st else 'PASS'} {k}")
-            if args.loopback_only:
-                st, v = wait_response(port, CMD_ETH_STATUS, send(port, CMD_ETH_STATUS), 10)
-                say(f"ETH_STATUS words: {v}")
-                say(f"=== end, rc={1 if st or k.get('ok') != args.loopback else 0}")
-                return 1 if k.get("ok") != args.loopback else 0
-        if args.eth_test:
-            st, v = wait_response(port, CMD_ETH_TEST, send(port, CMD_ETH_TEST, struct.pack("<II", args.eth_test, 1000)), 30)
-            say(f"ETH_TEST {args.eth_test} x 1000 B: {u.err_name(st) if st else 'OK'} sent={v[0] if v else 0}")
+        # Ethernet (skipped by --no-eth: encode-only STREAM, nothing is sent)
+        if args.no_eth:
+            say("--no-eth: no ETH_INIT/ETH_CFG; STREAM encodes only (sizes and timing measured, no packets)")
+        else:
+            st, v = wait_response(port, CMD_ETH_INIT, send(port, CMD_ETH_INIT, struct.pack("<I", 5000)), 30)
+            say("ETH_INIT: %s id=0x%08x buildcfg=0x%08x phy=0x%08x reg23=0x%04x bmsr=0x%04x aux=0x%04x link=%d"
+                % (u.err_name(st) if st else "OK", *v[:7]))
+            if st:
+                raise u.AppError(f"ETH_INIT: {u.err_name(st)}")
+            if not v[6]:
+                say("WARNING: no Ethernet link (cable to the gateway PC, its card up?); streaming starts anyway")
+            mac = bytes(int(x, 16) for x in args.board_mac.split(":")) if args.board_mac else bytes(6)
+            cfg = struct.pack("<I6sHIHHHH", ip_u32(args.board_ip), mac, ETH_CFG_LOCK if args.dest_lock else 0,
+                              ip_u32(args.dest_ip), args.dest_port, args.src_port, args.mtu, 0)
+            st, v = wait_response(port, CMD_ETH_CFG, send(port, CMD_ETH_CFG, cfg), 10)
+            locked = len(v) > 8 and v[8]
+            if args.dest_lock and not locked:
+                raise u.AppError("ETH_CFG: the running firmware has no fixed destination (BOOT firmware v5 or newer)")
+            say(f"ETH_CFG: {u.err_name(st) if st else 'OK'} board {ip_str(v[0])}, destination "
+                + (f"{ip_str(v[1])}:{v[2]} (MAC {'known' if v[3] else 'unknown, ARP retried every second'})"
+                   + (", fixed: plain UDP, no subscribe or timeout" if locked else "") if v[1] else
+                   "= the subscriber (start fx1_rtsp_relay.py on the gateway PC)") + f", MTU {v[5]}")
+            if args.loopback:
+                # PHY near-end loopback self-test: TX DMA (one and two descriptors, payload
+                # from DDR), MAC, RMII, PHY and RX DMA without any cable partner.
+                st, v = wait_response(port, CMD_ETH_TEST, send(port, CMD_ETH_TEST,
+                                      struct.pack("<III", args.loopback, args.loopback_size, 1)), 60)
+                k = dict(zip(["sent", "ok", "bad", "lost", "other", "tx_err", "desc_rb_err", "first_bad", "link"], v or []))
+                say(f"LOOPBACK {args.loopback} x {args.loopback_size} B: {u.err_name(st) if st else 'PASS'} {k}")
+                if args.loopback_only:
+                    st, v = wait_response(port, CMD_ETH_STATUS, send(port, CMD_ETH_STATUS), 10)
+                    say(f"ETH_STATUS words: {v}")
+                    say(f"=== end, rc={1 if st or k.get('ok') != args.loopback else 0}")
+                    return 1 if k.get("ok") != args.loopback else 0
+            if args.eth_test:
+                st, v = wait_response(port, CMD_ETH_TEST, send(port, CMD_ETH_TEST, struct.pack("<II", args.eth_test, 1000)), 30)
+                say(f"ETH_TEST {args.eth_test} x 1000 B: {u.err_name(st) if st else 'OK'} sent={v[0] if v else 0}")
 
         # Encoder configuration and source
-        gop_m, gop_n = u.MODES[args.mode]
+        gop_m, gop_n = (3, 2) if args.mode == "ibp" else u.gop_of(args.mode)
+        if gop_m > 2 and args.source == "camera" and args.slots < 16:
+            raise u.AppError("B GOPs with the camera need --slots 16 or more (frames wait for the next P)")
         flags = (u.CFG_FLAG_VERBOSE if args.verbose_fw else 0)
         if gop_m > 1:
             flags |= u.CFG_FLAG_ORDER | (gop_m << 8) | (gop_n << 12)   # STREAM does not use the order table
@@ -228,10 +246,13 @@ def main() -> int:
             say(f"CAM_INIT {args.cam_mode}: raw {ci['raw_w']}x{ci['raw_h']}, {ci['frames_0p2s']} frames in 0.2 s, "
                 f"I2C errors {ci['i2c_errors']}")
             app.cam_wb(tuple(float(x) for x in args.wb.split(",")))
-        cfgp = struct.pack("<HHIIBBBBIII", w, h, round(args.fps * 1000), seq, args.qp, source, 0, args.slots, 1, 0,
-                           flags)
+        # Coded height: a multiple of 16; the SPS crops the rest (1080 = 1088 - 2 * 4).
+        coded_h = (h + 15) // 16 * 16
+        flags |= u.CFG_FLAG_CAM_NOFIX if args.cam_nofix else 0
+        cfgp = struct.pack("<HHIIBBBBIII", w, coded_h, round(args.fps * 1000), seq, args.qp, source, 0, args.slots, 1,
+                           ((coded_h - h) // 2) << 6, flags)
         fb, stride, cmb, max_slots, period = app.ok(u.CMD_CFG, cfgp, what="CFG")
-        say(f"CFG {w}x{h} {args.fps:g} fps QP {args.qp} GOP {args.mode} source {args.source} x{args.slots}, "
+        say(f"CFG {w}x{coded_h} (shown {h} rows) {args.fps:g} fps QP {args.qp} GOP {args.mode} source {args.source} x{args.slots}, "
             f"sequence {seq} frames, frame {fb} B")
         if args.source == "pattern":
             cyc = app.ok(u.CMD_PATTERN, what="PATTERN", idle_timeout=120)[0]
@@ -239,7 +260,11 @@ def main() -> int:
 
         # Stream
         say("STREAM: Ctrl-C stops" + (f" (or after {args.duration:g} s)" if args.duration else ""))
-        sseq = send(port, CMD_STREAM, struct.pack("<III", args.frames, 1 if args.verbose_fw else 0, args.status_ms))
+        sflags = (1 if args.verbose_fw else 0) | (2 if args.no_eth else 0)
+        spay = struct.pack("<III", args.frames, sflags, args.status_ms)
+        if args.enc_mhz:
+            spay += struct.pack("<I", args.enc_mhz)
+        sseq = send(port, CMD_STREAM, spay)
         if args.detach:
             # Leave the board streaming: watch the first status lines, then exit
             # without sending anything (any byte on UART0 would stop the stream).
@@ -284,14 +309,15 @@ def main() -> int:
             f"{r.get('bytes', 0) * 8 / max(1, r.get('wall_ms', 1)):.0f} kbit/s average")
         if st:
             rc = 1
-        st, v = wait_response(port, CMD_ETH_STATUS, send(port, CMD_ETH_STATUS), 10)
-        keys = ["up", "link", "rx", "tx", "rx_err", "tx_err", "rx_bad_csum", "arp_req", "arp_rep", "icmp_req", "udp",
-                "ctrl", "other", "rtp_pkts", "rtp_bytes", "rtp_nals", "tx_full_timeout", "dest_valid", "dest_ip",
-                "dest_port", "tx_stat", "rx_stat", "rx_drop", "desc_rb_err", "icmp_rep"]
-        s = dict(zip(keys, v))
-        if "dest_ip" in s:
-            s["dest_ip"] = ip_str(s["dest_ip"])
-        say(f"ETH_STATUS: {s}")
+        if not args.no_eth:
+            st, v = wait_response(port, CMD_ETH_STATUS, send(port, CMD_ETH_STATUS), 10)
+            keys = ["up", "link", "rx", "tx", "rx_err", "tx_err", "rx_bad_csum", "arp_req", "arp_rep", "icmp_req", "udp",
+                    "ctrl", "other", "rtp_pkts", "rtp_bytes", "rtp_nals", "tx_full_timeout", "dest_valid", "dest_ip",
+                    "dest_port", "tx_stat", "rx_stat", "rx_drop", "desc_rb_err", "icmp_rep"]
+            s = dict(zip(keys, v))
+            if "dest_ip" in s:
+                s["dest_ip"] = ip_str(s["dest_ip"])
+            say(f"ETH_STATUS: {s}")
     except (u.AppError, TimeoutError, OSError) as error:
         say(f"ERROR: {error}")
         rc = 1

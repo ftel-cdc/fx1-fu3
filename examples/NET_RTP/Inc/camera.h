@@ -62,6 +62,24 @@ void cmd_cam_status(void);
 void cmd_cam_wb(const uint8_t *p, uint32_t len);
 void cmd_cam_raw(const uint8_t *p, uint32_t len);
 uint32_t cam_writer_start(void);
+void cam_writer_stop(void);
+// Latest complete camera frame for the encoder (I-only and IP GOPs): its CMB
+// address in *cmb_out; the frame stays untouched until the next call.
+uint32_t cam_frame(uint32_t *cmb_out);
 uint32_t cam_capture_slot(uint32_t display, uint64_t t0, uint32_t *slot_out);
+
+#ifdef NET_RTP_CAM
+// camera_bringup live-xilinx-isp-h264-eth[-190mhz] (camera_xv.c): the resident
+// firmware runs IMX274 1080p30 -> Xilinx CSI-2 RX -> v_demosaic -> v_csc (YUV420)
+// -> I420 writer. The writer captures one 1920x1080 frame per command into one
+// of two fixed DDR slots, I420 packed for 1080 rows (Cb at +0x1F_A400).
+#define XV_BASE          0x08210000u   // demosaic +0x000, CSC +0x100, capture +0x200
+#define XV_MON_BASE      0x08201000u   // camera monitor: +0 CSI frames, +4 lines per frame
+#define XV_SLOT0         0x82000000u
+#define XV_SLOT_BYTES    0x00400000u
+#define XV_WIDTH         1920u
+#define XV_HEIGHT        1080u
+void cam_log_stats(void);   // " cap= cap_err= cap_wait_ms= fix_ms= fix_max_ms=" for the STREAM status line
+#endif
 
 #endif

@@ -61,6 +61,9 @@ static void serve_one(void) {
     case CMD_READ:    cmd_read(rx_buf, len); break;
     case CMD_MEMTEST: cmd_memtest(rx_buf, len); break;
     case CMD_BOOT:    cmd_boot(rx_buf, len); break;
+#ifdef NET_RTP_CAM
+    case CMD_EXIT:    cmd_exit(); break;
+#endif
     case CMD_CAM_INIT:   cmd_cam_init(rx_buf, len); break;
     case CMD_CAM_STATUS: cmd_cam_status(); break;
     case CMD_CAM_WB:     cmd_cam_wb(rx_buf, len); break;
@@ -91,11 +94,20 @@ int main(void) {
     uart_puts(APP_FLAGS ? (ddr_ready() ? " (DDR, calibrated)" : " (DDR, NOT calibrated)") : " (SYSRAM)");
     log_field(" CMB=", CMB_BASE);
     log_field(" max=", MAX_WIDTH << 16 | MAX_HEIGHT);
+#ifdef NET_RTP_CAM
+    uart_puts(" platform=camera_bringup (UART app, EXIT returns)");
+#endif
     uart_puts(" ready\r\n");
 #ifdef FX1_APP_AUTOSTREAM
     autostream();
 #endif
+#ifdef NET_RTP_CAM
+    app_exit_requested = 0u;
+    while (!app_exit_requested) serve_one();
+    return 0;
+#else
     for (;;) {
         serve_one();
     }
+#endif
 }

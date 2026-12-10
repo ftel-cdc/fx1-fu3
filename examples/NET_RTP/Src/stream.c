@@ -81,9 +81,8 @@ void cmd_stream(const uint8_t *p, uint32_t len) {
         const uint64_t t_cap = read_cycles();
         uint32_t cmb = slot_addr(done % cfg.slots);
         if (cfg.source == SRC_CAMERA) {
-            const uint32_t slot = cam_rd(CR_LAST_SLOT) & 0xffu;
-            cam_wr(CR_LOCK, slot);
-            cmb = slot_addr(slot);
+            result = cam_frame(&cmb);
+            if (result != 0u) break;
         }
         const uint32_t area = done & 1u;
         const uint32_t nal = NAL_BASE + area * area_bytes;
@@ -132,7 +131,7 @@ void cmd_stream(const uint8_t *p, uint32_t len) {
             seq_i = 0u;
             sequences++;
             h264_write(H264_SCON, 0u);
-            result = encoder_init();
+            result = encoder_restart();   // no reference clear: a short sequence must not stall
         }
         if (t_done - t_status >= status_cycles) {
             const uint32_t ms = (uint32_t)((t_done - t_status) / (CPU_CLOCK_HZ / 1000u));
@@ -150,6 +149,10 @@ void cmd_stream(const uint8_t *p, uint32_t len) {
             uart_puts(" txerr="); uart_dec(txerr + fx1_eth.st.tx_err);
             uart_puts(" txfull="); uart_dec(fx1_eth.st.tx_full_timeout);
             uart_puts(" link="); uart_dec(fx1_eth_link());
+#ifdef NET_RTP_CAM
+            uart_puts(" perf="); uart_dec(h264_perf_cycles);
+            if (cfg.source == SRC_CAMERA) cam_log_stats();
+#endif
             if (fx1_eth_dest_ok()) {
                 uart_puts(" dest=");
                 fx1_eth_putip(fx1_eth.dest_ip);

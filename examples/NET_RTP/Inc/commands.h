@@ -15,6 +15,10 @@ void cmd_write_stream(uint32_t len, uint32_t *sum);
 void cmd_read(const uint8_t *p, uint32_t len);
 void cmd_memtest(const uint8_t *p, uint32_t len);
 void cmd_boot(const uint8_t *p, uint32_t len);
+#ifdef NET_RTP_CAM
+extern uint32_t app_exit_requested;
+void cmd_exit(void);
+#endif
 void cmd_cfg(const uint8_t *p, uint32_t len);
 void cmd_pattern(void);
 uint32_t store_table(uint32_t frame);

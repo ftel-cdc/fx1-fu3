@@ -7,6 +7,7 @@
 #include "uart.h"
 #include "proto.h"
 #include "h264enc.h"
+#include "camera.h"
 #include "commands.h"
 
 void cmd_ping(void) {
@@ -95,6 +96,26 @@ void cmd_memtest(const uint8_t *p, uint32_t len) {
     send_response(errors ? ERR_MEMTEST : 0u, words, 5u);
 }
 
+#ifdef NET_RTP_CAM
+// No BOOT copier on the camera_bringup images: load a new app with the resident
+// firmware ("load", "run app") after EXIT.
+void cmd_boot(const uint8_t *p, uint32_t len) {
+    (void)p; (void)len;
+    send_response(ERR_BAD_CMD, 0, 0u);
+}
+
+// EXIT: stop the encoder and the camera writer, answer, set UART0 back to the
+// resident firmware's 115200 baud and return from main() to it.
+uint32_t app_exit_requested;
+void cmd_exit(void) {
+    h264_write(H264_SCON, 0u);
+    cam_writer_stop();
+    send_response(0u, 0, 0u);
+    uart_drain();
+    uart_set_divisor(54u);
+    app_exit_requested = 1u;
+}
+#else
 // BOOT payload: bytes:u32 sum:u32 -- image already written to STAGING_BASE.
 void cmd_boot(const uint8_t *p, uint32_t len) {
     if (len != 8u) { send_response(ERR_BAD_LEN, 0, 0u); return; }
@@ -114,3 +135,4 @@ void cmd_boot(const uint8_t *p, uint32_t len) {
     io_fence();
     fx1_copier(STAGING_BASE, bytes);
 }
+#endif

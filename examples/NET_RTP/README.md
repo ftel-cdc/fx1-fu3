@@ -28,7 +28,8 @@ Inc/    board.h  uart.h  proto.h  h264enc.h  pattern.h  camera.h  commands.h  fx
 Src/    main.c  board.c  uart.c  proto.c  h264enc.c  pattern.c  camera.c
         cmd_system.c  cmd_encode.c  cmd_eth.c  stream.c  autostream.c  fx1_eth.c  fx1_nal.c
 tools/  fx1_eth_stream_ctl.py  fx1_uart_test.py  fx1_rtsp_relay.py  vivado_program_pdi.tcl
-        bin_to_readmemh.py  run_demo.sh
+        bin_to_readmemh.py  run_demo.sh  run_fu3_bench.sh  run_cam_bench.sh  fx1_app_load.py
+        h264_jtag_stream.py (encode order for fx1_uart_test.py, copied from FX1 scripts/h264)
 docs/   uart_protocol.md (UART commands)   network.md (subscribe, RTSP, plain UDP, autostream)
 ```
 
@@ -69,6 +70,49 @@ make auto     # build/net_rtp_auto.*: plain UDP to AUTO_DEST_IP:AUTO_DEST_PORT w
 ```
 
 `riscv-none-elf-gcc` is taken from `PATH`, otherwise from `/opt/riscv-tools/xpack-riscv-none-elf-gcc-14.2.0-3/bin`.
+
+## camera_bringup images (`PLATFORM=cam`)
+
+The same firmware also runs on the camera_bringup images `live-xilinx-isp-h264-eth` and `live-xilinx-isp-h264-eth-190mhz`. These images have:
+- the Xilinx CSI-2 RX, `v_demosaic`, `v_csc` and an I420 writer;
+- SISLAB H.264 2.5.4;
+- the FTEL MAC.
+
+One such PDI is `/home/shared/fx1_fpga/runs/h264_v2.5.4/h264_190mhz_board_test.pdi`.
+
+```
+make PLATFORM=cam        # build/cam/net_rtp.{elf,bin,dump,map}
+make PLATFORM=cam auto   # build/cam/net_rtp_auto.*: 1080p camera, plain UDP, no host (AUTO_FPS_MILLI)
+```
+
+| | fu3 (default) | cam |
+|---|---|---|
+| UART0 | `0x440D_0000` | `0x040E_0000` |
+| Firmware | BOOT image in ISRAM (copier at `0x0001_FF00`) | UART app at `0xC000_0000` (≤ 200 KiB), data at `0xC004_0000`. Loaded by the resident camera firmware (`load` XMODEM, `run app`); `EXIT` (0x14) returns to it |
+| Staging and WRITE window | SYSRAM `0x1000_0000` | Shared SRAM `0xC008_0000`–`0xC03F_FFFF` |
+| DDR status | `0xFFFF_F000` | None (the bus has no such window; `ddr_ready()` = 1) |
+| Camera | `camera.c`: IMX274 720p/1080p over `axi_iic`, continuous writer ring at `0xFFE3_0000` | `camera_xv.c`: the resident firmware runs IMX274 1080p30. `CAM_INIT` writes the demosaic/CSC setup again, and `CAM_WB` scales the CSC matrix columns. The I420 writer at `0x0821_0200` fills two slots, `0x8200_0000` and `0x8240_0000`: one is encoded while the other captures the next frame. No B frames, width 1920 |
+| Encode time | PERF counters (100 MHz encoder) | `mcycle` around the activation, because the encoder may run at 190 MHz; PERF is only logged |
+
+The writer packs 1080 rows, with Cb at `+0x1F_A400`. The encoder codes 1088 rows (SPARA2 crop 4) and, per the SISLAB guide, reads Cb at `+W*1088`. `cam_frame()` therefore moves the chroma planes to the coded offsets in place and repeats row 1079. `CFG` flag `CFG_FLAG_CAM_NOFIX` (32, tool option `--cam-nofix`) skips the move. `fx1_uart_test.py` reports PSNR for Y, U and V, so both layouts can be compared on the board.
+
+```
+tools/fx1_app_load.py --detach                     # load build/cam/net_rtp.bin, leave it in command mode
+tools/fx1_uart_test.py --res 1920x1080 --frames 60 --no-pace --modes ionly,ip --deliver store --baud 1562500
+tools/fx1_eth_stream_ctl.py --no-boot --source camera --cam-mode 1080p --res 1920x1080 --fps 30 \
+    --dest-ip 172.27.54.10 --dest-lock --baud 1562500
+tools/run_cam_bench.sh                             # all of the above; PDI=<pdi> programs it first
+```
+
+`run_cam_bench.sh` stops if another process, possibly another user's terminal, holds UART0.
+
+Since 2026-12-09 the `xilinx-isp-h264-eth-190mhz` profile builds the FX1_0312 reference platform instead (`camera_bringup/create_camera_platform.tcl`, `m_fpt_fx1_board_top.pdi`). Its ISRAM holds the default fu3 build of this firmware with a PLIC/timer wrapper (`camera_bringup/fw/net_rtp_build.mk`), so nothing is loaded. On that image, use:
+
+```
+PDI=<m_fpt_fx1_board_top.pdi> ENC_HZ=190e6 tools/run_fu3_bench.sh   # program, boot banner, pattern/camera 720p+1080p, ETH
+```
+
+`ENC_HZ` (`fx1_uart_test.py --enc-hz`) gives the clock of the encoder PERF counter. The fu3 build times each frame with that counter, so encode ms and encoder fps assume 100 MHz unless it is set. The `achieved fps` figure is taken from the CPU wall clock and needs no correction.
 
 ## Run
 
