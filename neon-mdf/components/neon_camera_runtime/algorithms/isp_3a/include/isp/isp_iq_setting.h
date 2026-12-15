@@ -86,9 +86,12 @@ isp_status_t isp_iq_bpc_setting(const isp_pipeline_block_view_t *block,
 typedef struct {
     uint8_t enabled, profile_index; /* Lower gain region when blending. */
     uint16_t chroma_threshold, luma_threshold, chroma_blend_q8;
+    uint8_t mas_valid, radius; /* Revision 3 guided-filter controls. */
+    uint16_t epsilon, blend_weight_q8;
 } isp_cnf_setting_t;
 
-/* Revision 2 holds values inside gain intervals, blends gaps and clamps the
+/* Revision 3 carries MAS epsilon/radius/blend; radius selects the nearest region.
+ * Revision 2 holds legacy thresholds inside gain intervals, blends gaps and clamps the
  * endpoints. One shared CCT leaf per interval. Validate the complete block;
  * gain 0 selects the first interval. Revision 1 remains a fixed threshold pair. */
 isp_status_t isp_iq_cnf_setting(const isp_pipeline_block_view_t *block,
@@ -97,11 +100,14 @@ isp_status_t isp_iq_cnf_setting(const isp_pipeline_block_view_t *block,
 typedef struct {
     uint8_t enabled, mode, median_prefilter_enabled, profile_index;
     uint16_t manual_variance, variance_scale_q8, variance_min, variance_max;
-    uint16_t subband_scale_q8[4]; /* LL, LH, HL, HH. */
+    uint8_t levels; /* Revision 3: 1..3, nearest region; legacy defaults to 3. */
+    uint16_t subband_scale_q8[4]; /* Level 1: LL, LH, HL, HH. */
+    uint16_t subband_l2_scale_q8[4], subband_l3_scale_q8[4];
     uint16_t blend_q8, seed_variance, variance_curve[17];
 } isp_noise_setting_t;
 
-/* Revision 2: eight gain intervals, each with one constant CCT leaf. Numeric
+/* Revision 3 adds nearest-region levels and interpolated L2/L3 scales.
+ * Revision 2: eight gain intervals, each with one constant CCT leaf. Numeric
  * values blend across gaps; median uses the nearest region (upper at midpoint).
  * Mode is global. Validate every region, including inactive mode inputs.
  * Gain 0 selects the first interval. Revision 1 retains legacy defaults.

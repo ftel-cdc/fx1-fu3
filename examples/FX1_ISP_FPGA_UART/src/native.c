@@ -31,11 +31,13 @@ bool native_gain_iq(native_state_t *n,uint32_t gain,fx1_isp_profile_t *p)
     bpc.factory_count>FX1_ISP_IQ_BPC_MAX_POINTS || (bpc.factory_count && !bpc.factory_coordinates))return false;
 #undef BLOCK
  fx1_isp_iq_payload_t *q=&p->iq;
- q->noise.enabled=noise.enabled;q->noise.mode=noise.mode;q->noise.median_enabled=noise.median_prefilter_enabled;
+ q->noise.enabled=noise.enabled;q->noise.mode=noise.mode;q->noise.levels=noise.levels;q->noise.median_enabled=noise.median_prefilter_enabled;
  q->noise.manual_variance=noise.manual_variance;q->noise.variance_scale_q8=noise.variance_scale_q8;
  q->noise.variance_min=noise.variance_min;q->noise.variance_max=noise.variance_max;
  q->noise.blend_q8=noise.blend_q8;q->noise.seed_variance=noise.seed_variance;
  memcpy(q->noise.subband_scale_q8,noise.subband_scale_q8,sizeof(q->noise.subband_scale_q8));
+ memcpy(q->noise.subband_l2_scale_q8,noise.subband_l2_scale_q8,sizeof(q->noise.subband_l2_scale_q8));
+ memcpy(q->noise.subband_l3_scale_q8,noise.subband_l3_scale_q8,sizeof(q->noise.subband_l3_scale_q8));
  memcpy(q->noise.variance_curve,noise.variance_curve,sizeof(q->noise.variance_curve));
  q->ee.enabled=ee->enabled;q->ee.activity_enabled=ee->activity_enable;q->ee.contrast_enabled=ee->contrast_enable;
  q->ee.radial_enabled=ee->radial_enable;q->ee.alpha_q15=ee->alpha_q15;q->ee.beta_q15=ee->beta_q15;
@@ -57,9 +59,13 @@ bool native_gain_iq(native_state_t *n,uint32_t gain,fx1_isp_profile_t *p)
   if(x>=WIDTH || y>=HEIGHT || (i && position<=previous))return false;
   q->bpc.points[i].x=x;q->bpc.points[i].y=y;previous=position;
  }
- /* Legacy tuning values remain metadata. Enabled CNF requires explicit MAS
-  * GF_EPS from the board profile; the validator rejects missing MAS controls. */
+ /* Rev3 supplies MAS controls directly; legacy thresholds remain metadata
+  * and require explicitly authored board controls when CNF is enabled. */
  q->cnf.enabled=cnf.enabled;
+ if(cnf.mas_valid) {
+  q->cnf.mas_valid=1;q->cnf.updated=cnf.enabled;q->cnf.gf_eps=cnf.epsilon;
+  q->cnf.gf_radius=cnf.radius;q->cnf.blend_q8=cnf.blend_weight_q8;
+ }
  q->cnf.tuning_chroma_threshold=cnf.chroma_threshold;
  q->cnf.tuning_luma_threshold=cnf.luma_threshold;
  q->cnf.tuning_blend_q8=cnf.chroma_blend_q8;

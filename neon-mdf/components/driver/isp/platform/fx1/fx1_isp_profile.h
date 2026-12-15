@@ -45,16 +45,17 @@ typedef struct {
     } gtm;
     struct {
         uint8_t enabled;
-        uint16_t chroma_threshold, luma_threshold, blend_q8; /* legacy schema; never inferred as EPS */
-        uint8_t updated, mas_valid; /* Explicit MAS guided-filter controls. */
+        uint16_t chroma_threshold, luma_threshold, blend_q8; /* thresholds are legacy; blend is MAS Q8 */
+        uint8_t updated, mas_valid, gf_radius; /* Explicit MAS guided-filter controls. */
         uint16_t gf_eps;
         /* Decoded tuning metadata, never interpreted as guided-filter EPS. */
         uint16_t tuning_chroma_threshold, tuning_luma_threshold, tuning_blend_q8;
     } cnf;
     struct {
-        uint8_t enabled, mode, median_enabled;
+        uint8_t enabled, mode, median_enabled, levels;
         uint16_t manual_variance, variance_scale_q8, variance_min, variance_max;
-        uint16_t subband_scale_q8[4], blend_q8, seed_variance, variance_curve[17];
+        uint16_t subband_scale_q8[4], subband_l2_scale_q8[4], subband_l3_scale_q8[4];
+        uint16_t blend_q8, seed_variance, variance_curve[17];
     } noise;
     struct {
         uint8_t enabled, activity_enabled, contrast_enabled, radial_enabled;
@@ -73,7 +74,7 @@ typedef struct {
 /* One native profile contract, including disabled-block diagnostic profiles.
  * Algorithm outputs are owned values; bank/resident allocation belongs to driver.
  * Statistics configuration is a board/package contract, not invented tuning. */
-#define FX1_ISP_PROFILE_ABI 4u
+#define FX1_ISP_PROFILE_ABI 5u
 typedef struct {
     uint32_t engines, context;
     uint16_t ae_columns, ae_rows, awb_columns, awb_rows;

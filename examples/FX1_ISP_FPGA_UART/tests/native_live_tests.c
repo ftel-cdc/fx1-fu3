@@ -141,6 +141,13 @@ static void arm_and_apply(const neon_isp_session_backend_t *ops,unsigned profile
  assert((o.flags&NEON_ISP_OBS_APPLIED) && o.applied_id==profile);clean_errors();
  unsigned bank=mmio.reg[R(TUNE_STATUS)/4]&1u,resident=backend.bank_resident[bank];
  assert(mmio.nr[bank][16]==p.iq.noise.variance_curve[16]);
+ assert(mmio.reg[R(TUNE_NR_CTRL)/4]==(p.iq.noise.mode|((uint32_t)p.iq.noise.median_enabled<<2)|((uint32_t)p.iq.noise.levels<<3)));
+ for(unsigned i=0;i<4;++i) {
+  assert(mmio.reg[(R(TUNE_NR_L2_LL_SCALE)+4*i)/4]==p.iq.noise.subband_l2_scale_q8[i]);
+  assert(mmio.reg[(R(TUNE_NR_L3_LL_SCALE)+4*i)/4]==p.iq.noise.subband_l3_scale_q8[i]);
+ }
+ assert(mmio.reg[R(CNF_GF_EPS)/4]==(p.iq.cnf.gf_eps|((uint32_t)p.iq.cnf.gf_radius<<16)));
+ assert(mmio.reg[R(TUNE_CNF_BLEND)/4]==p.iq.cnf.blend_q8);
  assert(mmio.bpc[bank][1]==(p.iq.bpc.points[1].x|((uint32_t)p.iq.bpc.points[1].y<<16)));
  assert(mmio.ee[resident][0][63]==p.iq.ee.luma_q15[63]);
  assert(mmio.ee[resident][1][63]==p.iq.ee.activity_q15[63]);
@@ -184,7 +191,7 @@ int main(void)
  mmio_recovery_done(&mmio,0);arm_and_apply(ops,1);
  for(unsigned profile=2;profile<=4;++profile) {
   sample();a.identity.frame=w.identity.frame=profile*8;
-  assert(native_process(&n,&a,&w,&p));assert_gain_mapping(&n,256,&p);
+  assert(native_process(&n,&a,&w,&p));assert_gain_mapping(&n,n.input_gain,&p);
   /* Startup and live IQ use the same compiled 17x13 mesh geometry. */
   assert(p.iq.lsc.nx==baseline_profile.iq.lsc.nx && p.iq.lsc.ny==baseline_profile.iq.lsc.ny);
   neon_isp_session_config_t geometry=test_geometry(&p);

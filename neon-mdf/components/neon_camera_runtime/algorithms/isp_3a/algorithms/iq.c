@@ -396,12 +396,13 @@ isp_status_t isp_iq_cnf_setting(const isp_pipeline_block_view_t *block,
         result.chroma_threshold = rd16(p + 2u);
         result.luma_threshold = rd16(p + 4u);
         result.chroma_blend_q8 = 256u;
-    } else if (block->schema_revision == 2u) {
+    } else if (block->schema_revision == 2u || block->schema_revision == 3u) {
         if (block->size != 164u || p[0] > 1u || p[1] != 8u || p[2] || p[3] ||
             !valid_gain_records(p, 4u, 20u)) return ISP_EINVAL;
         for (i = 0u; i < 8u; ++i) {
             const uint8_t *r = p + 4u + i * 20u;
-            if (rd16(r + 12u) > 510u || rd16(r + 14u) > 255u ||
+            if ((block->schema_revision == 2u && rd16(r + 12u) > 510u) ||
+                rd16(r + 14u) > (block->schema_revision == 3u ? 7u : 255u) ||
                 rd16(r + 16u) > 256u || rd16(r + 18u)) return ISP_EINVAL;
         }
         select_gain_records(p, 4u, 20u, analog_gain_q8, &lower, &upper, &weight);
@@ -411,6 +412,13 @@ isp_status_t isp_iq_cnf_setting(const isp_pipeline_block_view_t *block,
         result.luma_threshold = (uint16_t)isp_iq_lerp_q16(rd16(left + 14u), rd16(right + 14u), weight);
         result.chroma_blend_q8 = (uint16_t)isp_iq_lerp_q16(rd16(left + 16u), rd16(right + 16u), weight);
     } else return ISP_EINVAL;
+    if (block->schema_revision == 3u) {
+        result.mas_valid = 1u;
+        result.epsilon = result.chroma_threshold;
+        result.radius = (uint8_t)rd16((weight < 32768u ? left : right) + 14u);
+        result.blend_weight_q8 = result.chroma_blend_q8;
+        result.chroma_threshold = result.luma_threshold = result.chroma_blend_q8 = 0u;
+    }
     result.enabled = p[0];
     *out = result;
     return ISP_OK;
@@ -422,30 +430,43 @@ isp_status_t isp_iq_noise_setting(const isp_pipeline_block_view_t *block,
     isp_noise_setting_t result;
     const uint8_t *p, *left, *right;
     uint16_t values[27];
-    uint32_t i, lower, upper, weight;
+    uint32_t i, lower, upper, weight, stride;
     if (!block || block->block_id != ISP_PIPELINE_NOISE_2D || !block->payload || !out)
         return ISP_EINVAL;
     p = block->payload;
     memset(&result, 0, sizeof(result));
+    result.levels = 3u;
+    for (i = 0u; i < 4u; ++i) {
+        result.subband_l2_scale_q8[i] = 256u;
+        result.subband_l3_scale_q8[i] = 256u;
+    }
     if (block->schema_revision == 1u) {
         if (block->size != 1u || p[0] > 1u) return ISP_EINVAL;
         result.median_prefilter_enabled = 1u;
         result.variance_scale_q8 = result.blend_q8 = 256u;
         result.variance_max = 65535u;
         for (i = 0u; i < 4u; ++i) result.subband_scale_q8[i] = 256u;
-    } else if (block->schema_revision == 2u) {
-        if (block->size != 548u || p[0] > 1u || p[1] > 2u || p[2] != 8u || p[3] ||
-            !valid_gain_records(p, 4u, 68u)) return ISP_EINVAL;
+    } else if (block->schema_revision == 2u || block->schema_revision == 3u) {
+        stride = block->schema_revision == 3u ? 84u : 68u;
+        if (block->size != 4u + 8u * stride || p[0] > 1u || p[1] > 2u || p[2] != 8u || p[3] ||
+            !valid_gain_records(p, 4u, stride)) return ISP_EINVAL;
         for (i = 0u; i < 8u; ++i) {
-            const uint8_t *r = p + 4u + i * 68u;
-            if (r[12] > 1u || r[13] || rd16(r + 18u) > rd16(r + 20u) ||
+            const uint8_t *r = p + 4u + i * stride;
+            if (r[12] > 1u || (block->schema_revision == 3u ? (r[13] < 1u || r[13] > 3u) : r[13] != 0u) || rd16(r + 18u) > rd16(r + 20u) ||
                 rd16(r + 30u) > 256u) return ISP_EINVAL;
         }
-        select_gain_records(p, 4u, 68u, analog_gain_q8, &lower, &upper, &weight);
-        left = p + 4u + lower * 68u; right = p + 4u + upper * 68u;
+        select_gain_records(p, 4u, stride, analog_gain_q8, &lower, &upper, &weight);
+        left = p + 4u + lower * stride; right = p + 4u + upper * stride;
         for (i = 0u; i < 27u; ++i)
             values[i] = (uint16_t)isp_iq_lerp_q16(rd16(left + 14u + i * 2u),
                                                  rd16(right + 14u + i * 2u), weight);
+        if (block->schema_revision == 3u) {
+            result.levels = weight < 32768u ? left[13] : right[13];
+            for (i = 0u; i < 4u; ++i) {
+                result.subband_l2_scale_q8[i] = (uint16_t)isp_iq_lerp_q16(rd16(left + 68u + i * 2u), rd16(right + 68u + i * 2u), weight);
+                result.subband_l3_scale_q8[i] = (uint16_t)isp_iq_lerp_q16(rd16(left + 76u + i * 2u), rd16(right + 76u + i * 2u), weight);
+            }
+        }
         result.profile_index = (uint8_t)lower;
         result.mode = p[1];
         result.median_prefilter_enabled = weight < 32768u ? left[12] : right[12];

@@ -69,7 +69,10 @@
 /*==================================================================================================
 *                                        LOCAL MACROS
 ==================================================================================================*/
-#define CSI_REG(name) ((uintptr_t)NEON_FX1_MIPI_CSI2_BASE + NEON_FX1_MIPI_CSI2_##name##_OFFSET)
+#ifndef FX1_MIPI_CSI2_BASE_OVERRIDE
+#define FX1_MIPI_CSI2_BASE_OVERRIDE NEON_FX1_MIPI_CSI2_BASE
+#endif
+#define CSI_REG(name) ((uintptr_t)FX1_MIPI_CSI2_BASE_OVERRIDE + NEON_FX1_MIPI_CSI2_##name##_OFFSET)
 
 /* Limits of the FX1 receiver (MAS v1.4). */
 #define CSI_DMA_ALIGN           NEON_CSI_FX1_DMA_ALIGN_BYTES

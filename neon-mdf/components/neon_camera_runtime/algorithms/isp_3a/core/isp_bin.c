@@ -421,7 +421,7 @@ static isp_status_t decode_pipeline(const isp_bin_view_t *view,
                 id == ISP_PIPELINE_GTM || id == ISP_PIPELINE_LSC ||
                 id == ISP_PIPELINE_INPUT_FORMATTER || id == ISP_PIPELINE_DEMOSAIC ||
                 id == ISP_PIPELINE_CNF || id == ISP_PIPELINE_NOISE_2D || id == ISP_PIPELINE_EE) && revision == 1u) &&
-             !(id == ISP_PIPELINE_BLC && revision == 3u) &&
+             !((id == ISP_PIPELINE_BLC || id == ISP_PIPELINE_CNF || id == ISP_PIPELINE_NOISE_2D) && revision == 3u) &&
              !(id == ISP_PIPELINE_BPC && (revision == 3u || revision == 4u))) ||
             validate_pipeline_block(id, revision, data + offset, length) != ISP_OK)
             return ISP_EINVAL;
