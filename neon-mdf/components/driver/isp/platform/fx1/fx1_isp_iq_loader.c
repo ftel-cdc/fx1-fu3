@@ -9,7 +9,19 @@ uint32_t fx1_isp_iq_caps(const fx1_isp_profile_t *p)
     uint32_t caps=0;
     if(p->iq.gamma.enabled) caps|=FX1_ISP_TUNE_CAPS_GAMMA_BANK_MASK;
     if(p->iq.lsc.enabled || p->iq.ee.enabled) caps|=FX1_ISP_TUNE_CAPS_RESIDENT_OWNERSHIP_MASK;
-    if(p->iq.noise.enabled) caps|=FX1_ISP_TUNE_CAPS_NR_MASK;
+    /* SEAL gates NR tuning against INIT defaults even when NR_2D is off. */
+    uint32_t nr_ctrl=p->iq.noise.enabled?(p->iq.noise.mode|((uint32_t)p->iq.noise.median_enabled<<2)|
+        ((uint32_t)(p->iq.noise.levels?p->iq.noise.levels:FX1_ISP_TUNE_NR_CTRL_LEVELS_RESET)<<FX1_ISP_TUNE_NR_CTRL_LEVELS_SHIFT)):FX1_ISP_TUNE_NR_CTRL_RESET;
+    if(nr_ctrl!=FX1_ISP_TUNE_NR_CTRL_RESET || p->iq.noise.manual_variance!=FX1_ISP_TUNE_NR_VARIANCE_RESET ||
+       p->iq.noise.variance_scale_q8!=FX1_ISP_TUNE_NR_SCALE_RESET ||
+       (p->iq.noise.variance_min|((uint32_t)p->iq.noise.variance_max<<16))!=FX1_ISP_TUNE_NR_LIMITS_RESET ||
+       p->iq.noise.blend_q8!=FX1_ISP_TUNE_NR_BLEND_RESET || p->iq.noise.seed_variance!=FX1_ISP_TUNE_NR_SEED_RESET)
+        caps|=FX1_ISP_TUNE_CAPS_NR_MASK;
+    for(unsigned i=0;i<4;++i) if(p->iq.noise.subband_scale_q8[i]!=FX1_ISP_TUNE_NR_LL_SCALE_RESET ||
+        p->iq.noise.subband_l2_scale_q8[i]!=FX1_ISP_TUNE_NR_L2_LL_SCALE_RESET ||
+        p->iq.noise.subband_l3_scale_q8[i]!=FX1_ISP_TUNE_NR_L3_LL_SCALE_RESET)
+        caps|=FX1_ISP_TUNE_CAPS_NR_MASK;
+    if(p->iq.cnf.blend_q8!=FX1_ISP_TUNE_CNF_BLEND_RESET) caps|=FX1_ISP_TUNE_CAPS_CNF_BLEND_MASK;
     if(p->iq.bpc.enabled && (p->iq.bpc.factory_enabled || p->iq.bpc.color_threshold_enabled)) caps|=FX1_ISP_TUNE_CAPS_BPC_CAL_MASK;
     if(p->iq.csc.look_enabled) caps|=FX1_ISP_TUNE_CAPS_CSC_LOOK_MASK;
     if(p->iq.csc.full_range) caps|=FX1_ISP_TUNE_CAPS_CSC_WIDE_RANGE_MASK;
@@ -24,16 +36,16 @@ bool fx1_isp_iq_valid(const fx1_isp_profile_t *p)
     /* Legacy thresholds are not guided-filter EPS. An enabled CNF needs
      * explicitly authored MAS controls; no implicit conversion is permitted. */
     if(q->cnf.tuning_chroma_threshold>510 || q->cnf.tuning_luma_threshold>255 ||
-       q->cnf.tuning_blend_q8>256 || q->cnf.enabled>1 || q->cnf.mas_valid>1 || q->cnf.updated>1 || q->ccm.updated>1 ||
+       q->cnf.tuning_blend_q8>256 || q->cnf.blend_q8>256 || q->cnf.gf_radius>7 || q->cnf.enabled>1 || q->cnf.mas_valid>1 || q->cnf.updated>1 || q->ccm.updated>1 ||
        (q->cnf.enabled && (!q->cnf.mas_valid || q->cnf.chroma_threshold ||
-        q->cnf.luma_threshold || q->cnf.blend_q8)) || q->input.packing || q->input.rotation || q->input.flip || q->input.crop_left || q->input.crop_right ||
+        q->cnf.luma_threshold)) || q->input.packing || q->input.rotation || q->input.flip || q->input.crop_left || q->input.crop_right ||
        q->input.crop_top || q->input.crop_bottom || q->resizer.enabled || q->output.format || q->output.row_padding) return false;
     if(q->blc.enabled>1 || q->blc.range_scale_enabled>1 || q->blc.pedestal>4095 ||
        q->lsc.enabled>1 || q->lsc.strength_q16>65536 || q->bpc.enabled>1 ||
        q->bpc.color_threshold_enabled>1 || q->bpc.factory_enabled>1 || q->wb.enabled>1 ||
        q->dg.enabled>1 || q->ccm.enabled>1 || q->gamma.enabled>1 || q->csc.standard>1 ||
        q->csc.full_range>1 || q->csc.look_enabled>1 || q->gtm.enabled>1 || q->gtm.manual>1 ||
-       q->noise.enabled>1 || q->noise.mode>2 || q->noise.median_enabled>1 || q->noise.blend_q8>256 ||
+       q->noise.enabled>1 || q->noise.mode>2 || q->noise.levels>3 || q->noise.median_enabled>1 || q->noise.blend_q8>256 ||
        q->noise.variance_min>q->noise.variance_max || q->ee.enabled>1) return false;
     for(unsigned i=0;i<4;++i) if(q->blc.offset[i]>4095 || q->blc.scale_q16[i]>262143) return false;
     for(unsigned i=0;i<3;++i) if(q->wb.gain_q8[i]>4095 ||
@@ -139,13 +151,19 @@ neon_camera_result_t fx1_isp_iq_load(fx1_isp_backend_t *b)
     if(!q->ee.enabled) wr(b,R(EE_CTRL),0);
     wr(b,R(GTM_KEY),q->gtm.key_q8);wr(b,R(GTM_LWHITE),q->gtm.lwhite_q8);wr(b,R(GTM_ROI_LOG2),q->gtm.roi_log2);
     wr(b,R(NR_2D_CTRL),q->noise.enabled);
-    wr(b,R(TUNE_NR_CTRL),q->noise.enabled?(q->noise.mode|((uint32_t)q->noise.median_enabled<<2)):0u);
+    wr(b,R(TUNE_NR_CTRL),q->noise.enabled?(q->noise.mode|((uint32_t)q->noise.median_enabled<<2)|
+        ((uint32_t)(q->noise.levels?q->noise.levels:FX1_ISP_TUNE_NR_CTRL_LEVELS_RESET)<<FX1_ISP_TUNE_NR_CTRL_LEVELS_SHIFT)):FX1_ISP_TUNE_NR_CTRL_RESET);
     wr(b,R(TUNE_NR_VARIANCE),q->noise.manual_variance);wr(b,R(TUNE_NR_SCALE),q->noise.variance_scale_q8);
     wr(b,R(TUNE_NR_LIMITS),q->noise.variance_min|((uint32_t)q->noise.variance_max<<16));
-    for(unsigned i=0;i<4;++i) wr(b,R(TUNE_NR_LL_SCALE)+4*i,q->noise.subband_scale_q8[i]);
+    for(unsigned i=0;i<4;++i) {
+        wr(b,R(TUNE_NR_LL_SCALE)+4*i,q->noise.subband_scale_q8[i]);
+        wr(b,R(TUNE_NR_L2_LL_SCALE)+4*i,q->noise.subband_l2_scale_q8[i]);
+        wr(b,R(TUNE_NR_L3_LL_SCALE)+4*i,q->noise.subband_l3_scale_q8[i]);
+    }
     wr(b,R(TUNE_NR_BLEND),q->noise.blend_q8);wr(b,R(TUNE_NR_SEED),q->noise.seed_variance);
     wr(b,R(CNF_CTRL),q->cnf.enabled|((uint32_t)q->cnf.updated<<2));
-    if(q->cnf.mas_valid) wr(b,R(CNF_GF_EPS),q->cnf.gf_eps);
+    if(q->cnf.mas_valid) wr(b,R(CNF_GF_EPS),(q->cnf.gf_eps&0xFFFFu)|((uint32_t)(q->cnf.gf_radius&7u)<<16));
+    wr(b,R(TUNE_CNF_BLEND),q->cnf.blend_q8);
     const fx1_isp_statistics_config_t *s=&p->statistics;
     uint32_t w=0,h=0;
     if(neon_isp_active_geometry(&b->config,&w,&h)!=NEON_CAMERA_OK) return NEON_CAMERA_INVALID;

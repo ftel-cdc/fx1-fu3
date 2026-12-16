@@ -71,6 +71,7 @@ void uart_put(uint8_t c)
 }
 void text(const char *s) {while(*s)uart_put((uint8_t)*s++);}
 void hex(uint32_t v) {char s[9];snprintf(s,sizeof(s),"%08x",v);text(s);}
+void dec(uint32_t v) {char s[11];snprintf(s,sizeof(s),"%u",v);text(s);}
 void log_hex(const char *s,uint32_t v) {text(s);text("=0x");hex(v);text("\r\n");}
 #define main firmware_entry_unused
 #include "main.c"

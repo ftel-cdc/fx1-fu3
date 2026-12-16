@@ -25,9 +25,34 @@ static const neon_isp_session_backend_t *ops;
 static uint32_t frames, last_frame, last_profile, last_errors, last_drops;
 static uint32_t af_reads, fault, archive_frame, archive_profile, archive_stream_errors;
 static uint32_t held, snapshot_slot, rgb_held, rgb_snapshot_slot;
+static uint32_t rgb_pending_frame, rgb_pending_profile;
 static bool rgb_snapshot_found;
 static bool started, want_snapshot, snapshot_found, archive_valid, returning;
 static uint32_t return_sequence;
+#define SLOT_LOG_CAP 64u
+typedef struct { uint32_t frame; uint8_t ch, slot; } slot_event_t;
+static struct {
+ slot_event_t q[SLOT_LOG_CAP];
+ uint32_t head, tail;
+ uint32_t ch1_cnt, ch2_cnt;
+} mon __attribute__((section(".workspace")));
+static void mon_push(uint8_t ch,uint32_t frame,uint8_t slot)
+{
+ if(ch==1u) ++mon.ch1_cnt; else ++mon.ch2_cnt;
+ if(mon.head-mon.tail<SLOT_LOG_CAP)
+  mon.q[mon.head++&(SLOT_LOG_CAP-1u)]=(slot_event_t){.frame=frame,.ch=ch,.slot=slot};
+}
+static void mon_emit(void)
+{
+ while(mon.tail!=mon.head) {
+  slot_event_t e=mon.q[mon.tail++&(SLOT_LOG_CAP-1u)];
+  uint32_t addr=(e.ch==1u)?(OUTPUT_BASE+(uint32_t)e.slot*SLOT_BYTES)
+                          :(RGB_OUTPUT_BASE+(uint32_t)e.slot*RGB_SLOT_BYTES);
+  text(e.ch==1u?"CH1 f=":"CH2 f=");dec(e.frame);
+  text(" slot=");dec(e.slot);
+  text(" @0x");hex(addr);text("\r\n");
+ }
+}
 /* Preserve the first failure, including a poll fault during startup wait. */
 static void record_fault(uint32_t code) {if(!fault)fault=code;}
 
@@ -102,6 +127,7 @@ static void pump(void)
   uint32_t slot=o->outputs[i].slot;
   const neon_isp_frame_identity_t *id=&o->outputs[i].identity;
   ++frames;last_frame=id->ingress_frame;last_profile=id->profile_id;
+  mon_push(1u,id->ingress_frame,(uint8_t)slot);
   /* Debug capture accepts retired output with framing history. Hardware has
    * already performed MAS framing repair; metadata and fatal-fault checks stay.
    * stream_errors is cumulative history, not proof this particular frame failed. */
@@ -112,6 +138,8 @@ static void pump(void)
    archive_frame=id->ingress_frame;archive_profile=id->profile_id;
    archive_stream_errors=id->stream_errors;
    archive_identity_valid=id->valid;
+   if(rgb_held && rgb_pending_frame==archive_frame && rgb_pending_profile==archive_profile)
+    rgb_snapshot_found=true;
   } else release|=1u<<slot;
  }
  release|=work.backend.published&~held;
@@ -119,18 +147,35 @@ static void pump(void)
   r=ops->release_outputs(&work.backend,release);
   if(r!=NEON_CAMERA_OK && r!=NEON_CAMERA_BUSY) record_fault(0xF400u+(uint32_t)r);
  }
- /* Retirement metadata is published with DONE for all enabled channels. Keep
-  * only the matching RGB slot; all other CH2 slots remain available to DMA. */
+ /* Retirement metadata is published with DONE for all enabled channels. Hold
+  * at most one CH2 slot while snapping so CH2 finishing ahead of CH1 still pairs. */
  uint32_t rgb_done=reg_read(R(CH2_ODMA_BUF_DONE))&15u;
- for(unsigned i=0;i<4;++i)if((rgb_done&~rgb_held)&(1u<<i)) {
-  uint32_t frame=reg_read(R(TUNE_CH2_BUF0_FRAME)+4u*i);
-  uint32_t profile=reg_read(R(TUNE_CH2_BUF0_PROFILE)+4u*i);
-  if(snapshot_found && !rgb_snapshot_found && (want_snapshot || held) &&
-     frame==archive_frame && profile==archive_profile && !fault) {
-   rgb_snapshot_slot=i;rgb_snapshot_found=true;rgb_held=1u<<i;
+ if(!rgb_snapshot_found && !fault) {
+  for(unsigned i=0;i<4;++i)if(rgb_done&(1u<<i)) {
+   uint32_t frame=reg_read(R(TUNE_CH2_BUF0_FRAME)+4u*i);
+   uint32_t profile=reg_read(R(TUNE_CH2_BUF0_PROFILE)+4u*i);
+   if(snapshot_found && (want_snapshot || held)) {
+    if(frame==archive_frame && profile==archive_profile) {
+     rgb_snapshot_slot=i;rgb_snapshot_found=true;rgb_held=1u<<i;break;
+    }
+    if(want_snapshot && (int32_t)(frame-archive_frame)>0) {
+     snapshot_found=false;held=0;
+     capture_meta.matched=false;capture_meta.aec_matched=false;
+     rgb_snapshot_slot=i;rgb_held=1u<<i;
+     rgb_pending_frame=frame;rgb_pending_profile=profile;
+    }
+   } else if(want_snapshot) {
+    if(!rgb_held || (int32_t)(frame-rgb_pending_frame)>0) {
+     rgb_snapshot_slot=i;rgb_held=1u<<i;
+     rgb_pending_frame=frame;rgb_pending_profile=profile;
+    }
+   }
   }
  }
- rgb_release(rgb_done&~rgb_held);
+ uint32_t rgb_retire=rgb_done&~rgb_held;
+ for(unsigned i=0;i<4;++i)if(rgb_retire&(1u<<i))
+  mon_push(2u,reg_read(R(TUNE_CH2_BUF0_FRAME)+4u*i),(uint8_t)i);
+ rgb_release(rgb_retire);
  if(capture_meta.collecting)capture_drain();
  capture_match();
  if(!capture_meta.collecting)native_drain();
@@ -282,7 +327,8 @@ static bool stop(void)
 static bool snapshot(void)
 {
  if(fault || !started || work.backend.stopping) return false;
- archive_valid=false;snapshot_found=false;rgb_snapshot_found=false;rgb_held=0;want_snapshot=true;
+ archive_valid=false;snapshot_found=false;rgb_snapshot_found=false;rgb_held=0;
+ rgb_pending_frame=0;rgb_pending_profile=0;want_snapshot=true;
  /* Release any previous failed capture before asking for another. */
  held=0;
  memset(capture_meta.recent,0,sizeof(capture_meta.recent));
@@ -351,29 +397,9 @@ static void help(void)
 }
 int main(void)
 {
- text("FX1 ISP NATIVE SENSOR AEC UART APP\r\n");
- text(IMAGE_LABEL " RAW10 RGGB STREAM INPUT_PAD; cadence=8; IMX274 AXI IIC feedback, delay >=2 ingress frames\r\n");
- text("IQ SHA256 ");text(IQ_SOURCE_SHA);text("\r\n");
- text("Sensor exposure/gain writes only; no CSI/PHY/GPIO/stream-start configuration.\r\n");
- log_hex("ISP_VERSION",reg_read(R(COMMON_VER_ID)));
  fpga_profile(&work.profile);
- if(!native_init(&native.algorithm,&work.profile)) {text("NATIVE PACKAGE CONTRACT FAIL\r\n");return 4;}
+ if(!native_init(&native.algorithm,&work.profile)) return 4;
  native.next_id=1;logging=false;
- text("AEC uses package Lux curve, histogram and startup controls\r\n");
- log_hex("AEC_TUNING_TARGET",native.algorithm.package.tuning.ae_target_luma);
- log_hex("AEC_HISTOGRAM_ENABLED",native.algorithm.package.tuning.aec_extended.histogram_enabled);
- log_hex("AEC_STARTUP_ENABLED",native.algorithm.package.tuning.aec_extended.startup_enabled);
- log_hex("AEC_STARTUP_EI_Q16",(uint32_t)native.algorithm.package.tuning.aec_extended.start_exposure_index_q16_16);
- log_hex("AEC_STARTUP_TARGET",native.algorithm.target);
- log_hex("TEST_STARTUP_LINES",native.algorithm.initial.exposure_lines);
- log_hex("STARTUP_NATIVE_GAIN_Q8",native.algorithm.startup_native_gain);
- log_hex("TEST_STARTUP_EI_Q16",(uint32_t)native.algorithm.startup_ei);
- text("AWB ROI=16x1 whole-zone strips; AEC scalar thresholds strict; AWB cell limits inclusive\r\n");
- log_hex("AEC_UE",work.profile.statistics.ae_ue);log_hex("AEC_OE",work.profile.statistics.ae_oe);
- log_hex("AWB_UE",work.profile.statistics.awb_ue);log_hex("AWB_OE",work.profile.statistics.awb_oe);
- text("IQ native BLC/WB/CCM/LSC/Gamma/NR2D/EE/BPC; gain-only NR2D/EE/BPC loaded at startup\r\n");
- text("IQ=compiled tuning; gain=delayed sensor feedback; CNF legacy parameters=metadata, GF_EPS=explicit MAS; RAW10 RGGB 1920x1080\r\n");
- text("CCT startup is not measured; IIC ACK + delay model is not sensor readback proof\r\n");
  work.config=(neon_isp_session_config_t){.width=WIDTH,.height=HEIGHT,
   .y_stride=DMA_STRIDE,.uv_stride=DMA_STRIDE,.dma_alignment=16,.raw_depth=10,.bayer_pattern=0,
   .source=NEON_ISP_SOURCE_STREAM,.input_policy=NEON_ISP_INPUT_PAD,.stream_drop=true,
@@ -382,11 +408,9 @@ int main(void)
   work.config.outputs[i].y=(neon_isp_session_span_t){OUTPUT_BASE+i*SLOT_BYTES,Y_DMA_BYTES};
   work.config.outputs[i].uv=(neon_isp_session_span_t){OUTPUT_BASE+i*SLOT_BYTES+Y_DMA_BYTES,UV_DMA_BYTES};
  }
- if(!fx1_isp_iq_valid(&work.profile) || !fx1_isp_iq_geometry(&work.profile,&work.config)) { text("Invalid fixed profile\r\n");return 1; }
+ if(!fx1_isp_iq_valid(&work.profile) || !fx1_isp_iq_geometry(&work.profile,&work.config)) return 1;
  /* Reject an incompatible PDI before issuing takeover recovery. */
- if(reg_read(R(COMMON_VER_ID))!=FX1_ISP_COMMON_VER_ID_RESET || reg_read(R(TUNE_ID))!=FX1_ISP_TUNE_ID_RESET) {
-  text("Unsupported ISP/TUNE revision\r\n");return 2;
- }
+ if(reg_read(R(COMMON_VER_ID))!=FX1_ISP_COMMON_VER_ID_RESET || reg_read(R(TUNE_ID))!=FX1_ISP_TUNE_ID_RESET) return 2;
  bool took=takeover();
  if(!took) record_fault(0xF500u);
  ops=fx1_isp_backend_ops();
@@ -406,21 +430,25 @@ int main(void)
  if(!fault) {
   sensor_io_t io={.read=sensor_mmio_read,.write=sensor_mmio_write,.cycles=sensor_cycles,
    .frame=sensor_frame,.service=sensor_service,.cpu_hz=CPU_HZ};
-  if(!native_sensor_boot(&io)) {text("SENSOR TIMING CONTRACT FAIL\r\n");record_fault(0xFC10u);}
-  else {
-   log_hex("SENSOR_TIMING_MODE",IMX274_TIMING_MODE);log_hex("SENSOR_HMAX",IMX274_HMAX);log_hex("SENSOR_VMAX",IMX274_VMAX);
-   log_hex("SENSOR_SVR",IMX274_SVR);log_hex("SENSOR_HMAX_CLK_HZ",IMX274_HMAX_CLK_HZ);
-   native_log_t startup=native.latest;
-   text("SENSOR_STARTUP_SYNC (no AEC stats yet)\r\n");native_print_record(&startup);
-  }
+  if(!native_sensor_boot(&io)) record_fault(0xFC10u);
  }
- if(fault) { text("APP INIT FAILED; use status or exit (drain required)\r\n");status(); }
- else help();
+ if(fault) log_hex("FAULT",fault);
  char command[40];unsigned n=0;bool overflow=false;
- uint32_t last_log=cycles(),reported_fault=fault;
+ uint32_t fps_ts=cycles(),reported_fault=fault;
  for(;;) {
   pump();
   native_emit_log();
+  mon_emit();
+  uint32_t dt=cycles()-fps_ts;
+  if(dt>=CPU_HZ) {
+   uint32_t ms=dt/(CPU_HZ/1000u);
+   uint32_t c1=mon.ch1_cnt,c2=mon.ch2_cnt;
+   mon.ch1_cnt=0;mon.ch2_cnt=0;fps_ts+=dt;
+   uint32_t f1=ms?(c1*10000u)/ms:0u;
+   uint32_t f2=ms?(c2*10000u)/ms:0u;
+   text("FPS ch1=");dec(f1/10u);uart_put('.');dec(f1%10u);
+   text(" ch2=");dec(f2/10u);uart_put('.');dec(f2%10u);text("\r\n");
+  }
   int ch=uart_get();
   if(ch=='\r' || ch=='\n') {
    if(overflow) text("Command too long\r\n");
@@ -449,7 +477,6 @@ int main(void)
    else if(n<sizeof(command)-1u) command[n++]=(char)ch;
    else overflow=true;
   }
-  if(fault!=reported_fault) {log_hex("APP FAULT",fault);reported_fault=fault;}
-  if(logging && cycles()-last_log>=CPU_HZ) {status();last_log=cycles();}
+  if(fault!=reported_fault) {log_hex("FAULT",fault);reported_fault=fault;}
  }
 }
