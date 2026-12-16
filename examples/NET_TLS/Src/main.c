@@ -35,6 +35,7 @@
 #include "lwip/altcp_tls.h"
 #include "lwip/apps/http_client.h"
 #include "mbedtls/ssl.h"
+#include "neon_tls_hw.h"
 #if defined(CONFIG_NET_TLS_REMOTE)
 #include "net_tls_ca.h"
 #endif
@@ -76,6 +77,27 @@
 #define TLS_BROKER_BUFFER_BYTES 512U
 #endif
 #define TLS_MQTT_TOPIC_BASE CONFIG_NET_TLS_MQTT_TOPIC
+
+/* Ciphersuites offered per session: -1 = mbedTLS default, otherwise a neon_tls_hw_suites_t set. */
+#define TLS_SUITES_DEFAULT (-1)
+#if defined(CONFIG_NET_TLS_HTTPS_SUITES_HW)
+#define TLS_HTTPS_SUITES ((int)NEON_TLS_HW_SUITES_ALL)
+#elif defined(CONFIG_NET_TLS_HTTPS_SUITES_AES_GCM)
+#define TLS_HTTPS_SUITES ((int)NEON_TLS_HW_SUITES_AES_GCM)
+#elif defined(CONFIG_NET_TLS_HTTPS_SUITES_CHACHA20)
+#define TLS_HTTPS_SUITES ((int)NEON_TLS_HW_SUITES_CHACHA20)
+#else
+#define TLS_HTTPS_SUITES TLS_SUITES_DEFAULT
+#endif
+#if defined(CONFIG_NET_TLS_MQTT_SUITES_HW)
+#define TLS_MQTT_SUITES ((int)NEON_TLS_HW_SUITES_ALL)
+#elif defined(CONFIG_NET_TLS_MQTT_SUITES_AES_GCM)
+#define TLS_MQTT_SUITES ((int)NEON_TLS_HW_SUITES_AES_GCM)
+#elif defined(CONFIG_NET_TLS_MQTT_SUITES_CHACHA20)
+#define TLS_MQTT_SUITES ((int)NEON_TLS_HW_SUITES_CHACHA20)
+#else
+#define TLS_MQTT_SUITES TLS_SUITES_DEFAULT
+#endif
 
 #if defined(CONFIG_NEON_MDF_NET_NO_SYS)
 /* One context: the main loop is the owner of lwIP. */
@@ -157,6 +179,10 @@ static int tls_service(void);
 static int tls_wait(volatile uint32_t *flag, uint32_t timeout_ms);
 static int tls_run(void);
 static int tls_parse_ip(const char *text, uint8_t out[4]);
+#if LWIP_ALTCP_TLS
+static void tls_hw_begin(const char *session, int suites);
+static void tls_hw_report(const char *session, int suites);
+#endif
 static neon_status_t tls_bring_up(void);
 #if defined(CONFIG_NET_TLS_REMOTE)
 static int tls_resolve(const char *name, ip_addr_t *address);
@@ -284,8 +310,12 @@ static int tls_run(void) {
 #endif
 #if LWIP_ALTCP_TLS
     if (client_config != NULL) {
+        tls_hw_begin("HTTPS", TLS_HTTPS_SUITES);
         tls_https_get(&https_server);
+        tls_hw_report("HTTPS", TLS_HTTPS_SUITES);
+        tls_hw_begin("MQTTS", TLS_MQTT_SUITES);
         tls_mqtt_session(&mqtt_broker);
+        tls_hw_report("MQTTS", TLS_MQTT_SUITES);
         TLS_LOCK();
         altcp_tls_free_config(client_config);
         TLS_UNLOCK();
@@ -299,6 +329,87 @@ static int tls_run(void) {
     tls_log_value("SUMMARY failed", failures);
     return failures == 0U ? 0 : (int)(TLS_FAIL_BASE + failures);
 }
+
+#if LWIP_ALTCP_TLS
+/** @brief Offer the session's ciphersuites and clear the hardware crypto counters. */
+static void tls_hw_begin(const char *session, int suites) {
+    TLS_LOCK();
+    neon_tls_altcp_set_ciphersuites(client_config,
+                                    suites < 0 ? NULL : neon_tls_hw_ciphersuites((neon_tls_hw_suites_t)suites));
+    TLS_UNLOCK();
+    neon_tls_hw_reset_stats();
+    fx1_puts("[NET_TLS] ");
+    fx1_puts(session);
+    fx1_puts(suites < 0 ? ": mbedTLS default ciphersuites\n" : ": ciphersuites the FX1 crypto engines can run\n");
+}
+
+/** @brief Report where the session's crypto ran; with hardware crypto, check that the engines did the work. */
+static void tls_hw_report(const char *session, int suites) {
+    neon_tls_hw_stats_t stats;
+    neon_tls_hw_get_stats(&stats);
+    const int suite = stats.last_ciphersuite;
+    fx1_puts("[NET_TLS] ");
+    fx1_puts(session);
+    fx1_puts(" ciphersuite ");
+    fx1_puts(suite != 0 ? neon_tls_hw_ciphersuite_name(suite) : "(no handshake)");
+    fx1_putc('\n');
+#if defined(CONFIG_NEON_MDF_TLS_HW_CRYPTO)
+    fx1_puts("[NET_TLS] ");
+    fx1_puts(session);
+    fx1_puts(" HW crypto: gcm_enc_hw=");
+    fx1_putdec(stats.gcm_encrypt_hw);
+    fx1_puts(" gcm_dec_hw=");
+    fx1_putdec(stats.gcm_decrypt_hw);
+    fx1_puts(" gcm_sw=");
+    fx1_putdec(stats.gcm_sw);
+    fx1_puts(" gcm_bytes_hw=");
+    fx1_putdec(stats.gcm_bytes_hw);
+    fx1_puts(" chacha_blocks_hw=");
+    fx1_putdec(stats.chacha20_blocks_hw);
+    fx1_puts(" chacha_blocks_sw=");
+    fx1_putdec(stats.chacha20_blocks_sw);
+    fx1_puts(" sha256_hw=");
+    fx1_putdec(stats.sha256_hw);
+    fx1_puts(" sha256_sw=");
+    fx1_putdec(stats.sha256_sw);
+    fx1_puts(" ecdsa_verify_hw=");
+    fx1_putdec(stats.ecdsa_verify_hw);
+    fx1_puts(" ecdsa_verify_sw=");
+    fx1_putdec(stats.ecdsa_verify_sw);
+    fx1_puts(" hw_errors=");
+    fx1_putdec(stats.hw_errors);
+    fx1_puts(" hw_ms=");
+    fx1_putdec(stats.hw_cycles / 100000U);
+    fx1_putc('\n');
+    if (suites < 0 || suite == 0) {
+        return; /* default list or no session: nothing to require */
+    }
+    const int *offered = neon_tls_hw_ciphersuites((neon_tls_hw_suites_t)suites);
+    int known = 0;
+    for (uint32_t i = 0U; offered[i] != 0; ++i) {
+        known |= offered[i] == suite;
+    }
+    tls_check(known, "negotiated ciphersuite is one the engines run");
+    const int *gcm = neon_tls_hw_ciphersuites(NEON_TLS_HW_SUITES_AES_GCM);
+    const int is_gcm = suite == gcm[0] || suite == gcm[1];
+#if defined(CONFIG_NEON_MDF_TLS_HW_AES_GCM)
+    if (is_gcm) {
+        tls_check(stats.gcm_encrypt_hw != 0U && stats.gcm_decrypt_hw != 0U && stats.gcm_sw == 0U,
+                  "AES-128-GCM records encrypted and decrypted on the AES-GCM engine");
+    }
+#endif
+#if defined(CONFIG_NEON_MDF_TLS_HW_CHACHA20)
+    if (!is_gcm) {
+        tls_check(stats.chacha20_blocks_hw != 0U && stats.chacha20_blocks_sw == 0U,
+                  "ChaCha20 keystream from the ChaCha20 engine");
+    }
+#endif
+    tls_check(stats.hw_errors == 0U, "no hardware crypto error");
+#else
+    (void)suites;
+#endif
+}
+#endif
 
 static void tls_log(const char *text) {
     fx1_puts("[NET_TLS] ");

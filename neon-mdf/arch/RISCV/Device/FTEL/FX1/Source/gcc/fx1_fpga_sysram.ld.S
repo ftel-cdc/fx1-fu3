@@ -10,6 +10,10 @@
  * monitor's registers. .bss and the Ethernet DMA memory follow in the SYSRAM,
  * the stack is the application's DSRAM window, as for target FX1_FPGA, and the
  * image returns to the monitor the same way.
+ *
+ * Camera image (target FX1_FPGA_CAM_SYSRAM, FX1_FPGA_PROFILE_CAMERA): the MAC DMA
+ * reaches only the DDR4, so .eth_dma goes to FX1_FPGA_ETH_DMA_BASE, as in
+ * fx1_fpga.ld.S.
  */
 #include "fx1/fx1_memory_map.h"
 #include "fx1_fpga_fast.ld.inc"
@@ -27,6 +31,9 @@ MEMORY
                            - (FX1_FPGA_SYSRAM_IMAGE_BASE + FX1_FPGA_SYSRAM_IMAGE_SIZE)
     DSRAM (rw)  : ORIGIN = FX1_FPGA_APP_DATA_BASE, LENGTH = FX1_FPGA_APP_DATA_SIZE
     FAST (rwx)  : ORIGIN = FX1_FPGA_FAST_BASE, LENGTH = FX1_FPGA_FAST_SIZE
+#if defined(FX1_FPGA_ETH_DMA_BASE)
+    ETHDMA (rw) : ORIGIN = FX1_FPGA_ETH_DMA_BASE, LENGTH = FX1_FPGA_ETH_DMA_SIZE
+#endif
 }
 
 SECTIONS
@@ -69,7 +76,11 @@ SECTIONS
         KEEP(*(.eth_dma .eth_dma.*))
         . = ALIGN(4096);
         __eth_dma_end = .;
+#if defined(FX1_FPGA_ETH_DMA_BASE)
+    } > ETHDMA
+#else
     } > SYSRAM
+#endif
 
     /* The whole application DSRAM window is stack (sole section there). */
     .stack (NOLOAD) : ALIGN(16) {
@@ -89,6 +100,12 @@ ASSERT(__text_end <= FX1_FPGA_EXEC_BASE + FX1_FPGA_EXEC_SIZE, "fx1 fpga sysram: 
 ASSERT(__image_end - FX1_FPGA_SYSRAM_IMAGE_BASE <= FX1_FPGA_SYSRAM_IMAGE_SIZE,
        "fx1 fpga sysram: the image exceeds FX1_FPGA_SYSRAM_IMAGE_SIZE")
 ASSERT(__stack_end - __stack_base >= 8192, "fx1 fpga sysram: less than 8 KiB of stack")
+#if defined(FX1_FPGA_ETH_DMA_BASE)
+ASSERT(__eth_dma_start >= FX1_FPGA_ETH_DMA_BASE &&
+       __eth_dma_end <= FX1_FPGA_ETH_DMA_BASE + FX1_FPGA_ETH_DMA_SIZE,
+       "fx1 fpga sysram: Ethernet DMA memory must lie in the DDR4 area the MAC reaches")
+#else
 ASSERT(__eth_dma_start >= FX1_FPGA_SYSRAM_BASE &&
        __eth_dma_end <= FX1_FPGA_SYSRAM_BASE + FX1_FPGA_SYSRAM_SIZE - FX1_FPGA_SYSRAM_RESERVED,
        "fx1 fpga sysram: Ethernet DMA memory must lie in the shared SYSRAM")
+#endif

@@ -39,6 +39,10 @@
 #endif
 #include "constant_time_internal.h"
 
+#if defined(NEON_TLS_HW_GCM)
+#include "neon_tls_hw.h" /* Neon: FX1 AES-GCM engine hooks */
+#endif
+
 #if !defined(MBEDTLS_GCM_ALT)
 
 /* Used to select the acceleration mechanism */
@@ -238,6 +242,14 @@ int mbedtls_gcm_setkey(mbedtls_gcm_context *ctx,
     if ((ret = gcm_gen_table(ctx)) != 0) {
         return ret;
     }
+
+#if defined(NEON_TLS_HW_GCM)
+    /* Neon: an AES-128 key can also run on the FX1 AES-GCM engine (one-shot calls below). */
+    ctx->neon_hw_key_ok = (cipher == MBEDTLS_CIPHER_ID_AES && keybits == 128) ? 1 : 0;
+    if (ctx->neon_hw_key_ok) {
+        memcpy(ctx->neon_hw_key, key, sizeof(ctx->neon_hw_key));
+    }
+#endif
 
     return 0;
 }
@@ -747,6 +759,17 @@ int mbedtls_gcm_crypt_and_tag(mbedtls_gcm_context *ctx,
     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
     size_t olen;
 
+#if defined(NEON_TLS_HW_GCM)
+    /* Neon: one-shot encryption on the FX1 AES-GCM engine when it can take it (decryption: auth_decrypt). */
+    if (mode == MBEDTLS_GCM_ENCRYPT && ctx->neon_hw_key_ok) {
+        ret = neon_tls_hw_gcm_encrypt(ctx->neon_hw_key, length, iv, iv_len, add, add_len, input, output,
+                                      tag_len, tag);
+        if (ret != NEON_TLS_HW_NOT_HANDLED) {
+            return ret;
+        }
+    }
+#endif
+
     if ((ret = mbedtls_gcm_starts(ctx, mode, iv, iv_len)) != 0) {
         return ret;
     }
@@ -781,6 +804,17 @@ int mbedtls_gcm_auth_decrypt(mbedtls_gcm_context *ctx,
     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
     unsigned char check_tag[16];
     int diff;
+
+#if defined(NEON_TLS_HW_GCM)
+    /* Neon: tag check and decryption on the FX1 AES-GCM engine when it can take them. */
+    if (ctx->neon_hw_key_ok) {
+        ret = neon_tls_hw_gcm_decrypt(ctx->neon_hw_key, length, iv, iv_len, add, add_len, tag, tag_len,
+                                      input, output);
+        if (ret != NEON_TLS_HW_NOT_HANDLED) {
+            return ret;
+        }
+    }
+#endif
 
     if ((ret = mbedtls_gcm_crypt_and_tag(ctx, MBEDTLS_GCM_DECRYPT, length,
                                          iv, iv_len, add, add_len,

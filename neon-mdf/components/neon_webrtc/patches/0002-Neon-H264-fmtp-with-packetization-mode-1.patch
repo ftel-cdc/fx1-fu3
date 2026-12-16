@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Wed, 16 Dec 2026 10:40:37 +0700
+Subject: [PATCH 2/7] Neon: H264 fmtp with packetization-mode=1
+
+---
+ src/sdp.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/sdp.c b/src/sdp.c
+index 9d7666c..04336f0 100644
+--- a/src/sdp.c
++++ b/src/sdp.c
+@@ -31,7 +31,8 @@ void sdp_append_h264(char* sdp) {
+   sdp_append(sdp, "c=IN IP4 0.0.0.0");
+   sdp_append(sdp, "a=rtcp-fb:96 nack");
+   sdp_append(sdp, "a=rtcp-fb:96 nack pli");
+-  sdp_append(sdp, "a=fmtp:96 profile-level-id=42e01f;level-asymmetry-allowed=1");
++  /* Neon: packetization-mode=1 (the encoder sends FU-A); matches MediaMTX's H264 entry exactly. */
++  sdp_append(sdp, "a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f");
+   sdp_append(sdp, "a=rtpmap:96 H264/90000");
+   sdp_append(sdp, "a=ssrc:1 cname:webrtc-h264");
+   sdp_append(sdp, "a=sendrecv");

@@ -1,0 +1,61 @@
+menu "NET_WEBRTC_WHIP example"
+
+config NET_WEBRTC_WHIP_URL
+    string "WHIP endpoint (http://host:port/<path>/whip)"
+    default "http://192.168.54.1:8889/fx1/whip"
+    help
+        MediaMTX: the WebRTC server listens on 8889 (HTTP) and UDP 8189 (ICE);
+        the stream is then playable at http://host:8889/<path>. Default: the
+        dev PC on a direct link to the board's FMC port 1 (USB Ethernet,
+        192.168.54.1/24).
+
+config NET_WEBRTC_WHIP_TOKEN
+    string "Bearer token (empty: none)"
+    default ""
+
+config NET_WEBRTC_STATIC_IP
+    string "Static IPv4 address"
+    default "192.168.54.12"
+
+config NET_WEBRTC_STATIC_NETMASK
+    string "Static netmask"
+    default "255.255.255.0"
+
+config NET_WEBRTC_STATIC_GATEWAY
+    string "Static gateway"
+    default "192.168.54.1"
+
+config NET_WEBRTC_WIDTH
+    int "Video width (multiple of 16)"
+    default 640
+    range 48 2032
+
+config NET_WEBRTC_HEIGHT
+    int "Video height (multiple of 16)"
+    default 480
+    range 48 2032
+
+config NET_WEBRTC_FPS
+    int "Frames per second"
+    default 15
+    range 1 30
+
+config NET_WEBRTC_QP
+    int "H.264 QP"
+    default 28
+    range 0 51
+
+config NET_WEBRTC_GOP
+    int "I-picture distance (1: I only, 2: I P I P; no B pictures for WebRTC)"
+    default 2
+    range 1 2
+
+config NET_WEBRTC_SECONDS
+    int "Seconds of streaming (0: until a key on the console)"
+    default 60
+
+config NET_WEBRTC_CONNECT_TIMEOUT_MS
+    int "ICE + DTLS-SRTP connection timeout (ms)"
+    default 20000
+
+endmenu

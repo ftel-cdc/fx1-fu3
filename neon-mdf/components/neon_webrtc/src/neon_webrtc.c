@@ -1,0 +1,508 @@
+/**
+ * @file    neon_webrtc.c
+ * @brief   WHIP publisher on libpeer: signaling over HTTP/1.1 (lwIP sockets), session task, statistics.
+ * @details See neon_webrtc.h. libpeer is not thread-safe: the session task runs peer_connection_loop() and
+ *          neon_webrtc_send_video() packetizes, both under one mutex. libpeer reports its state only through the
+ *          oniceconnectionstatechange callback (it does not change pc->state without one).
+ */
+
+/*==================================================================================================
+*                                          INCLUDE FILES
+==================================================================================================*/
+#include "neon_webrtc.h"
+#include "neon_webrtc_libpeer_port.h" /* lwIP socket names and IPv6 types for the libpeer headers */
+#include <stddef.h>
+#include <string.h>
+
+#include "FreeRTOS.h"
+#include "semphr.h"
+#include "task.h"
+#include "fx1_fw.h"
+#include "lwip/inet.h"
+#include "lwip/netdb.h"
+#include "lwip/sockets.h"
+#include "arch/cc.h"
+
+#include "dtls_srtp.h"
+#include "peer_connection.h"
+
+/*==================================================================================================
+*                                        DEFINES AND MACROS
+==================================================================================================*/
+#define WEBRTC_HOST_BYTES 64U
+#define WEBRTC_PATH_BYTES 160U
+#define WEBRTC_TOKEN_BYTES 160U
+#define WEBRTC_HTTP_BYTES 8192U       /* request header + response (SDP answers are 1..4 KiB) */
+#define WEBRTC_REQUEST_HEAD_BYTES 512U
+#define WEBRTC_LOOP_DELAY_TICKS 1U
+
+/*==================================================================================================
+*                                  STRUCTURES AND OTHER TYPEDEFS
+==================================================================================================*/
+struct neon_webrtc_session_s {
+    PeerConnection *pc;
+    SemaphoreHandle_t lock;
+    TaskHandle_t task;
+    volatile uint32_t run;
+    volatile uint32_t task_done;
+    volatile neon_webrtc_state_t state;
+    volatile uint32_t keyframe;
+    neon_webrtc_stats_t stats;
+    char host[WEBRTC_HOST_BYTES];
+    uint16_t port;
+    char path[WEBRTC_PATH_BYTES];
+    char resource[WEBRTC_PATH_BYTES]; /* Location of the WHIP session */
+    char token[WEBRTC_TOKEN_BYTES];
+    uint32_t timeout_ms;
+    uint64_t post_mtime;
+};
+
+/*==================================================================================================
+*                                         LOCAL VARIABLES
+==================================================================================================*/
+static neon_webrtc_t webrtc_session;
+static uint32_t webrtc_in_use;
+static neon_webrtc_stats_t webrtc_last_stats;
+
+/*==================================================================================================
+*                                   PRIVATE FUNCTION PROTOTYPES
+==================================================================================================*/
+static int webrtc_parse_url(neon_webrtc_t *s, const char *url);
+static int webrtc_http(neon_webrtc_t *s, const char *method, const char *path, const char *body, char *response,
+                       uint32_t response_bytes, uint32_t *status, const char **response_body);
+static int webrtc_header(const char *response, const char *name, char *value, uint32_t value_bytes);
+static void webrtc_state_cb(PeerConnectionState state, void *user_data);
+static void webrtc_keyframe_cb(void *user_data);
+static void webrtc_task(void *argument);
+static void webrtc_update_srtp_stats(neon_webrtc_t *s);
+static void webrtc_log(const char *text, const char *value);
+
+/*==================================================================================================
+*                                         GLOBAL FUNCTIONS
+==================================================================================================*/
+neon_status_t neon_webrtc_whip_start(neon_webrtc_t **session, const neon_webrtc_config_t *config) {
+    if (session == NULL || config == NULL || config->whip_url == NULL || config->video_fps == 0U ||
+        config->video_fps > 120U) {
+        return NEON_INVALID_PARAM;
+    }
+    if (webrtc_in_use) {
+        return NEON_BUSY;
+    }
+    neon_webrtc_t *s = &webrtc_session;
+    memset(s, 0, sizeof(*s));
+    if (webrtc_parse_url(s, config->whip_url) != 0) {
+        return NEON_INVALID_PARAM;
+    }
+    if (config->bearer_token != NULL && config->bearer_token[0] != '\0') {
+        if (strlen(config->bearer_token) >= sizeof(s->token)) {
+            return NEON_INVALID_PARAM;
+        }
+        memcpy(s->token, config->bearer_token, strlen(config->bearer_token) + 1U);
+    }
+    s->timeout_ms = config->timeout_ms != 0U ? config->timeout_ms : NEON_WEBRTC_DEFAULT_TIMEOUT_MS;
+    s->lock = xSemaphoreCreateMutex();
+    if (s->lock == NULL) {
+        return NEON_ERROR;
+    }
+    webrtc_in_use = 1U;
+
+    PeerConfiguration pc_config;
+    memset(&pc_config, 0, sizeof(pc_config));
+    pc_config.video_codec = CODEC_H264;
+    pc_config.audio_codec = CODEC_NONE;
+    pc_config.datachannel = DATA_CHANNEL_NONE;
+    pc_config.on_request_keyframe = webrtc_keyframe_cb;
+    pc_config.user_data = s;
+    s->pc = peer_connection_create(&pc_config);
+    if (s->pc == NULL) {
+        neon_webrtc_stop(s);
+        return NEON_ERROR;
+    }
+    peer_connection_oniceconnectionstatechange(s->pc, webrtc_state_cb);
+    peer_connection_set_video_frame_rate(s->pc, config->video_fps);
+
+    /* Offer: DTLS key pair + self-signed certificate (fingerprint), ICE credentials, host candidate. */
+    s->state = NEON_WEBRTC_STATE_SIGNALING;
+    const char *offer = peer_connection_create_offer(s->pc);
+    if (offer == NULL || peer_connection_get_state(s->pc) == PEER_CONNECTION_FAILED) {
+        neon_webrtc_stop(s);
+        return NEON_ERROR;
+    }
+    char *response = pvPortMalloc(WEBRTC_HTTP_BYTES);
+    if (response == NULL) {
+        neon_webrtc_stop(s);
+        return NEON_ERROR;
+    }
+    s->post_mtime = fx1_mtime();
+    uint32_t status = 0U;
+    const char *answer = NULL;
+    const int http = webrtc_http(s, "POST", s->path, offer, response, WEBRTC_HTTP_BYTES, &status, &answer);
+    s->stats.http_status = status;
+    neon_status_t result = NEON_OK;
+    if (http != 0) {
+        result = http == -2 ? NEON_TIMEOUT : NEON_ERROR;
+    } else if (status != 201U || answer == NULL || strstr(answer, "v=0") == NULL) {
+        webrtc_log("WHIP POST refused, status/answer:", response);
+        result = NEON_ERROR;
+    } else {
+        char location[WEBRTC_PATH_BYTES];
+        if (webrtc_header(response, "location", location, sizeof(location)) == 0) {
+            /* Absolute URL or path: keep the path part. */
+            const char *path = location;
+            if (strncmp(location, "http://", 7) == 0) {
+                path = strchr(location + 7, '/');
+            }
+            if (path != NULL && strlen(path) < sizeof(s->resource)) {
+                memcpy(s->resource, path, strlen(path) + 1U);
+            }
+        }
+        peer_connection_set_remote_description(s->pc, answer, SDP_TYPE_ANSWER);
+        s->state = NEON_WEBRTC_STATE_CHECKING;
+    }
+    vPortFree(response);
+    if (result != NEON_OK) {
+        neon_webrtc_stop(s);
+        return result;
+    }
+    s->run = 1U;
+    const uint32_t stack = config->task_stack_words != 0U ? config->task_stack_words : NEON_WEBRTC_DEFAULT_STACK_WORDS;
+    const uint32_t priority = config->task_priority != 0U ? config->task_priority : NEON_WEBRTC_DEFAULT_PRIORITY;
+    if (xTaskCreate(webrtc_task, "webrtc", (configSTACK_DEPTH_TYPE)stack, s, priority, &s->task) != pdPASS) {
+        s->run = 0U;
+        neon_webrtc_stop(s);
+        return NEON_ERROR;
+    }
+    *session = s;
+    return NEON_OK;
+}
+
+neon_status_t neon_webrtc_wait_connected(neon_webrtc_t *session, uint32_t timeout_ms) {
+    if (session != &webrtc_session || !webrtc_in_use) {
+        return NEON_INVALID_PARAM;
+    }
+    const TickType_t start = xTaskGetTickCount();
+    while (session->state != NEON_WEBRTC_STATE_CONNECTED) {
+        if (session->state == NEON_WEBRTC_STATE_FAILED || session->state == NEON_WEBRTC_STATE_CLOSED) {
+            return NEON_ERROR;
+        }
+        if ((xTaskGetTickCount() - start) >= pdMS_TO_TICKS(timeout_ms)) {
+            return NEON_TIMEOUT;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10U));
+    }
+    return NEON_OK;
+}
+
+neon_status_t neon_webrtc_send_video(neon_webrtc_t *session, const uint8_t *access_unit, uint32_t size_bytes) {
+    if (session != &webrtc_session || !webrtc_in_use || access_unit == NULL || size_bytes == 0U) {
+        return NEON_INVALID_PARAM;
+    }
+    if (session->state != NEON_WEBRTC_STATE_CONNECTED) {
+        ++session->stats.frames_dropped;
+        return NEON_ERROR;
+    }
+    (void)xSemaphoreTake(session->lock, portMAX_DELAY);
+    const int ret = peer_connection_send_video(session->pc, access_unit, size_bytes);
+    webrtc_update_srtp_stats(session);
+    (void)xSemaphoreGive(session->lock);
+    if (ret < 0) {
+        ++session->stats.frames_dropped;
+        return NEON_ERROR;
+    }
+    ++session->stats.frames_sent;
+    session->stats.bytes_sent += size_bytes;
+    return NEON_OK;
+}
+
+uint32_t neon_webrtc_take_keyframe_request(neon_webrtc_t *session) {
+    if (session != &webrtc_session || !webrtc_in_use) {
+        return 0U;
+    }
+    const uint32_t requested = session->keyframe;
+    session->keyframe = 0U;
+    return requested;
+}
+
+void neon_webrtc_get_stats(const neon_webrtc_t *session, neon_webrtc_stats_t *stats) {
+    if (stats == NULL) {
+        return;
+    }
+    if (session == &webrtc_session && webrtc_in_use) {
+        *stats = session->stats;
+        stats->state = session->state;
+    } else {
+        *stats = webrtc_last_stats;
+    }
+}
+
+neon_status_t neon_webrtc_stop(neon_webrtc_t *session) {
+    if (session != &webrtc_session || !webrtc_in_use) {
+        return NEON_INVALID_PARAM;
+    }
+    neon_webrtc_t *s = session;
+    if (s->task != NULL) {
+        s->run = 0U;
+        for (uint32_t i = 0U; i < 500U && !s->task_done; ++i) {
+            vTaskDelay(pdMS_TO_TICKS(10U));
+        }
+    }
+    if (s->resource[0] != '\0') {
+        char *response = pvPortMalloc(1024U);
+        if (response != NULL) {
+            uint32_t status = 0U;
+            const char *body = NULL;
+            (void)webrtc_http(s, "DELETE", s->resource, NULL, response, 1024U, &status, &body);
+            vPortFree(response);
+        }
+    }
+    if (s->pc != NULL) {
+        webrtc_update_srtp_stats(s);
+        peer_connection_close(s->pc);
+        peer_connection_destroy(s->pc);
+        s->pc = NULL;
+    }
+    if (s->lock != NULL) {
+        vSemaphoreDelete(s->lock);
+        s->lock = NULL;
+    }
+    s->state = NEON_WEBRTC_STATE_CLOSED;
+    s->stats.state = NEON_WEBRTC_STATE_CLOSED;
+    webrtc_last_stats = s->stats;
+    memset(s->token, 0, sizeof(s->token));
+    webrtc_in_use = 0U;
+    return NEON_OK;
+}
+
+/*==================================================================================================
+*                                        PRIVATE FUNCTIONS
+==================================================================================================*/
+static void webrtc_log(const char *text, const char *value) {
+    fx1_puts("[webrtc] ");
+    fx1_puts(text);
+    if (value != NULL) {
+        fx1_putc(' ');
+        fx1_puts(value);
+    }
+    fx1_puts("\r\n");
+}
+
+/* http://host[:port]/path */
+static int webrtc_parse_url(neon_webrtc_t *s, const char *url) {
+    if (strncmp(url, "http://", 7) != 0) {
+        return -1; /* HTTPS WHIP not supported yet */
+    }
+    const char *host = url + 7;
+    const char *slash = strchr(host, '/');
+    if (slash == NULL || strlen(slash) >= sizeof(s->path)) {
+        return -1;
+    }
+    const char *colon = strchr(host, ':');
+    const char *host_end = (colon != NULL && colon < slash) ? colon : slash;
+    const size_t host_len = (size_t)(host_end - host);
+    if (host_len == 0U || host_len >= sizeof(s->host)) {
+        return -1;
+    }
+    memcpy(s->host, host, host_len);
+    s->host[host_len] = '\0';
+    s->port = 80U;
+    if (colon != NULL && colon < slash) {
+        uint32_t port = 0U;
+        for (const char *p = colon + 1; p < slash; ++p) {
+            if (*p < '0' || *p > '9') {
+                return -1;
+            }
+            port = port * 10U + (uint32_t)(*p - '0');
+        }
+        if (port == 0U || port > 65535U) {
+            return -1;
+        }
+        s->port = (uint16_t)port;
+    }
+    memcpy(s->path, slash, strlen(slash) + 1U);
+    return 0;
+}
+
+/* One HTTP/1.1 exchange (Connection: close). Returns 0 with *status and *response_body set, -1 on a socket or
+ * resolution error, -2 on a timeout. */
+static int webrtc_http(neon_webrtc_t *s, const char *method, const char *path, const char *body, char *response,
+                       uint32_t response_bytes, uint32_t *status, const char **response_body) {
+    *status = 0U;
+    *response_body = NULL;
+    response[0] = '\0';
+    struct sockaddr_in server;
+    memset(&server, 0, sizeof(server));
+    server.sin_family = AF_INET;
+    server.sin_port = lwip_htons(s->port);
+    if (lwip_inet_pton(AF_INET, s->host, &server.sin_addr) != 1) {
+        struct addrinfo hints;
+        struct addrinfo *result = NULL;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (lwip_getaddrinfo(s->host, NULL, &hints, &result) != 0 || result == NULL) {
+            webrtc_log("cannot resolve", s->host);
+            return -1;
+        }
+        server.sin_addr = ((struct sockaddr_in *)result->ai_addr)->sin_addr;
+        lwip_freeaddrinfo(result);
+    }
+    const int sock = lwip_socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) {
+        return -1;
+    }
+    struct timeval timeout;
+    timeout.tv_sec = (long)(s->timeout_ms / 1000U);
+    timeout.tv_usec = (long)((s->timeout_ms % 1000U) * 1000U);
+    (void)lwip_setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    (void)lwip_setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    if (lwip_connect(sock, (struct sockaddr *)&server, sizeof(server)) != 0) {
+        webrtc_log("WHIP connect failed to", s->host);
+        (void)lwip_close(sock);
+        return -1;
+    }
+    const uint32_t body_len = body != NULL ? (uint32_t)strlen(body) : 0U;
+    char head[WEBRTC_REQUEST_HEAD_BYTES];
+    int head_len = neon_net_port_snprintf(head, sizeof(head),
+                                          "%s %s HTTP/1.1\r\nHost: %s:%u\r\nUser-Agent: neon-webrtc\r\n"
+                                          "Connection: close\r\n",
+                                          method, path, s->host, (unsigned)s->port);
+    if (body != NULL && head_len > 0 && (size_t)head_len < sizeof(head)) {
+        head_len += neon_net_port_snprintf(&head[head_len], sizeof(head) - (size_t)head_len,
+                                           "Content-Type: application/sdp\r\nAccept: application/sdp\r\n"
+                                           "Content-Length: %u\r\n",
+                                           (unsigned)body_len);
+    }
+    if (s->token[0] != '\0' && head_len > 0 && (size_t)head_len < sizeof(head)) {
+        head_len += neon_net_port_snprintf(&head[head_len], sizeof(head) - (size_t)head_len,
+                                           "Authorization: Bearer %s\r\n", s->token);
+    }
+    if (head_len > 0 && (size_t)head_len < sizeof(head) - 2U) {
+        head[head_len++] = '\r';
+        head[head_len++] = '\n';
+    } else {
+        (void)lwip_close(sock);
+        return -1;
+    }
+    int ret = 0;
+    const char *chunks[2] = {head, body};
+    const uint32_t sizes[2] = {(uint32_t)head_len, body_len};
+    for (uint32_t c = 0U; c < 2U && ret == 0; ++c) {
+        uint32_t sent = 0U;
+        while (sent < sizes[c]) {
+            const int n = lwip_send(sock, chunks[c] + sent, sizes[c] - sent, 0);
+            if (n <= 0) {
+                ret = -1;
+                break;
+            }
+            sent += (uint32_t)n;
+        }
+    }
+    uint32_t received = 0U;
+    while (ret == 0 && received < response_bytes - 1U) {
+        const int n = lwip_recv(sock, response + received, response_bytes - 1U - received, 0);
+        if (n > 0) {
+            received += (uint32_t)n;
+        } else {
+            if (n < 0 && received == 0U) {
+                ret = -2;
+            }
+            break;
+        }
+    }
+    (void)lwip_close(sock);
+    response[received] = '\0';
+    if (ret != 0) {
+        return ret;
+    }
+    if (received < 12U || strncmp(response, "HTTP/1.", 7) != 0) {
+        return -1;
+    }
+    *status = (uint32_t)(response[9] - '0') * 100U + (uint32_t)(response[10] - '0') * 10U +
+              (uint32_t)(response[11] - '0');
+    const char *end = strstr(response, "\r\n\r\n");
+    if (end != NULL) {
+        *response_body = end + 4;
+    }
+    return 0;
+}
+
+/* Header value (name lower-case, matched case-insensitively), whitespace trimmed. */
+static int webrtc_header(const char *response, const char *name, char *value, uint32_t value_bytes) {
+    const size_t name_len = strlen(name);
+    const char *end = strstr(response, "\r\n\r\n");
+    for (const char *line = strstr(response, "\r\n"); line != NULL && (end == NULL || line < end);
+         line = strstr(line + 2, "\r\n")) {
+        const char *p = line + 2;
+        size_t i = 0U;
+        while (i < name_len && p[i] != '\0' && (p[i] | 0x20) == name[i]) {
+            ++i;
+        }
+        if (i == name_len && p[i] == ':') {
+            p += i + 1;
+            while (*p == ' ') {
+                ++p;
+            }
+            uint32_t n = 0U;
+            while (p[n] != '\r' && p[n] != '\0' && n + 1U < value_bytes) {
+                value[n] = p[n];
+                ++n;
+            }
+            value[n] = '\0';
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static void webrtc_state_cb(PeerConnectionState state, void *user_data) {
+    neon_webrtc_t *s = (neon_webrtc_t *)user_data;
+    webrtc_log("peer connection", peer_connection_state_to_string(state));
+    switch (state) {
+        case PEER_CONNECTION_CHECKING:
+            s->state = NEON_WEBRTC_STATE_CHECKING;
+            break;
+        case PEER_CONNECTION_CONNECTED:
+            s->stats.connect_ms = (uint32_t)((fx1_mtime() - s->post_mtime) / (FX1_MTIME_HZ / 1000U));
+            s->state = NEON_WEBRTC_STATE_CONNECTED;
+            break;
+        case PEER_CONNECTION_FAILED:
+            s->state = NEON_WEBRTC_STATE_FAILED;
+            break;
+        case PEER_CONNECTION_DISCONNECTED:
+        case PEER_CONNECTION_CLOSED:
+            s->state = NEON_WEBRTC_STATE_CLOSED;
+            break;
+        default:
+            break;
+    }
+}
+
+static void webrtc_keyframe_cb(void *user_data) {
+    neon_webrtc_t *s = (neon_webrtc_t *)user_data;
+    s->keyframe = 1U;
+    ++s->stats.keyframe_requests;
+}
+
+static void webrtc_update_srtp_stats(neon_webrtc_t *s) {
+    const DtlsSrtp *dtls = (const DtlsSrtp *)peer_connection_get_dtls_srtp(s->pc);
+    if (dtls != NULL) {
+        s->stats.srtp_packets = dtls->srtp_out.rtp_packets;
+        s->stats.rtcp_packets = dtls->srtp_in.rtcp_packets;
+        s->stats.srtp_auth_failures = dtls->srtp_in.auth_failures;
+    }
+}
+
+/* Session task: ICE checks, the DTLS-SRTP handshake (blocking inside peer_connection_loop()), then STUN answers
+ * and incoming SRTCP. */
+static void webrtc_task(void *argument) {
+    neon_webrtc_t *s = (neon_webrtc_t *)argument;
+    while (s->run) {
+        (void)xSemaphoreTake(s->lock, portMAX_DELAY);
+        (void)peer_connection_loop(s->pc);
+        webrtc_update_srtp_stats(s);
+        (void)xSemaphoreGive(s->lock);
+        vTaskDelay(WEBRTC_LOOP_DELAY_TICKS);
+    }
+    s->task_done = 1U;
+    vTaskDelete(NULL);
+}

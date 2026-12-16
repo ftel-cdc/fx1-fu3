@@ -1,0 +1,78 @@
+# Neon WebRTC (`neon_webrtc`)
+
+Publish one H.264 video track to a WHIP server (RFC 9725) such as MediaMTX, FreeRTOS on FX1.
+
+```text
+neon_webrtc/
+  neon_webrtc.h                     API: whip_start, wait_connected, send_video, take_keyframe_request, stats, stop
+  src/neon_webrtc.c                 WHIP over HTTP/1.1 (lwIP sockets), session task, mutex around libpeer
+  third_party/libpeer/              git submodule github.com/sepfy/libpeer @ 5b849de (MIT), never modified
+  patches/000N-*.patch              the Neon changes to libpeer, applied in the build tree at configure time
+  port/neon_webrtc_libpeer_port.h   forced include for libpeer: lwIP socket names, IPv6 types, endianness
+  port/neon_webrtc_libpeer_port.c   C library pieces (heap, vsnprintf, sscanf, strtoul, time, logs), SCTP/mDNS stubs
+```
+
+## Build
+
+```cmake
+include(${NEON_MDF_PATH}/cmake/neon_net.cmake)
+include(${NEON_MDF_PATH}/cmake/neon_tls.cmake)
+include(${NEON_MDF_PATH}/cmake/neon_webrtc.cmake)
+neon_mdf_add_net()
+neon_mdf_add_tls()
+neon_mdf_add_webrtc()                    # CONFIG_NEON_MDF_WEBRTC (selects CONFIG_NEON_MDF_TLS_DTLS_SRTP)
+target_link_libraries(app PRIVATE neon_mdf::webrtc)
+```
+
+The submodule must be checked out (not recursively: libpeer's own submodules — libsrtp, usrsctp, cJSON, coreHTTP,
+coreMQTT, mbedtls — are not used):
+
+```sh
+git -C neon_mdf submodule update --init neon-mdf/components/neon_webrtc/third_party/libpeer
+```
+
+At configure time CMake copies `third_party/libpeer/src` into `<build>/neon-webrtc/libpeer` and applies
+`patches/*.patch` there in name order (`patch -p1`); a patch that no longer applies stops the configure.
+
+## What runs where
+
+| Piece | From | Notes |
+|---|---|---|
+| WHIP signaling | `neon_webrtc.c` | `POST <path>` with the SDP offer (`application/sdp`), `201 Created` + answer + `Location`, `DELETE <Location>` at stop; optional `Authorization: Bearer`. HTTP only (no HTTPS yet). |
+| SDP offer | libpeer `sdp.c` | one `m=video` H.264 PT 96 (`packetization-mode=1;profile-level-id=42e01f`, patch 0002), session-level ICE credentials, `a=fingerprint:sha-256`, `a=setup:passive`, host candidate |
+| ICE | libpeer `agent.c`, `stun.c` | host candidates only, controlling agent (`USE-CANDIDATE`, `ICE-CONTROLLING`), answers the server's binding requests (consent); STUN HMAC-SHA1 in software |
+| DTLS 1.2 | mbedTLS 3.6 (`neon_tls`, `CONFIG_NEON_MDF_TLS_DTLS_SRTP`) | server role (pion answers `active`), HelloVerify cookies, ECDSA P-256 self-signed certificate generated per session, peer certificate checked against the SDP fingerprint |
+| DTLS-SRTP | libpeer `dtls_srtp.c` (patch 0001) + `neon_tls_srtp.h` | only `SRTP_AEAD_AES_128_GCM` (0x0007, RFC 7714) is offered/accepted; keys exported with RFC 5764 `EXTRACTOR-dtls_srtp` |
+| SRTP/SRTCP | `neon_tls_srtp.c` | AEAD_AES_128_GCM; GCM on the FX1 AES-GCM engine with `CONFIG_NEON_MDF_TLS_HW_AES_GCM` (one engine call per RTP packet), software otherwise |
+| H.264 RTP | libpeer `rtp.c` | single NAL / FU-A (RFC 6184), timestamp step `90000 / video_fps` (patch 0003), SSRC 1 |
+| RTCP in | libpeer `peer_connection.c` | SRTCP decrypted; PLI/FIR -> `neon_webrtc_take_keyframe_request()` |
+
+Patches (all marked `Neon:` in the code; the libpeer clone used to write them is not kept, edit with
+`git format-patch` from a libpeer checkout at 5b849de): 0001 SRTP from Neon TLS instead of libsrtp, DTLS retransmission timer on
+`ports_get_epoch_time()`, negotiated-profile check; 0002 H.264 fmtp; 0003 video frame rate; 0004 bounded `sscanf`
+fields in the ICE candidate parser (network input); 0005 `peer_connection_get_dtls_srtp()`; 0006 IPv4-only lwIP
+host address; 0007 seed the CTR_DRBG before the DTLS server's cookie key (libpeer used it unseeded with mbedTLS 3.x).
+
+## Host test
+
+`tests/host/run_host_test.sh` builds libpeer + patches, `neon_tls_srtp` and the mbedTLS of neon_tls for Linux and
+publishes 60 dummy H.264 access units to a MediaMTX on 127.0.0.1:8889 (2026-12-16, MediaMTX v1.22.1: POST 201, ICE
+and DTLS-SRTP AEAD_AES_128_GCM connected, 80 SRTP out, 10 SRTCP in authenticated, DELETE 200; MediaMTX reports the
+H264 track, i.e. pion decrypted the SRTP). The host build uses glibc and the stock mbedTLS configuration, so it does
+not catch differences of the board's formatter (`neon_net_port_vsnprintf`) or of `neon_tls_mbedtls_config.h`; the
+board run (`examples/NET_WEBRTC_WHIP`, PASS 2026-12-16) is the reference.
+
+Not built: data channels (SCTP; `peer_connection_*datachannel*` return errors), audio, mDNS candidates, TURN/STUN
+servers (works on a LAN with host candidates), trickle ICE, libpeer's MQTT/HTTP signaling client.
+
+## Resources
+
+PeerConnection about 64 KiB of FreeRTOS heap (8 KiB SDP, 40 KiB ICE description buffer, candidates), mbedTLS DTLS
+handshake about 30 KiB at the peak, session task stack 16 KiB (`NEON_WEBRTC_DEFAULT_STACK_WORDS`). Code: libpeer
+17 KiB, `neon_webrtc` 3 KiB, DTLS/X.509-write additions to mbedTLS about 20 KiB. `examples/NET_WEBRTC_WHIP` needs target
+`FX1_FPGA_CAM_SYSRAM` (.text 176 KiB in the 200 KiB window, .rodata/.data above it).
+
+## Example
+
+`examples/NET_WEBRTC_WHIP`: test pattern -> SISLAB H.264 -> WHIP to MediaMTX (`http://172.27.54.56:8889/fx1/whip`),
+watch at `http://172.27.54.56:8889/fx1`.

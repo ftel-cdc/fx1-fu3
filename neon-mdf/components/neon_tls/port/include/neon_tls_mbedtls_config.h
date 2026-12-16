@@ -8,8 +8,10 @@
  *          No time source yet: certificate validity dates are NOT checked (MBEDTLS_HAVE_TIME_DATE
  *          off) until SNTP/RTC time exists. An application may add `neon_tls_mbedtls_config_app.h`
  *          (included last) to adjust options.
- * @note    Hardware crypto (FX1 crypto blocks, documents pending) would plug in through the
- *          MBEDTLS_*_ALT / *_PROCESS_ALT options here and an entropy source in neon_tls_port.c.
+ * @note    Hardware crypto (CONFIG_NEON_MDF_TLS_HW_CRYPTO, FX1 FPGA camera Profile 1): the NEON_TLS_HW_*
+ *          switches below enable the "Neon:" hooks in gcm.h/gcm.c, chacha20.c, sha256.c and ecdsa.c, served
+ *          by port/neon_tls_hw.c; software stays for every case the engines cannot take. The entropy source
+ *          is still neon_tls_port.c (no TRNG).
  */
 #ifndef __NEON_TLS_MBEDTLS_CONFIG_H__
 #define __NEON_TLS_MBEDTLS_CONFIG_H__
@@ -32,6 +34,43 @@
 #define MBEDTLS_DEPRECATED_REMOVED
 
 #include "neon_tls_port.h"
+
+/* Hardware crypto hooks (port/neon_tls_hw.c). */
+#if defined(__has_include)
+#if __has_include("sdkconfig.h")
+#include "sdkconfig.h"
+#endif
+#endif
+#if defined(CONFIG_NEON_MDF_TLS_HW_AES_GCM)
+#define NEON_TLS_HW_GCM
+#endif
+#if defined(CONFIG_NEON_MDF_TLS_HW_CHACHA20)
+#define NEON_TLS_HW_CHACHA20
+#endif
+#if defined(CONFIG_NEON_MDF_TLS_HW_SHA256)
+#define NEON_TLS_HW_SHA256
+#endif
+#if defined(CONFIG_NEON_MDF_TLS_HW_ECDSA)
+#define NEON_TLS_HW_ECDSA
+#endif
+
+/* WebRTC media (CONFIG_NEON_MDF_TLS_DTLS_SRTP): DTLS 1.2, DTLS-SRTP with the RFC 7714 AEAD profiles, self-signed
+ * certificates for the SDP fingerprint. */
+#if defined(CONFIG_NEON_MDF_TLS_DTLS_SRTP)
+#define NEON_TLS_DTLS_SRTP_AEAD
+#define MBEDTLS_SSL_PROTO_DTLS
+#define MBEDTLS_SSL_DTLS_ANTI_REPLAY
+#define MBEDTLS_SSL_DTLS_HELLO_VERIFY
+#define MBEDTLS_SSL_DTLS_SRTP
+#define MBEDTLS_SSL_COOKIE_C
+#define MBEDTLS_X509_CREATE_C
+#define MBEDTLS_X509_CRT_WRITE_C
+#define MBEDTLS_PK_WRITE_C
+#define MBEDTLS_PEM_WRITE_C
+/* The peer's self-signed certificate is authenticated only by its SHA-256 against the SDP a=fingerprint, read
+ * after the handshake with mbedtls_ssl_get_peer_cert(), which returns NULL unless the certificate is kept. */
+#define MBEDTLS_SSL_KEEP_PEER_CERTIFICATE
+#endif
 /* Same declarations as neon_net's arch/cc.h, without pulling lwIP into every mbedTLS source. */
 int neon_net_port_snprintf(char *buffer, size_t size, const char *format, ...);
 int neon_net_port_vsnprintf(char *buffer, size_t size, const char *format, va_list args);

@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Wed, 16 Dec 2026 10:41:32 +0700
+Subject: [PATCH 4/7] Neon: bounded sscanf fields in the ICE candidate parser
+
+---
+ src/ice.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/ice.c b/src/ice.c
+index 756e961..75bd2d0 100644
+--- a/src/ice.c
++++ b/src/ice.c
+@@ -90,7 +90,8 @@ int ice_candidate_from_description(IceCandidate* candidate, char* description, c
+ 
+   // a=candidate:448736988 1 udp 2122260223 172.17.0.1 49250 typ host generation 0 network-id 1 network-cost 50
+   // a=candidate:udpcandidate 1 udp 120 192.168.1.102 8000 typ host
+-  if (sscanf(candidate_start, "%s %d %s %" PRIu32 " %s %" PRIu32 " typ %s",
++  /* Neon: field widths, the candidate comes from the network (foundation/transport 32, type 15, address 45). */
++  if (sscanf(candidate_start, "%32s %d %32s %" PRIu32 " %45s %" PRIu32 " typ %15s",
+              candidate->foundation,
+              &candidate->component,
+              candidate->transport,

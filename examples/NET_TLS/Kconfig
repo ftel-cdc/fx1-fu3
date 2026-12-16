@@ -75,4 +75,36 @@ config NET_TLS_CA_FILE
         anchors assets.emqx.com. certs/test_ca.pem is the TEST ONLY root;
         tools/make_broker_cert.sh issues certificates for a lab EMQX.
 
+choice NET_TLS_HTTPS_SUITES
+    prompt "HTTPS session: ciphersuites offered"
+    default NET_TLS_HTTPS_SUITES_DEFAULT
+    help
+        With CONFIG_NEON_MDF_TLS_HW_CRYPTO the FX1 engines run only the
+        bulk ciphers they implement (AES-128-GCM, ChaCha20); a server that
+        prefers AES-256-GCM picks it from the default list.
+
+config NET_TLS_HTTPS_SUITES_DEFAULT
+    bool "mbedTLS default list"
+config NET_TLS_HTTPS_SUITES_HW
+    bool "FX1 engine suites: ECDHE AES-128-GCM-SHA256, then ChaCha20-Poly1305"
+config NET_TLS_HTTPS_SUITES_AES_GCM
+    bool "ECDHE AES-128-GCM-SHA256 only"
+config NET_TLS_HTTPS_SUITES_CHACHA20
+    bool "ECDHE ChaCha20-Poly1305-SHA256 only"
+endchoice
+
+choice NET_TLS_MQTT_SUITES
+    prompt "MQTTS session: ciphersuites offered"
+    default NET_TLS_MQTT_SUITES_DEFAULT
+
+config NET_TLS_MQTT_SUITES_DEFAULT
+    bool "mbedTLS default list"
+config NET_TLS_MQTT_SUITES_HW
+    bool "FX1 engine suites: ECDHE AES-128-GCM-SHA256, then ChaCha20-Poly1305"
+config NET_TLS_MQTT_SUITES_AES_GCM
+    bool "ECDHE AES-128-GCM-SHA256 only"
+config NET_TLS_MQTT_SUITES_CHACHA20
+    bool "ECDHE ChaCha20-Poly1305-SHA256 only"
+endchoice
+
 endmenu

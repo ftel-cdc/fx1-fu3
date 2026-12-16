@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Wed, 16 Dec 2026 10:49:58 +0700
+Subject: [PATCH 6/7] Neon: lwIP IPv4-only host address (no u_addr), skip
+ loopback
+
+---
+ src/ports.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/ports.c b/src/ports.c
+index a54ccd5..8ea1f35 100644
+--- a/src/ports.c
++++ b/src/ports.c
+@@ -32,6 +32,7 @@ int ports_get_host_addr(Address* addr, const char* iface_prefix) {
+   int i;
+   for (netif = netif_list; netif != NULL; netif = netif->next) {
+     switch (addr->family) {
++#if LWIP_IPV6
+       case AF_INET6:
+         for (i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++) {
+           if (!ip6_addr_isany(netif_ip6_addr(netif, i))) {
+@@ -41,10 +42,13 @@ int ports_get_host_addr(Address* addr, const char* iface_prefix) {
+           }
+         }
+         break;
++#endif
+       case AF_INET:
+       default:
+-        if (!ip_addr_isany(&netif->ip_addr)) {
+-          memcpy(&addr->sin.sin_addr, &netif->ip_addr.u_addr.ip4, 4);
++        /* Neon: IPv4-only lwIP (ip_addr_t without u_addr); skip the loopback interface. */
++        if (netif_is_up(netif) && !ip4_addr_isany_val(*netif_ip4_addr(netif)) &&
++            !ip4_addr_isloopback(netif_ip4_addr(netif))) {
++          memcpy(&addr->sin.sin_addr, netif_ip4_addr(netif), 4);
+           ret = 1;
+         }
+         break;

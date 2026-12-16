@@ -90,6 +90,18 @@
       }
     },
     {
+      "name": "FX1_FPGA_CAM_SYSRAM",
+      "displayName": "FX1 FPGA camera image Profile 1, image in SYSRAM (.text in the 200 KiB window, stage-2 loader)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/FX1_FPGA_CAM_SYSRAM",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${fileDir}/../toolchain/fx1.cmake",
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "NEON_MDF_TARGET": "FX1_FPGA_CAM_SYSRAM",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
       "name": "FX1_FPGA_SYSRAM",
       "displayName": "FX1 FPGA, image in SYSRAM (stage-2 loader; needs a PDI that executes from SYSRAM)",
       "generator": "Ninja",
@@ -134,6 +146,10 @@
     {
       "name": "FX1_FPGA_CAM",
       "configurePreset": "FX1_FPGA_CAM"
+    },
+    {
+      "name": "FX1_FPGA_CAM_SYSRAM",
+      "configurePreset": "FX1_FPGA_CAM_SYSRAM"
     }
   ]
 }

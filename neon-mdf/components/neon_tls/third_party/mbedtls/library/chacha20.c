@@ -14,6 +14,10 @@
 #if defined(MBEDTLS_CHACHA20_C)
 
 #include "mbedtls/chacha20.h"
+
+#if defined(NEON_TLS_HW_CHACHA20)
+#include "neon_tls_hw.h" /* Neon: FX1 ChaCha20 engine hook */
+#endif
 #include "mbedtls/platform_util.h"
 #include "mbedtls/error.h"
 
@@ -111,6 +115,13 @@ static void chacha20_block(const uint32_t initial_state[16],
 {
     uint32_t working_state[16];
     size_t i;
+
+#if defined(NEON_TLS_HW_CHACHA20)
+    /* Neon: keystream block from the FX1 ChaCha20 engine when available. */
+    if (neon_tls_hw_chacha20_block(initial_state, keystream) == 0) {
+        return;
+    }
+#endif
 
     memcpy(working_state,
            initial_state,

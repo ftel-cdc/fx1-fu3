@@ -1822,6 +1822,10 @@ static inline mbedtls_ssl_srtp_profile mbedtls_ssl_check_srtp_profile_value
         case MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_32:
         case MBEDTLS_TLS_SRTP_NULL_HMAC_SHA1_80:
         case MBEDTLS_TLS_SRTP_NULL_HMAC_SHA1_32:
+#if defined(NEON_TLS_DTLS_SRTP_AEAD)
+        case MBEDTLS_TLS_SRTP_AEAD_AES_128_GCM: /* Neon: RFC 7714 profiles accepted in use_srtp */
+        case MBEDTLS_TLS_SRTP_AEAD_AES_256_GCM:
+#endif
             return srtp_profile_value;
         default: break;
     }

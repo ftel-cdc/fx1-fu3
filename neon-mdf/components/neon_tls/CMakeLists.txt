@@ -30,6 +30,13 @@ set(_neon_tls_sources
 if(NOT CONFIG_NEON_MDF_NET_NO_SYS)
   list(APPEND _neon_tls_sources src/neon_tls.c)
 endif()
+# FX1 crypto engines behind the "Neon:" hooks of mbedTLS (port/include/neon_tls_hw.h). Always built: the
+# altcp ciphersuite helpers are in it; without CONFIG_NEON_MDF_TLS_HW_CRYPTO every hook says "not handled".
+list(APPEND _neon_tls_sources port/neon_tls_hw.c)
+# SRTP AEAD_AES_128_GCM (RFC 7714) for WebRTC media (neon_tls_srtp.h).
+if(CONFIG_NEON_MDF_TLS_DTLS_SRTP)
+  list(APPEND _neon_tls_sources src/neon_tls_srtp.c)
+endif()
 add_library(neon_mdf_tls STATIC ${_neon_tls_sources})
 target_include_directories(neon_mdf_tls PRIVATE ${_lwip_apps})
 set_source_files_properties(port/altcp_tls_mbedtls3.c ${_lwip_apps}/altcp_tls_mbedtls_mem.c
@@ -41,5 +48,11 @@ target_include_directories(neon_mdf_tls PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 target_link_libraries(neon_mdf_tls PUBLIC neon_mdf_mbedtls neon_mdf::net)
 target_compile_features(neon_mdf_tls PUBLIC c_std_11)
 target_compile_options(neon_mdf_tls PRIVATE -Wall -Wextra)
+if(CONFIG_NEON_MDF_TLS_HW_CRYPTO)
+  if(NOT NEON_MDF_TARGET_${NEON_MDF_TARGET}_FAMILY STREQUAL "FX1")
+    message(FATAL_ERROR "CONFIG_NEON_MDF_TLS_HW_CRYPTO needs an FX1 target (FX1 crypto drivers)")
+  endif()
+  target_link_libraries(neon_mdf_tls PRIVATE neon_mdf_driver)
+endif()
 # mbedTLS calls the port (calloc/free, entropy, libc helpers).
 target_link_libraries(neon_mdf_mbedtls PUBLIC neon_mdf_tls)

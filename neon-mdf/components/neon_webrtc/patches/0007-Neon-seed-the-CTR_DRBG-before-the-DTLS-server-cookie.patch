@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Wed, 16 Dec 2026 10:58:28 +0700
+Subject: [PATCH 7/7] Neon: seed the CTR_DRBG before the DTLS server cookie
+ setup
+
+---
+ src/dtls_srtp.c | 25 ++++++++++++-------------
+ 1 file changed, 12 insertions(+), 13 deletions(-)
+
+diff --git a/src/dtls_srtp.c b/src/dtls_srtp.c
+index 3c8663f..586c2cd 100644
+--- a/src/dtls_srtp.c
++++ b/src/dtls_srtp.c
+@@ -204,25 +204,13 @@ static int dtls_srtp_selfsign_cert(DtlsSrtp* dtls_srtp) {
+ #else
+   const char* serial = "peer";
+ #endif
+-  const char* pers = "dtls_srtp";
+-
++  /* Neon: the DRBG is seeded in dtls_srtp_init(), before its first use (the server's cookie key). */
+   cert_buf = (unsigned char*)malloc(RSA_KEY_LENGTH * 2);
+   if (cert_buf == NULL) {
+     LOGE("malloc failed");
+     return -1;
+   }
+ 
+-  ret = mbedtls_ctr_drbg_seed(&dtls_srtp->ctr_drbg,
+-                              mbedtls_entropy_func,
+-                              &dtls_srtp->entropy,
+-                              (const unsigned char*)pers,
+-                              strlen(pers));
+-  if (ret != 0) {
+-    free(cert_buf);
+-    LOGE("mbedtls_ctr_drbg_seed failed -0x%.4x", (unsigned int)-ret);
+-    return ret;
+-  }
+-
+   ret = dtls_srtp_generate_keypair(dtls_srtp);
+   if (ret != 0) {
+     free(cert_buf);
+@@ -338,6 +326,17 @@ int dtls_srtp_init(DtlsSrtp* dtls_srtp, DtlsSrtpRole role, void* user_data) {
+   mbedtls_ctr_drbg_init(&dtls_srtp->ctr_drbg);
+   dtls_srtp->initialized = 1;
+ 
++#if MBEDTLS_VERSION_NUMBER < 0x04000000
++  /* Neon: seed the DRBG here: the DTLS server's mbedtls_ssl_cookie_setup() below draws from it, and it was
++   * seeded only later in dtls_srtp_selfsign_cert() (unseeded CTR_DRBG use). */
++  ret = mbedtls_ctr_drbg_seed(&dtls_srtp->ctr_drbg, mbedtls_entropy_func, &dtls_srtp->entropy,
++                              (const unsigned char*)"dtls_srtp", strlen("dtls_srtp"));
++  if (ret != 0) {
++    LOGE("mbedtls_ctr_drbg_seed failed -0x%.4x", (unsigned int)-ret);
++    return -1;
++  }
++#endif
++
+ #if MBEDTLS_VERSION_NUMBER >= 0x04000000
+   if (psa_crypto_init() != PSA_SUCCESS) {
+     LOGE("psa_crypto_init failed");

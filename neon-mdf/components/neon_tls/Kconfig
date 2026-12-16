@@ -32,4 +32,84 @@ config NEON_MDF_TLS_DEV_ENTROPY
         for bring-up only: keys and nonces are predictable. Disable it and
         provide neon_tls_port_entropy() from a real TRNG for any product.
 
+config NEON_MDF_TLS_DTLS_SRTP
+    bool "DTLS 1.2 + DTLS-SRTP and SRTP AEAD_AES_128_GCM (WebRTC media)"
+    default n
+    depends on !NEON_MDF_NET_NO_SYS
+    help
+        Adds to mbedTLS: DTLS 1.2 (client and server, HelloVerify cookies,
+        anti-replay), the use_srtp extension with the RFC 7714 profile
+        AEAD_AES_128_GCM (0x0007, "Neon:" patch in ssl.h/ssl_misc.h), and
+        self-signed certificate generation (X.509 write) for the SDP
+        fingerprint. neon_tls_srtp.h protects RTP/RTCP with that profile
+        (RFC 3711 key derivation, RFC 7714 IV/AAD); with
+        NEON_MDF_TLS_HW_AES_GCM every packet runs on the FX1 AES-GCM engine.
+        Used by neon_webrtc (libpeer) for WHIP publishing.
+
+config NEON_MDF_TLS_HW_CRYPTO
+    bool "Use the FX1 crypto accelerators in mbedTLS (FPGA camera Profile 1)"
+    default n
+    help
+        Small "Neon:" hooks in mbedTLS 3.6.8 (gcm.c, chacha20.c, sha256.c,
+        ecdsa.c, gcm.h) hand operations the accelerators can do to the Neon
+        drivers (port/neon_tls_hw.c) and keep the software code for every
+        other case and as the fallback when the hardware is busy, absent or
+        fails. neon_tls_hw_get_stats() counts what ran where. FX1 images
+        with the crypto blocks only (target FX1_FPGA_CAM); elsewhere the
+        drivers report "not supported" and everything stays in software.
+
+if NEON_MDF_TLS_HW_CRYPTO
+
+config NEON_MDF_TLS_HW_AES_GCM
+    bool "AES-128-GCM records on the AES-GCM engine"
+    default y
+    select NEON_MDF_DRIVER_AES_GCM
+    help
+        mbedtls_gcm_crypt_and_tag() (encrypt) and mbedtls_gcm_auth_decrypt()
+        with a 128-bit AES key, 96-bit IV and 12..16-byte tag: TLS 1.2
+        AES-128-GCM suites. AES-192/256 stay in software (the engine of
+        Profile 1 is AES-128 only).
+
+config NEON_MDF_TLS_HW_GCM_MIN_BYTES
+    int "Smallest AES-GCM payload given to the engine"
+    default 0
+    depends on NEON_MDF_TLS_HW_AES_GCM
+    help
+        Shorter messages stay in software (0: every message uses the engine).
+
+config NEON_MDF_TLS_HW_CHACHA20
+    bool "ChaCha20 keystream on the ChaCha20 engine"
+    default y
+    select NEON_MDF_DRIVER_CHACHA20
+    help
+        Every ChaCha20 block of mbedTLS (ChaCha20-Poly1305 suites, Poly1305 key
+        generation). Poly1305 stays in software.
+
+config NEON_MDF_TLS_HW_SHA256
+    bool "One-shot SHA-256 on the hash engine"
+    default y
+    select NEON_MDF_DRIVER_SHA
+    help
+        mbedtls_sha256() and mbedtls_md() of a whole buffer (certificate
+        signatures). Streaming hashes (handshake transcript, HMAC) need state
+        copies the engine cannot make and stay in software.
+
+config NEON_MDF_TLS_HW_SHA256_MIN_BYTES
+    int "Smallest one-shot SHA-256 input given to the engine"
+    default 0
+    depends on NEON_MDF_TLS_HW_SHA256
+
+config NEON_MDF_TLS_HW_ECDSA
+    bool "ECDSA P-256 verification on the signature engine (when it takes a digest)"
+    default y
+    select NEON_MDF_DRIVER_ECDSA
+    help
+        mbedtls_ecdsa_verify() of a 32-byte hash on P-256 (server key
+        exchange, certificates). Used only when the engine signs the given
+        digest (neon_ecdsa_get_input_kind() == NEON_ECDSA_INPUT_DIGEST); the
+        current IP re-hashes its input, so verification stays in software and
+        the statistics count it as such.
+
+endif
+
 endif

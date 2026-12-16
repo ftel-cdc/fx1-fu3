@@ -36,6 +36,15 @@ elseif(NEON_MDF_TARGET STREQUAL "FX1_FPGA_CAM")
   set(_fx1_march rv32imc_zicsr_zifencei)
   set(_fx1_mabi ilp32)
   set(_fx1_extra_flags -msave-restore)
+elseif(NEON_MDF_TARGET STREQUAL "FX1_FPGA_CAM_SYSRAM")
+  # Camera image Profile 1 with the FX1_FPGA_SYSRAM layout: .text in the 200 KiB executable window,
+  # .rodata/.data/.fast load image above it in the SYSRAM, loaded by the stage-2 loader (larger stacks such as
+  # WebRTC + mbedTLS DTLS + H.264).
+  set(_fx1_platform_defs FX1_PLATFORM_FPGA FX1_FPGA_PROFILE_CAMERA FX1_FPGA_IMAGE_SYSRAM)
+  set(_fx1_linker_source "${_fx1_root}/Source/gcc/fx1_fpga_sysram.ld.S")
+  set(_fx1_march rv32imc_zicsr_zifencei)
+  set(_fx1_mabi ilp32)
+  set(_fx1_extra_flags -msave-restore)
 elseif(NEON_MDF_TARGET STREQUAL "FX1_FPGA_SYSRAM")
   set(_fx1_platform_defs FX1_PLATFORM_FPGA FX1_FPGA_IMAGE_SYSRAM)
   set(_fx1_linker_source "${_fx1_root}/Source/gcc/fx1_fpga_sysram.ld.S")

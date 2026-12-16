@@ -71,6 +71,11 @@ typedef struct mbedtls_gcm_context {
                                                               #MBEDTLS_GCM_ENCRYPT or
                                                               #MBEDTLS_GCM_DECRYPT. */
     unsigned char MBEDTLS_PRIVATE(acceleration);             /*!< The acceleration to use. */
+#if defined(NEON_TLS_HW_GCM)
+    /* Neon: AES-128 key for the FX1 AES-GCM engine (neon_tls_hw.c); zeroized with the context. */
+    unsigned char MBEDTLS_PRIVATE(neon_hw_key)[16];
+    unsigned char MBEDTLS_PRIVATE(neon_hw_key_ok);
+#endif
 }
 mbedtls_gcm_context;
 

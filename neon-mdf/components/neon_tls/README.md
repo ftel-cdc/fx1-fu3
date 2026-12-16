@@ -10,7 +10,11 @@ neon_tls/
   port/include/neon_tls_mbedtls_config.h   MBEDTLS_CONFIG_FILE (+ optional neon_tls_mbedtls_config_app.h)
   port/include/neon_tls_port.h      platform hooks (heap, entropy)
   port/neon_tls_port.c              FreeRTOS heap, entropy (weak hook), strchr/strstr
-  third_party/mbedtls/              mbedTLS 3.6.8 include/ + library/, unmodified (see below)
+  port/include/neon_tls_hw.h        FX1 crypto engines behind mbedTLS: statistics, ciphersuite sets
+  port/neon_tls_hw.c                hooks of the patched mbedTLS files -> drivers aes_gcm/chacha20/sha/ecdsa
+  neon_tls_srtp.h, src/neon_tls_srtp.c   SRTP/SRTCP AEAD_AES_128_GCM (RFC 7714) for WebRTC media
+  tests/host/srtp/                  host cross-check of neon_tls_srtp against libsrtp
+  third_party/mbedtls/              mbedTLS 3.6.8 include/ + library/; five "Neon:" hooks (see below)
 ```
 
 ## Build
@@ -25,7 +29,8 @@ target_link_libraries(app PRIVATE neon_mdf::tls neon_mdf::net neon_mdf::freertos
 ```
 
 Kconfig (menu "FTEL FX1 network stack"): `NEON_MDF_TLS`, `NEON_MDF_TLS_MAX_SESSIONS`
-(static pool), `NEON_MDF_TLS_DEV_ENTROPY`.
+(static pool), `NEON_MDF_TLS_DEV_ENTROPY`, `NEON_MDF_TLS_HW_CRYPTO` (+ `_AES_GCM`, `_CHACHA20`,
+`_SHA256`, `_ECDSA`, `_GCM_MIN_BYTES`, `_SHA256_MIN_BYTES`; see "Hardware crypto").
 
 Resources per live session: about 48 KiB of FreeRTOS heap at the peak of an ECDHE
 handshake (16 KiB input record, 4 KiB output record, handshake/ECP state, parsed
@@ -76,8 +81,7 @@ flags (`MBEDTLS_X509_BADCERT_*`) and the socket errno.
   `CONFIG_NEON_MDF_TLS_DEV_ENTROPY` supplies timer jitter: **predictable**, and on
   the VP fully deterministic; a warning is printed once. A board with a TRNG
   overrides `neon_tls_port_entropy()`.
-- Hardware crypto: none yet (FX1 crypto documents pending). It would plug in
-  through `MBEDTLS_*_ALT` options in the configuration and a TRNG entropy hook.
+- Hardware crypto: `CONFIG_NEON_MDF_TLS_HW_CRYPTO` (FX1 FPGA camera Profile 1), next section.
 - The FX1 image links no C library: heap → `pvPortCalloc`/`vPortFree`,
   `snprintf`/`vsnprintf`/`printf` → the `neon_net` port formatter,
   `strchr`/`strstr` in `neon_tls_port.c`.
@@ -137,3 +141,50 @@ https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8): `include/`,
 GPL-2.0-or-later), `README.md`, `ChangeLog`; no file modified. The 3.6 LTS branch
 is supported until **March 2027** (`BRANCHES.md` upstream); the 4.x LTS removes
 the legacy crypto and `*_ALT` APIs, so plan the migration before release.
+
+## Hardware crypto (FX1 FPGA camera Profile 1)
+
+`CONFIG_NEON_MDF_TLS_HW_CRYPTO=y` (target `FX1_FPGA_CAM`) hands to the FX1 crypto engines what they can
+do and leaves every other case in software. mbedTLS 3.6 has only whole-module `*_ALT` replacements, which
+would remove the software code the other cases need, so five small hooks are patched into the vendored
+sources instead; each is marked `Neon:` and compiled only when its `NEON_TLS_HW_*` switch is defined
+(`neon_tls_mbedtls_config.h`, from Kconfig), so without the option the library is unchanged:
+
+| File | Hook | Engine (driver) | Conditions, otherwise software |
+|---|---|---|---|
+| `include/mbedtls/gcm.h`, `library/gcm.c` | `mbedtls_gcm_setkey` keeps an AES-128 key; `mbedtls_gcm_crypt_and_tag` (encrypt), `mbedtls_gcm_auth_decrypt` | AES-GCM (`aes_gcm`) | AES-128, IV 12 bytes, tag 12..16 bytes, payload >= `_GCM_MIN_BYTES` |
+| `library/chacha20.c` | `chacha20_block()` | ChaCha20 (`chacha20`) | every block (ChaCha20-Poly1305 records, Poly1305 keys); Poly1305 stays in software |
+| `library/sha256.c` | `mbedtls_sha256()` one-shot (also `mbedtls_md()` of a buffer: certificate signatures) | SHA-256 (`sha`) | SHA-256 (not 224), input >= `_SHA256_MIN_BYTES`; streaming hashes (transcript, HMAC) need state copies the engine cannot make |
+| `library/ecdsa.c` | `mbedtls_ecdsa_verify_restartable()` without restart context | ECDSA (`ecdsa`) | P-256, 32-byte hash, **and** `neon_ecdsa_get_input_kind() == NEON_ECDSA_INPUT_DIGEST`: the current IP re-hashes its input, so verification stays in software (counted) |
+
+`port/neon_tls_hw.c` opens each engine on first use (an image without it is never tried again), keeps the
+key loaded in the engine (TLS alternates the read and write keys), serializes the engines (ChaCha20 blocks in a
+critical section, the others with one FreeRTOS mutex, at most 20 ms wait, then software) and counts the work:
+`neon_tls_hw_get_stats()` (`gcm_encrypt_hw`, `gcm_decrypt_hw`, `gcm_sw`, `chacha20_blocks_hw/sw`,
+`sha256_hw/sw`, `ecdsa_verify_hw/sw`, `hw_errors`, `hw_cycles`, `last_ciphersuite` of the last altcp
+handshake). An engine error falls back to software, except an AES-GCM call with an in-place buffer the engine
+may already have overwritten: that record fails instead.
+
+Ciphersuites: the engines help only suites with their bulk cipher. Servers often prefer AES-256-GCM (EMQX), so
+offer `neon_tls_hw_ciphersuites(NEON_TLS_HW_SUITES_ALL | _AES_GCM | _CHACHA20)` (ECDHE-ECDSA/RSA with
+AES-128-GCM-SHA256 and/or ChaCha20-Poly1305-SHA256): `neon_tls_altcp_set_ciphersuites(config, list)` for altcp
+clients, `mbedtls_ssl_conf_ciphersuites()` otherwise. `examples/NET_TLS` (`sdkconfig.FX1_FPGA_CAM`) offers
+ChaCha20-Poly1305 to the HTTPS server and AES-128-GCM to EMQX and checks the counters after each session.
+Engine details: `components/driver/{aes_gcm,chacha20,sha,ecdsa}` and `examples/FX1_CRYPTO_TEST/README.md`.
+
+## DTLS-SRTP and SRTP for WebRTC (`CONFIG_NEON_MDF_TLS_DTLS_SRTP`)
+
+Enabled by `neon_webrtc` (WHIP publishing with libpeer). Adds to the mbedTLS configuration DTLS 1.2
+(`MBEDTLS_SSL_PROTO_DTLS`, HelloVerify cookies `MBEDTLS_SSL_COOKIE_C`, anti-replay), the `use_srtp` extension
+(`MBEDTLS_SSL_DTLS_SRTP`), X.509 certificate writing (self-signed ECDSA certificate per session, its SHA-256 is the
+SDP fingerprint) and `MBEDTLS_SSL_KEEP_PEER_CERTIFICATE` (the peer's certificate is checked against its SDP
+fingerprint after the handshake). mbedTLS 3.6 negotiates only the RFC 5764 profiles; a "Neon:" patch (`ssl.h`, `ssl_misc.h`, under
+`NEON_TLS_DTLS_SRTP_AEAD`) adds the RFC 7714 IDs `MBEDTLS_TLS_SRTP_AEAD_AES_128_GCM` (0x0007) and `_256_GCM`
+(0x0008) to the accepted values; mbedTLS itself does no SRTP.
+
+`neon_tls_srtp.h` protects the media: RFC 3711 key derivation (AES-128 counter-mode PRF; the 96-bit master salt is
+used as libsrtp and pion/srtp do), RFC 7714 IV/AAD for SRTP and SRTCP, 16-byte tag, one rollover counter per
+context. The GCM calls go through `mbedtls_gcm_*`, so with `CONFIG_NEON_MDF_TLS_HW_AES_GCM` every packet runs on the
+FX1 AES-GCM engine (counted in `neon_tls_hw_get_stats()`). `tests/host/srtp/run_host_test.sh` compares it with
+libsrtp (OpenSSL) byte for byte: 141 checks, 0 failures on 2026-12-16 (RTP with CSRCs and extensions across a
+sequence wrap, SRTCP, tampered packets, decryption both ways).

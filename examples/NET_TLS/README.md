@@ -94,6 +94,30 @@ ended (lwIP `ERR_ABRT` in the MQTT client); the `.fast` ISRAM section brought it
 same application; `-DCMAKE_C_FLAGS=-DNET_TLS_DIAG` adds the altcp TLS and MQTT traces of lwIP (too
 big for `FX1_FPGA`).
 
+### FPGA camera image Profile 1: hardware crypto (`FX1_FPGA_CAM`)
+
+PDI `profile1_crypto_1512` (fx1_v2_fpga `d5a3461`) has the MAC and four crypto engines. `sdkconfig.FX1_FPGA_CAM`
+= `sdkconfig.FX1_FPGA` plus `CONFIG_NEON_MDF_TLS_HW_CRYPTO` (all four hooks, `components/neon_tls/README.md`
+"Hardware crypto") and DHCP off (static address; the 4.8 KiB give room for the drivers: image 202 312 of
+204 800 bytes). Ciphersuites per session (`NET_TLS_HTTPS_SUITES_*`, `NET_TLS_MQTT_SUITES_*`): the HTTPS
+session offers only ECDHE ChaCha20-Poly1305-SHA256 (assets.emqx.com accepts it) and the MQTTS session only
+ECDHE AES-128-GCM-SHA256, so both engines carry records; the default list would let EMQX pick AES-256-GCM,
+which the AES-128-only engine cannot run.
+
+After each session the example prints the negotiated suite and the counters of `neon_tls_hw_get_stats()`
+(`gcm_enc_hw`, `gcm_dec_hw`, `gcm_sw`, `chacha_blocks_hw/sw`, `sha256_hw/sw`, `ecdsa_verify_hw/sw`,
+`hw_errors`, `hw_ms`) and checks: the suite is one the engines run, AES-128-GCM records were encrypted and
+decrypted on the engine with no software GCM (MQTTS), every ChaCha20 block came from the engine (HTTPS), no
+engine error. ECDSA verification stays in software on this IP (it re-hashes its input,
+`examples/FX1_CRYPTO_TEST/README.md`); the servers' chains are RSA anyway.
+
+```sh
+cmake --preset FX1_FPGA_CAM
+cmake --build build/FX1_FPGA_CAM --target run-fpga   # direct load (no stage-2 loader); board shared
+```
+
+Result: board run pending.
+
 ## Limits (bring-up)
 
 - Entropy: development timer jitter (`CONFIG_NEON_MDF_TLS_DEV_ENTROPY`), predictable — no TRNG

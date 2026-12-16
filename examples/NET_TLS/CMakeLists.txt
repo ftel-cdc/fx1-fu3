@@ -45,7 +45,17 @@ if(CONFIG_NET_TLS_REMOTE)
 endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-if(NEON_MDF_TARGET MATCHES "^FX1_FPGA")
+if(NEON_MDF_TARGET STREQUAL "FX1_FPGA_CAM")
+  # Camera image Profile 1 (crypto engines, CONFIG_NEON_MDF_TLS_HW_CRYPTO in sdkconfig.FX1_FPGA_CAM): the
+  # image fits the monitor's 200 KiB window and is loaded directly, like the camera examples.
+  add_custom_target(run-fpga
+    COMMAND ${Python3_EXECUTABLE} ${NEON_MDF_PATH}/tools/fx1_fpga/fx1_fpga_uart.py
+      --log ${CMAKE_CURRENT_BINARY_DIR}/fpga/console.log
+      run $<TARGET_FILE:net_tls> --until "FX1 APP EXIT" --timeout-s 900
+    DEPENDS net_tls
+    USES_TERMINAL VERBATIM
+  )
+elseif(NEON_MDF_TARGET MATCHES "^FX1_FPGA")
   # FX1_FPGA: one image in the monitor's 200 KiB window; FX1_FPGA_SYSRAM: .text in the window,
   # .rodata/.data above it, through the stage-2 loader. Port: $FX1_FPGA_UART or the board's CP2102N.
   add_custom_target(run-fpga

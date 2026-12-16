@@ -1,0 +1,17 @@
+# Neon WebRTC (components/neon_webrtc): WHIP publisher on libpeer + neon_tls DTLS-SRTP.
+#   include(${NEON_MDF_PATH}/cmake/neon_webrtc.cmake)
+#   neon_mdf_add_webrtc()        # after neon_mdf_add_tls(); needs CONFIG_NEON_MDF_WEBRTC
+#   target_link_libraries(app PRIVATE neon_mdf::webrtc)
+function(neon_mdf_add_webrtc)
+  if(TARGET neon_mdf::webrtc)
+    return()
+  endif()
+  include(${CMAKE_BINARY_DIR}/config/sdkconfig.cmake)
+  if(NOT TARGET neon_mdf::tls)
+    message(FATAL_ERROR "Call neon_mdf_add_tls() before neon_mdf_add_webrtc()")
+  endif()
+  if(NOT CONFIG_NEON_MDF_WEBRTC)
+    message(FATAL_ERROR "neon_mdf_add_webrtc: enable CONFIG_NEON_MDF_WEBRTC (menuconfig or sdkconfig)")
+  endif()
+  add_subdirectory("${NEON_MDF_PATH}/components/neon_webrtc" "${CMAKE_CURRENT_BINARY_DIR}/neon-webrtc")
+endfunction()

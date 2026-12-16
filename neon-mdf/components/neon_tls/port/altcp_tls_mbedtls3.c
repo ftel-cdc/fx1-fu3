@@ -83,6 +83,7 @@
 #include "mbedtls/platform.h"
 #include "mbedtls/ssl_cache.h"
 #include "mbedtls/ssl_ticket.h"
+#include "neon_tls_hw.h" /* Neon: ciphersuite choice, handshake record (neon_tls_hw.c) */
 
 /* Library-internal in mbedTLS 3.x (library/ssl_misc.h), still an external symbol of the library:
  * sends the pending output record after ERR_MEM. */
@@ -317,6 +318,9 @@ altcp_mbedtls_lower_recv_process(struct altcp_pcb *conn, altcp_mbedtls_state_t *
     LWIP_ASSERT("state", state->bio_bytes_read == 0);
     LWIP_ASSERT("state", state->bio_bytes_appl == 0);
     state->flags |= ALTCP_MBEDTLS_FLAGS_HANDSHAKE_DONE;
+#if defined(CONFIG_NEON_MDF_TLS_HW_CRYPTO)
+    neon_tls_hw_note_handshake(&state->ssl_context); /* Neon: negotiated suite for the statistics */
+#endif
     /* issue "connect" callback" to upper connection (this can only happen for active open) */
     if (conn->connected) {
       err_t err;
@@ -1052,6 +1056,18 @@ altcp_tls_configure_alpn_protocols(struct altcp_tls_config *conf, const char **p
 #else
   return -1;
 #endif
+}
+
+/* Neon: the application chooses the offered ciphersuites, e.g. those the FX1 crypto engines can run
+ * (neon_tls_hw_ciphersuites()); NULL restores the mbedTLS default list. */
+void
+neon_tls_altcp_set_ciphersuites(struct altcp_tls_config *config, const int *ciphersuites)
+{
+  LWIP_ASSERT_CORE_LOCKED();
+  if (config != NULL) {
+    mbedtls_ssl_conf_ciphersuites(&config->conf,
+                                  ciphersuites != NULL ? ciphersuites : mbedtls_ssl_list_ciphersuites());
+  }
 }
 
 void

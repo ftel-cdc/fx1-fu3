@@ -56,6 +56,10 @@
 #if defined(MBEDTLS_SHA256_C) || defined(MBEDTLS_SHA224_C)
 
 #include "mbedtls/sha256.h"
+
+#if defined(NEON_TLS_HW_SHA256)
+#include "neon_tls_hw.h" /* Neon: FX1 hash engine hook */
+#endif
 #include "mbedtls/platform_util.h"
 #include "mbedtls/error.h"
 
@@ -796,6 +800,13 @@ int mbedtls_sha256(const unsigned char *input,
 #else /* defined MBEDTLS_SHA224_C only */
     if (is224 == 0) {
         return MBEDTLS_ERR_SHA256_BAD_INPUT_DATA;
+    }
+#endif
+
+#if defined(NEON_TLS_HW_SHA256)
+    /* Neon: one-shot SHA-256 on the FX1 hash engine when available. */
+    if (is224 == 0 && neon_tls_hw_sha256(input, ilen, output) == 0) {
+        return 0;
     }
 #endif
 

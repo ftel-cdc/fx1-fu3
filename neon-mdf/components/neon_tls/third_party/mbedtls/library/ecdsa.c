@@ -16,6 +16,10 @@
 #if defined(MBEDTLS_ECDSA_C)
 
 #include "mbedtls/ecdsa.h"
+
+#if defined(NEON_TLS_HW_ECDSA)
+#include "neon_tls_hw.h" /* Neon: FX1 signature engine hook */
+#endif
 #include "mbedtls/asn1write.h"
 #include "bignum_internal.h"
 #include "bignum_core.h"
@@ -592,6 +596,16 @@ int mbedtls_ecdsa_verify_restartable(mbedtls_ecp_group *grp,
     mbedtls_mpi e, s_inv, u1, u2;
     mbedtls_ecp_point R;
     mbedtls_mpi *pu1 = &u1, *pu2 = &u2;
+
+#if defined(NEON_TLS_HW_ECDSA)
+    /* Neon: P-256 verification on the FX1 signature engine when it takes a digest. */
+    if (rs_ctx == NULL) {
+        ret = neon_tls_hw_ecdsa_verify(grp, buf, blen, Q, r, s);
+        if (ret != NEON_TLS_HW_NOT_HANDLED) {
+            return ret;
+        }
+    }
+#endif
 
     mbedtls_ecp_point_init(&R);
     mbedtls_mpi_init(&e); mbedtls_mpi_init(&s_inv);

@@ -1247,6 +1247,12 @@ typedef struct {
 #define MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_32     ((uint16_t) 0x0002)
 #define MBEDTLS_TLS_SRTP_NULL_HMAC_SHA1_80          ((uint16_t) 0x0005)
 #define MBEDTLS_TLS_SRTP_NULL_HMAC_SHA1_32          ((uint16_t) 0x0006)
+#if defined(NEON_TLS_DTLS_SRTP_AEAD)
+/* Neon: RFC 7714 AEAD profiles (IANA DTLS-SRTP protection profiles 0x0007/0x0008). mbedTLS only negotiates them;
+ * the SRTP layer (neon_tls_srtp.c) implements AEAD_AES_128_GCM. */
+#define MBEDTLS_TLS_SRTP_AEAD_AES_128_GCM           ((uint16_t) 0x0007)
+#define MBEDTLS_TLS_SRTP_AEAD_AES_256_GCM           ((uint16_t) 0x0008)
+#endif
 /* This one is not iana defined, but for code readability. */
 #define MBEDTLS_TLS_SRTP_UNSET                      ((uint16_t) 0x0000)
 
