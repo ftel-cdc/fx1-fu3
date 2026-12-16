@@ -26,4 +26,8 @@ if(NEON_MDF_TARGET_${NEON_MDF_TARGET}_FAMILY STREQUAL "FX1")
   add_subdirectory(isp)
   # Video codec drivers (h264enc); an own library, built when CONFIG_NEON_MDF_H264ENC=y.
   add_subdirectory(video)
+  # Crypto accelerators of the FX1 FPGA camera Profile 1 (each built when its CONFIG_NEON_MDF_DRIVER_*=y).
+  foreach(_neon_mdf_crypto_peripheral aes_gcm chacha20 sha ecdsa)
+    add_subdirectory(${_neon_mdf_crypto_peripheral})
+  endforeach()
 endif()

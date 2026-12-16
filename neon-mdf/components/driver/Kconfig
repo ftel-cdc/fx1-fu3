@@ -122,4 +122,41 @@ config NEON_MDF_DRIVER_CSI
         the FX1 D-PHY driver it uses. Camera runtime is a client, not the
         owner of this driver.
 
+menu "FX1 crypto accelerators (FPGA camera Profile 1)"
+
+config NEON_MDF_DRIVER_AES_GCM
+    bool "Compile the AES-GCM accelerator driver (aes_gcm/neon_aes_gcm.h, FX1)"
+    default n
+    help
+        VLSIT AES-GCM accelerator as integrated in the FX1 FPGA camera
+        Profile 1: AES-128-GCM one-shot encrypt and authenticated decrypt
+        through the CPU data window (no DMA), polled or interrupt driven.
+        Other FX1 images have no AES-GCM engine (init: NEON_NOT_SUPPORTED).
+
+config NEON_MDF_DRIVER_CHACHA20
+    bool "Compile the ChaCha20 accelerator driver (chacha20/neon_chacha20.h, FX1)"
+    default n
+    help
+        Raw ChaCha20 block engine of the FX1 FPGA camera Profile 1:
+        RFC 8439 ChaCha20 encryption with the keystream from the engine,
+        polled. No Poly1305 in hardware.
+
+config NEON_MDF_DRIVER_SHA
+    bool "Compile the SHA-2 hash accelerator driver (sha/neon_sha.h, FX1)"
+    default n
+    help
+        VLSIT SHA2/SHA3 hash IP as integrated in the FX1 FPGA camera
+        Profile 1 (SHA-256 only, one context): SHA-256 of a message through
+        the CPU data window, polled or interrupt driven.
+
+config NEON_MDF_DRIVER_ECDSA
+    bool "Compile the ECDSA accelerator driver (ecdsa/neon_ecdsa.h, FX1)"
+    default n
+    help
+        VLSIT digital signature IP as integrated in the FX1 FPGA camera
+        Profile 1 (ECDSA P-256, digest supplied by software, deterministic
+        nonce): sign and verify, polled or interrupt driven.
+
+endmenu
+
 endmenu
