@@ -116,7 +116,18 @@ cmake --preset FX1_FPGA_CAM
 cmake --build build/FX1_FPGA_CAM --target run-fpga   # direct load (no stage-2 loader); board shared
 ```
 
-Result: board run pending.
+Result 2026-12-16, PDI `profile1_crypto_1512`, lab switch with Internet through `172.27.54.10`, image 202 456 B
+(XMODEM 24.3 s): **20/20 PASS**, verdict `0x00005555`.
+
+| Session | Suite | Time | Engine counters |
+|---|---|---|---|
+| HTTPS GET assets.emqx.com (200, 1338 B, chain and name verified) | ECDHE-RSA-CHACHA20-POLY1305-SHA256 | 3.93 s | 45 ChaCha20 blocks on the engine, 0 in software; 4 SHA-256 one-shot on the engine |
+| MQTTS broker.emqx.io:8883 (CONNECT, SUBSCRIBE QoS 1, 3 PUBLISH QoS 1 echoed in 0.21-0.46 s, DISCONNECT) | ECDHE-RSA-AES-128-GCM-SHA256 | CONNECT 4.80 s | 9 GCM encryptions + 9 decryptions (436 B) on the engine, 0 software GCM; 4 SHA-256 one-shot on the engine |
+
+No engine error; engine time 8-9 ms per session. The handshake times equal the software-only run of 2026-12-09
+(3.98 s, 4.79 s): they are spent in RSA verification and ECDHE, which run in software (no engine for them;
+the ECDSA engine re-hashes its input and the servers' chains are RSA). The SHA-256 hook covers the one-shot
+`mbedtls_sha256()` only; the streaming transcript hash of the handshake stays in software and is not counted.
 
 ## Limits (bring-up)
 
