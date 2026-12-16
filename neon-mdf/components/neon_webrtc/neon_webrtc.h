@@ -10,8 +10,9 @@
  *          (Location), DELETE of that resource at stop.
  *
  *          Lifecycle: neon_webrtc_whip_start() (offer, POST, answer; a session task then runs ICE, DTLS and the
- *          incoming RTCP), neon_webrtc_wait_connected(), neon_webrtc_send_video() per access unit,
- *          neon_webrtc_stop(). One session at a time.
+ *          incoming RTCP), neon_webrtc_wait_connected(), neon_webrtc_send_video() per access unit
+ *          (neon_webrtc_send_video_at() with the capture time of a live source), neon_webrtc_stop(). One
+ *          session at a time.
  * @note    FreeRTOS tasks only (not ISR-safe). send_video() and the session task are serialized by a mutex.
  *          Bring-up limits: no TURN/STUN servers (host candidates on the LAN), no trickle ICE, plain HTTP for
  *          WHIP (no HTTPS), video only.
@@ -69,6 +70,8 @@ typedef struct neon_webrtc_stats_s {
     uint32_t srtp_auth_failures; /* SRTCP packets that failed authentication */
     uint32_t keyframe_requests;  /* PLI/FIR from the server */
     uint32_t connect_ms;         /* from the POST to CONNECTED */
+    uint32_t udp_sends;          /* UDP datagrams handed to lwIP (all sessions since boot) */
+    uint32_t udp_send_us;        /* time in lwIP sendto() for them, microseconds (wraps) */
 } neon_webrtc_stats_t;
 
 typedef struct neon_webrtc_session_s neon_webrtc_t;
@@ -102,6 +105,18 @@ neon_status_t neon_webrtc_wait_connected(neon_webrtc_t *session, uint32_t timeou
  * @return NEON_OK, NEON_INVALID_PARAM or NEON_ERROR (not connected).
  */
 neon_status_t neon_webrtc_send_video(neon_webrtc_t *session, const uint8_t *access_unit, uint32_t size_bytes);
+
+/**
+ * @brief Send one H.264 access unit as neon_webrtc_send_video(), stamped with the given RTP timestamp instead of
+ *        the fixed 90000 / video_fps step (a live source passes its capture time).
+ * @param[in] session Connected session.
+ * @param[in] access_unit Annex-B bytes.
+ * @param[in] size_bytes Size.
+ * @param[in] timestamp_90khz RTP timestamp of this access unit (90 kHz media clock, wraps at 2^32).
+ * @return NEON_OK, NEON_INVALID_PARAM or NEON_ERROR (not connected).
+ */
+neon_status_t neon_webrtc_send_video_at(neon_webrtc_t *session, const uint8_t *access_unit, uint32_t size_bytes,
+                                        uint32_t timestamp_90khz);
 
 /**
  * @brief Read and clear the "keyframe requested" flag (PLI/FIR from the server).

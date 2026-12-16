@@ -13,7 +13,8 @@ Từ 2026-12-09 VP không còn được phát triển; mọi kiểm thử chạy
 |---|---|---|---|
 | `FX1_FPGA` | SYSRAM `0xC0000000`, cả ảnh ≤ **200 KiB** (cửa sổ CVA6 chạy lệnh được) | monitor (`load`, XMODEM; `run app`) | mọi example: `FX1_FreeRTOS_Smoke`, `NET_LAN`, `NET_MQTT`, `NET_TLS`, `NET_PERF` |
 | `FX1_FPGA_SYSRAM` | `.text` ≤ 200 KiB trong cửa sổ, `.rodata/.data` ở SYSRAM phía trên (ảnh ≤ 1 MiB) | loader tầng 2 (`fx1_fpga_loader`) qua monitor | ảnh lớn hơn cửa sổ (vd. bản chẩn đoán của `NET_TLS`) |
-| `FX1_FPGA_CAM` | như `FX1_FPGA`, cho **ảnh camera Profile 1** (FOX MIPI + ISP v1.08 + H.264 + MAC + crypto, PLIC + timer FU3: FreeRTOS), `.eth_dma` ở DDR4 | monitor camera (`CAMERA READY`, `load`/`run app`) | `NET_CAM_STREAM`, `NET_CAM_H264` (§9) |
+| `FX1_FPGA_CAM` | như `FX1_FPGA`, cho **ảnh camera Profile 1** (FOX MIPI + ISP v1.08 + H.264 + MAC + crypto, PLIC + timer FU3: FreeRTOS), `.eth_dma` ở DDR4 | monitor camera (`CAMERA READY`, `load`/`run app`) | `NET_CAM_STREAM`, `NET_CAM_H264`, `FX1_CRYPTO_TEST` (§9) |
+| `FX1_FPGA_CAM_SYSRAM` | như `FX1_FPGA_SYSRAM` trên ảnh camera Profile 1 (`.eth_dma` ở DDR4) | loader tầng 2 qua monitor camera | `NET_WEBRTC_WHIP`, `NET_CAM_WEBRTC` (§9) |
 
 ## 1. Ảnh FPGA cung cấp gì
 
@@ -98,6 +99,10 @@ hạn) tới khi STATUS đọc lại 0, để MTIP đã hạ trước `mret`.
 của BSP, mbedTLS bignum/bignum_core/ECP/ECP curves/RSA/SHA-256 (handshake TLS), và hàm gắn
 `__attribute__((section(".fast")))`. Lời gọi giữa cửa sổ và ISRAM không rút gọn được (auipc+jalr):
 không đưa hàm save/restore của libgcc vào (làm `NET_TLS` to thêm 7.5 KiB).
+App có thể thêm macro riêng cho linker script bằng biến CMake `NEON_MDF_FX1_LINKER_DEFINES` (đặt trước
+`include(project.cmake)`, `cmake/fx1.cmake`). `FX1_FPGA_FAST_TLS_PK_IN_WINDOW`: bignum/ECP/ECP curves/RSA của mbedTLS
+(chỉ chạy lúc handshake) nằm lại cửa sổ, `bignum_core` và SHA-256 vẫn ở ISRAM; `NET_CAM_WEBRTC` dùng để nhường ISRAM
+cho chủ camera + 3A + đường TX Ethernet (giải phóng ~10 KiB).
 
 `FX1_FPGA_SYSRAM` (`Source/gcc/fx1_fpga_sysram.ld.S`): `.text` trong cửa sổ, `.rodata/.data/.fast(LMA)`
 ở SYSRAM `0xC0032000`.., ảnh ≤ `FX1_FPGA_SYSRAM_IMAGE_SIZE` (1 MiB); `.bss` từ `0xC0100000`.
@@ -262,6 +267,12 @@ camera (`cam_isp.c`: task `cam_isp` theo ngắt ISP + task `cam_3a`; `cam_mipi.c
   (`neon_video_enc_config_t.irq_arm/irq_wait`), ~9.4–9.9 frame/s (encoder 103 ms/frame), CPU rảnh ~75 %.
 - Ngắt TX của MAC được gộp (`neon_eth_config_t.tx_coalesce_frames/us` = 128 / 2 ms): ~40 ngắt/s thay vì một ngắt
   mỗi gói.
+- `NET_CAM_WEBRTC` (target `FX1_FPGA_CAM_SYSRAM`): cùng chủ camera và `cam_enc` của `NET_CAM_H264`, nhưng access unit
+  đi qua `neon_webrtc` (WHIP tới MediaMTX, DTLS 1.2, SRTP AES-128-GCM trên engine AES-GCM) với timestamp lúc chụp;
+  task `cam_whip` thay cho `cam_tx`. Build vừa sát cả hai vùng chạy lệnh (`.text` 199.7/200 KiB, `.fast` 46.8/48 KiB:
+  mbedTLS cắt còn DTLS server, không DNS). Board 2026-12-16: PASS có video (sau khi tắt/bật nguồn board để luồng MIPI
+  chạy lại), 1920x1072, ~2–7 frame/s, ~1.5 Mbit/s: CPU kín ở ~165 gói SRTP/s (engine AES-GCM ~1.6 ms + lwIP ~1.25 ms
+  mỗi gói); xem `docs/md/net/cam_webrtc.md`.
 
 Máy nhận dùng `neon-mdf/tools/rtp/` (`rtp_play_h264.sh`, `rtp_play_raw.sh`, hoặc `rtp_h264_rx.py`,
 `rtp_raw_rx.py --format i420 --height 1080`). Nạp PDI: `fx1_fpga_program.sh` với PDI camera (board dùng chung: chỉ

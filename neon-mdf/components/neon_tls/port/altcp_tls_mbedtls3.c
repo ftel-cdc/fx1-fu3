@@ -688,9 +688,13 @@ err_t
 altcp_tls_get_session(struct altcp_pcb *conn, struct altcp_tls_session *session)
 {
   if (session && conn && conn->state) {
+#if defined(MBEDTLS_SSL_CLI_C)
     altcp_mbedtls_state_t *state = (altcp_mbedtls_state_t *)conn->state;
     int ret = mbedtls_ssl_get_session(&state->ssl_context, &session->data);
     return ret < 0 ? ERR_VAL : ERR_OK;
+#else
+    return ERR_VAL; /* Neon: session resumption is a client feature (MBEDTLS_SSL_CLI_C left out) */
+#endif
   }
   return ERR_ARG;
 }
@@ -699,11 +703,15 @@ err_t
 altcp_tls_set_session(struct altcp_pcb *conn, struct altcp_tls_session *session)
 {
   if (session && conn && conn->state) {
+#if defined(MBEDTLS_SSL_CLI_C)
     altcp_mbedtls_state_t *state = (altcp_mbedtls_state_t *)conn->state;
     /* Neon: mbedTLS 3 keeps no public "start" time (and none without MBEDTLS_HAVE_TIME); the
      * library refuses an empty session itself. */
     int ret = mbedtls_ssl_set_session(&state->ssl_context, &session->data);
     return ret < 0 ? ERR_VAL : ERR_OK;
+#else
+    return ERR_VAL; /* Neon: session resumption is a client feature (MBEDTLS_SSL_CLI_C left out) */
+#endif
   }
   return ERR_ARG;
 }

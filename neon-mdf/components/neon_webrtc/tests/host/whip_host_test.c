@@ -67,6 +67,10 @@ int main(int argc, char **argv) {
         } else { au[n++]=0; au[n++]=0; au[n++]=0; au[n++]=1; au[n++]=0x41; }
         size_t payload = f % 15 == 0 ? 4000 : 700;
         for (size_t i = 0; i < payload; ++i) au[n++] = (uint8_t)(0x11 + i * 7 + f);
+        if (f >= 30) {
+            /* Patch 0008: capture timestamps (90 kHz) as a live source gives them, a 66 ms step from 0x10000000. */
+            peer_connection_set_video_timestamp(pc, 0x10000000u + (uint32_t)(f - 30) * 6000u);
+        }
         peer_connection_send_video(pc, au, n);
         for (int k = 0; k < 60; ++k) { peer_connection_loop(pc); usleep(1000); }
     }

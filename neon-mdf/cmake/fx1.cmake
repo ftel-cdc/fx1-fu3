@@ -60,8 +60,14 @@ else()
   set(_fx1_mabi ilp32f)
 endif()
 list(TRANSFORM _fx1_platform_defs PREPEND "-D" OUTPUT_VARIABLE _fx1_platform_flags)
+# NEON_MDF_FX1_LINKER_DEFINES (optional, set by the application before including project.cmake): extra macros for
+# the linker script only, e.g. FX1_FPGA_FAST_TLS_PK_IN_WINDOW (Source/gcc/fx1_fpga_fast.ld.inc).
+set(_fx1_linker_flags ${_fx1_platform_flags})
+foreach(_fx1_linker_define IN LISTS NEON_MDF_FX1_LINKER_DEFINES)
+  list(APPEND _fx1_linker_flags "-D${_fx1_linker_define}")
+endforeach()
 set(_fx1_linker "${CMAKE_CURRENT_BINARY_DIR}/FX1.ld")
-execute_process(COMMAND "${CMAKE_C_COMPILER}" -E -P -x c -DFX1_LINKER_SCRIPT ${_fx1_platform_flags}
+execute_process(COMMAND "${CMAKE_C_COMPILER}" -E -P -x c -DFX1_LINKER_SCRIPT ${_fx1_linker_flags}
   "-I${_fx1_root}/Include" "${_fx1_linker_source}" -o "${_fx1_linker}"
   RESULT_VARIABLE _fx1_result)
 if(NOT _fx1_result EQUAL 0)

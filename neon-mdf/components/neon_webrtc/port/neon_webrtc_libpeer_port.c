@@ -276,6 +276,23 @@ int usleep(useconds_t microseconds) {
     return 0;
 }
 
+/* ---- timed UDP send ---------------------------------------------------------------------------------------- */
+static volatile uint32_t port_sends;
+static volatile uint64_t port_send_ticks;
+
+int neon_webrtc_port_sendto(int s, const void *data, size_t size, int flags, const struct sockaddr *to, socklen_t tolen) {
+    const uint64_t start = fx1_mtime();
+    const int ret = lwip_sendto(s, data, size, flags, to, tolen);
+    port_send_ticks += fx1_mtime() - start;
+    ++port_sends;
+    return ret;
+}
+
+void neon_webrtc_port_send_time(uint32_t *sends, uint64_t *ticks) {
+    *sends = port_sends;
+    *ticks = port_send_ticks;
+}
+
 /* ---- logging --------------------------------------------------------------------------------------------- */
 void peer_log(char *level_tag, const char *file_name, int line_number, const char *fmt, ...) {
     char line[200];

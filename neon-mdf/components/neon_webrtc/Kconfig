@@ -19,4 +19,18 @@ config NEON_MDF_WEBRTC_LOG_LEVEL
     default 2
     range 0 3
 
+config NEON_MDF_WEBRTC_LOOP_MS
+    int "Session task: pause between two libpeer loop passes once connected (ms)"
+    default 1
+    range 1 50
+    help
+        Each pass waits up to 1 ms in select() on the UDP socket, then runs
+        ICE, DTLS and incoming SRTCP under the session lock. On the FX1
+        FPGA image a pass costs about 0.3 ms of CPU from the SYSRAM window:
+        with 1 ms the connected session task took 308 permille of the CPU,
+        with 10 ms 55 permille (NET_CAM_WEBRTC, board 2026-12-16). Until
+        the connection the task runs every tick (10 ms there stretched ICE
+        + DTLS from 5.9 to 8.9 s). A video sender wants 10 ms: STUN consent
+        and RTCP arrive a few times per second.
+
 endif

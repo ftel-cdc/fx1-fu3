@@ -34,7 +34,10 @@
 #define WEBRTC_TOKEN_BYTES 160U
 #define WEBRTC_HTTP_BYTES 8192U       /* request header + response (SDP answers are 1..4 KiB) */
 #define WEBRTC_REQUEST_HEAD_BYTES 512U
-#define WEBRTC_LOOP_DELAY_TICKS 1U
+#ifndef NEON_WEBRTC_LOOP_MS
+#define NEON_WEBRTC_LOOP_MS 1U /* CONFIG_NEON_MDF_WEBRTC_LOOP_MS */
+#endif
+#define WEBRTC_LOOP_DELAY_TICKS (pdMS_TO_TICKS(NEON_WEBRTC_LOOP_MS) != 0U ? pdMS_TO_TICKS(NEON_WEBRTC_LOOP_MS) : 1U)
 
 /*==================================================================================================
 *                                  STRUCTURES AND OTHER TYPEDEFS
@@ -74,6 +77,8 @@ static int webrtc_header(const char *response, const char *name, char *value, ui
 static void webrtc_state_cb(PeerConnectionState state, void *user_data);
 static void webrtc_keyframe_cb(void *user_data);
 static void webrtc_task(void *argument);
+static neon_status_t webrtc_send_video(neon_webrtc_t *session, const uint8_t *access_unit, uint32_t size_bytes,
+                                       uint32_t stamped, uint32_t timestamp_90khz);
 static void webrtc_update_srtp_stats(neon_webrtc_t *s);
 static void webrtc_log(const char *text, const char *value);
 
@@ -194,6 +199,17 @@ neon_status_t neon_webrtc_wait_connected(neon_webrtc_t *session, uint32_t timeou
 }
 
 neon_status_t neon_webrtc_send_video(neon_webrtc_t *session, const uint8_t *access_unit, uint32_t size_bytes) {
+    return webrtc_send_video(session, access_unit, size_bytes, 0U, 0U);
+}
+
+neon_status_t neon_webrtc_send_video_at(neon_webrtc_t *session, const uint8_t *access_unit, uint32_t size_bytes,
+                                        uint32_t timestamp_90khz) {
+    return webrtc_send_video(session, access_unit, size_bytes, 1U, timestamp_90khz);
+}
+
+/* Packetize one access unit under the session lock; stamped: RTP timestamp given by the caller (patch 0008). */
+static neon_status_t webrtc_send_video(neon_webrtc_t *session, const uint8_t *access_unit, uint32_t size_bytes,
+                                       uint32_t stamped, uint32_t timestamp_90khz) {
     if (session != &webrtc_session || !webrtc_in_use || access_unit == NULL || size_bytes == 0U) {
         return NEON_INVALID_PARAM;
     }
@@ -202,6 +218,9 @@ neon_status_t neon_webrtc_send_video(neon_webrtc_t *session, const uint8_t *acce
         return NEON_ERROR;
     }
     (void)xSemaphoreTake(session->lock, portMAX_DELAY);
+    if (stamped != 0U) {
+        peer_connection_set_video_timestamp(session->pc, timestamp_90khz);
+    }
     const int ret = peer_connection_send_video(session->pc, access_unit, size_bytes);
     webrtc_update_srtp_stats(session);
     (void)xSemaphoreGive(session->lock);
@@ -233,6 +252,9 @@ void neon_webrtc_get_stats(const neon_webrtc_t *session, neon_webrtc_stats_t *st
     } else {
         *stats = webrtc_last_stats;
     }
+    uint64_t ticks = 0U;
+    neon_webrtc_port_send_time(&stats->udp_sends, &ticks);
+    stats->udp_send_us = (uint32_t)(ticks / (FX1_MTIME_HZ / 1000000U));
 }
 
 neon_status_t neon_webrtc_stop(neon_webrtc_t *session) {
@@ -334,6 +356,10 @@ static int webrtc_http(neon_webrtc_t *s, const char *method, const char *path, c
     server.sin_family = AF_INET;
     server.sin_port = lwip_htons(s->port);
     if (lwip_inet_pton(AF_INET, s->host, &server.sin_addr) != 1) {
+#if !LWIP_DNS
+        webrtc_log("not an IPv4 address (no DNS in this build)", s->host);
+        return -1;
+#else
         struct addrinfo hints;
         struct addrinfo *result = NULL;
         memset(&hints, 0, sizeof(hints));
@@ -345,6 +371,7 @@ static int webrtc_http(neon_webrtc_t *s, const char *method, const char *path, c
         }
         server.sin_addr = ((struct sockaddr_in *)result->ai_addr)->sin_addr;
         lwip_freeaddrinfo(result);
+#endif
     }
     const int sock = lwip_socket(AF_INET, SOCK_STREAM, 0);
     if (sock < 0) {
@@ -501,7 +528,8 @@ static void webrtc_task(void *argument) {
         (void)peer_connection_loop(s->pc);
         webrtc_update_srtp_stats(s);
         (void)xSemaphoreGive(s->lock);
-        vTaskDelay(WEBRTC_LOOP_DELAY_TICKS);
+        /* Every tick while ICE and DTLS run (connection time), CONFIG_NEON_MDF_WEBRTC_LOOP_MS once connected. */
+        vTaskDelay(s->state == NEON_WEBRTC_STATE_CONNECTED ? WEBRTC_LOOP_DELAY_TICKS : 1U);
     }
     s->task_done = 1U;
     vTaskDelete(NULL);

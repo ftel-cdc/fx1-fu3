@@ -48,3 +48,6 @@ target_include_directories(neon_mdf_webrtc PUBLIC ${CMAKE_CURRENT_LIST_DIR} PRIV
 target_link_libraries(neon_mdf_webrtc PUBLIC neon_mdf_libpeer neon_mdf::tls neon_mdf::net neon_mdf::freertos)
 target_compile_features(neon_mdf_webrtc PUBLIC c_std_11)
 target_compile_options(neon_mdf_webrtc PRIVATE -Wall -Wextra)
+if(CONFIG_NEON_MDF_WEBRTC_LOOP_MS)
+  target_compile_definitions(neon_mdf_webrtc PRIVATE NEON_WEBRTC_LOOP_MS=${CONFIG_NEON_MDF_WEBRTC_LOOP_MS}U)
+endif()

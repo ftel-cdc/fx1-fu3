@@ -1,0 +1,87 @@
+menu "NET_CAM_WEBRTC example"
+
+config CAM_WEBRTC_WHIP_URL
+    string "WHIP endpoint (http://host:port/<path>/whip)"
+    default "http://192.168.54.1:8889/fx1cam/whip"
+    help
+        MediaMTX: WebRTC HTTP server on 8889, ICE on UDP 8189; the stream
+        is then playable at http://host:8889/<path>. Default: the dev PC on
+        a direct link to the board's FMC+ Ethernet port 1 (USB Ethernet,
+        192.168.54.1/24), as for NET_WEBRTC_WHIP. An IPv4 address: the
+        build has no DNS.
+
+config CAM_WEBRTC_WHIP_TOKEN
+    string "Bearer token (empty: none)"
+    default ""
+
+config CAM_WEBRTC_STATIC_IP
+    string "Board IPv4 address"
+    default "192.168.54.12"
+
+config CAM_WEBRTC_STATIC_NETMASK
+    string "Netmask"
+    default "255.255.255.0"
+
+config CAM_WEBRTC_STATIC_GATEWAY
+    string "Gateway"
+    default "192.168.54.1"
+
+config CAM_WEBRTC_FPS
+    int "Encode rate ceiling (frames per second; the ISP runs at the sensor rate)"
+    default 15
+    range 1 30
+    help
+        The encoder needs about 100 ms for a 1920x1072 frame at 200 MHz,
+        so about 9 to 10 frames per second is the hardware limit; the SRTP
+        path (one AES-GCM engine call per RTP packet) may hold it lower at
+        a high bit rate (QP).
+
+config CAM_WEBRTC_QP
+    int "H.264 quantizer (0..51)"
+    default 32
+    range 0 51
+    help
+        Every RTP packet is encrypted by the AES-GCM engine (SRTP) and goes
+        through lwIP: the bit rate is what the CPU pays for. QP 28 gives
+        about 4.2 Mbit/s at 10 frames/s (NET_CAM_H264), 32 about half of
+        that.
+
+config CAM_WEBRTC_GOP_M
+    int "I-picture distance (1: I only, 2: I P I P; no B pictures for WebRTC)"
+    default 2
+    range 1 2
+
+config CAM_WEBRTC_SECONDS
+    int "Stop after this many seconds of streaming (0: until a UART key)"
+    default 0
+    range 0 86400
+
+config CAM_WEBRTC_CONNECT_TIMEOUT_MS
+    int "ICE + DTLS-SRTP connection timeout (ms)"
+    default 30000
+
+config CAM_STREAM_ISP_CROP_1072
+    bool
+    default y
+    help
+        Camera owner of NET_CAM_STREAM (cam_isp.c): the ISP's CH0 crops 4
+        rows at the top and 4 at the bottom and writes the 1920x1072 I420
+        planes the encoder reads (16-row macroblocks). Always on here.
+
+config CAM_STREAM_ISP_IRQ
+    bool "Poll the ISP on its interrupt (CH0 output done, errors)"
+    default y
+    help
+        The cam_isp task waits for the ISP interrupt (PLIC source 4 on
+        Profile 1) and polls at most every 8 ms, with a 50 ms backstop.
+        Without it the task polls every 20 ms on the tick.
+
+config CAM_STREAM_3A_TOLERATE_SHORT_LINES
+    bool "AEC/AWB keep running on frames with short input lines"
+    default y
+    help
+        As in NET_CAM_STREAM / NET_CAM_H264: a SHORT_LINE event (the ISP's
+        output DMA found no free buffer) does not quarantine the 3A
+        statistics; frames admitted before it are never encoded.
+
+endmenu

@@ -61,7 +61,10 @@ struct ip_mreq {
 
 #define socket(domain, type, protocol) lwip_socket(domain, type, protocol)
 #define bind(s, name, namelen) lwip_bind(s, name, namelen)
-#define sendto(s, data, size, flags, to, tolen) lwip_sendto(s, data, size, flags, to, tolen)
+/* sendto() is timed (neon_webrtc_stats_t udp_sends/udp_send_us: the lwIP + MAC share of a media packet). */
+int neon_webrtc_port_sendto(int s, const void *data, size_t size, int flags, const struct sockaddr *to, socklen_t tolen);
+void neon_webrtc_port_send_time(uint32_t *sends, uint64_t *ticks);
+#define sendto(s, data, size, flags, to, tolen) neon_webrtc_port_sendto(s, data, size, flags, to, tolen)
 #define recvfrom(s, mem, len, flags, from, fromlen) lwip_recvfrom(s, mem, len, flags, from, fromlen)
 #define setsockopt(s, level, optname, optval, optlen) lwip_setsockopt(s, level, optname, optval, optlen)
 #define getsockname(s, name, namelen) lwip_getsockname(s, name, namelen)
@@ -72,8 +75,29 @@ struct ip_mreq {
 #define recv(s, mem, len, flags) lwip_recv(s, mem, len, flags)
 #define inet_pton(af, src, dst) lwip_inet_pton(af, src, dst)
 #define inet_ntop(af, src, dst, size) lwip_inet_ntop(af, src, dst, size)
+#if LWIP_DNS
 #define getaddrinfo(nodename, servname, hints, res) lwip_getaddrinfo(nodename, servname, hints, res)
 #define freeaddrinfo(ai) lwip_freeaddrinfo(ai)
+#else
+/* lwIP without DNS (an application that left CONFIG_NEON_MDF_NET_DNS out): names never resolve. libpeer only
+ * resolves names in ICE candidates and STUN/TURN URLs; a WHIP server on the LAN gives IPv4 host candidates. */
+struct addrinfo {
+    int ai_flags;
+    int ai_family;
+    int ai_socktype;
+    int ai_protocol;
+    socklen_t ai_addrlen;
+    struct sockaddr *ai_addr;
+    char *ai_canonname;
+    struct addrinfo *ai_next;
+};
+#ifndef EAI_FAIL
+#define EAI_FAIL 202
+#endif
+#define getaddrinfo(nodename, servname, hints, res)                                                                    \
+    ((void)(nodename), (void)(servname), (void)(hints), *(res) = NULL, EAI_FAIL)
+#define freeaddrinfo(ai) ((void)(ai))
+#endif
 
 /* The C library functions libpeer calls and the FX1 image does not link (malloc, vsnprintf, sscanf, strtoul,
  * strcat, rand, usleep, ...) are implemented in neon_webrtc_libpeer_port.c with the newlib prototypes; the log

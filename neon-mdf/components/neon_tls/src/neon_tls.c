@@ -61,6 +61,7 @@ struct neon_tls_handle_s {
 ==================================================================================================*/
 static neon_tls_handle_t tls_pool[CONFIG_NEON_MDF_TLS_MAX_SESSIONS];
 
+#if defined(MBEDTLS_SSL_HANDSHAKE_WITH_PSK_ENABLED)
 /* PSK-only sessions offer only PSK suites (no certificate is configured to authenticate). */
 static const int tls_psk_suites[] = {
     MBEDTLS_TLS_PSK_WITH_AES_128_GCM_SHA256,
@@ -68,6 +69,7 @@ static const int tls_psk_suites[] = {
     MBEDTLS_TLS_PSK_WITH_CHACHA20_POLY1305_SHA256,
     0,
 };
+#endif
 
 /*==================================================================================================
 *                                   PRIVATE FUNCTION PROTOTYPES
@@ -203,6 +205,7 @@ neon_status_t neon_tls_set_config(neon_tls_handle_t *handle, const neon_tls_conf
         }
     }
     if (ret == 0 && config->psk != NULL) {
+#if defined(MBEDTLS_SSL_HANDSHAKE_WITH_PSK_ENABLED)
         size_t identity_size = strlen(config->psk_identity);
         ret = mbedtls_ssl_conf_psk(&handle->conf, config->psk, config->psk_size,
                                    (const unsigned char *)config->psk_identity, identity_size);
@@ -210,11 +213,18 @@ neon_status_t neon_tls_set_config(neon_tls_handle_t *handle, const neon_tls_conf
             mbedtls_ssl_conf_ciphersuites(&handle->conf, tls_psk_suites);
         }
         handle->has_psk = ret == 0 ? 1U : 0U;
+#else
+        ret = MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE; /* PSK left out of the application's mbedTLS configuration */
+#endif
     }
     if (ret == 0 && handle->alpn[0] != '\0') {
+#if defined(MBEDTLS_SSL_ALPN)
         handle->alpn_list[0] = handle->alpn;
         handle->alpn_list[1] = NULL;
         ret = mbedtls_ssl_conf_alpn_protocols(&handle->conf, handle->alpn_list);
+#else
+        ret = MBEDTLS_ERR_SSL_FEATURE_UNAVAILABLE;
+#endif
     }
     if (ret == 0) {
         ret = mbedtls_ssl_setup(&handle->ssl, &handle->conf);

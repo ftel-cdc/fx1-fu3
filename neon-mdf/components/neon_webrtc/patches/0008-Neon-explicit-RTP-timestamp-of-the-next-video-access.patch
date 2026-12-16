@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Wed, 16 Dec 2026 14:30:00 +0700
+Subject: [PATCH] Neon: explicit RTP timestamp of the next video access unit
+
+---
+ src/peer_connection.c | 7 +++++++
+ src/peer_connection.h | 5 +++++
+ 2 files changed, 12 insertions(+)
+
+diff --git a/src/peer_connection.c b/src/peer_connection.c
+index 0321cdb..7873805 100644
+--- a/src/peer_connection.c
++++ b/src/peer_connection.c
+@@ -228,6 +228,13 @@ void peer_connection_set_video_frame_rate(PeerConnection* pc, uint32_t frames_pe
+   }
+ }
+ 
++/* Neon: a live source stamps each access unit with its capture time instead of the fixed step. */
++void peer_connection_set_video_timestamp(PeerConnection* pc, uint32_t timestamp) {
++  if (pc != NULL) {
++    pc->vrtp_encoder.timestamp = timestamp;
++  }
++}
++
+ int peer_connection_datachannel_send(PeerConnection* pc, char* message, size_t len) {
+   return peer_connection_datachannel_send_sid(pc, message, len, 0);
+ }
+diff --git a/src/peer_connection.h b/src/peer_connection.h
+index 9c60842..afff6c2 100644
+--- a/src/peer_connection.h
++++ b/src/peer_connection.h
+@@ -122,6 +122,11 @@ int peer_connection_send_video(PeerConnection* pc, const uint8_t* packet, size_t
+  */
+ void peer_connection_set_video_frame_rate(PeerConnection* pc, uint32_t frames_per_second);
+ 
++/**
++ * @brief Neon: RTP timestamp (90 kHz) of the next video access unit given to peer_connection_send_video().
++ */
++void peer_connection_set_video_timestamp(PeerConnection* pc, uint32_t timestamp);
++
+ void peer_connection_set_remote_description(PeerConnection* pc, const char* sdp, SdpType sdp_type);
+ 
+ void peer_connection_set_local_description(PeerConnection* pc, const char* sdp, SdpType sdp_type);
+-- 
+2.52.0
+
