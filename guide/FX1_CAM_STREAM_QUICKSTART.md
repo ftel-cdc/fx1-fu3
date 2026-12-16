@@ -1,16 +1,17 @@
-# FX1 camera stream trên FPGA (PDI 1210) — hướng dẫn nhanh: build, nạp PDI, chạy H.264 / RAW
+# FX1 camera stream trên FPGA (Profile 1, FreeRTOS) — hướng dẫn nhanh: build, nạp PDI, chạy H.264 / RAW
 
-Dành cho nhóm ISP. Hai example bare metal chạy camera IMX274 → FOX ISP (IQ profile + AEC/AWB của
-`examples/FX1_ISP_FPGA_UART`) rồi stream qua Ethernet tới một máy nhận:
+Dành cho nhóm ISP. Hai example FreeRTOS chạy camera IMX274 → FOX MIPI → FOX ISP v1.08 (IQ profile + AEC/AWB của
+`examples/FX1_ISP_FPGA_UART`, khởi động sensor/MIPI như `examples/FX1_MIPI_ISP_UART`) rồi stream qua Ethernet tới
+một máy nhận:
 
-| Example | Luồng | Port UDP | Đo trên board 2026-12-10 |
+| Example | Luồng | Port UDP | Đo trên board 2026-12-16 |
 |---|---|---|---|
-| `examples/NET_CAM_H264` | H.264 1920×1072 (ISP crop 4 dòng trên/dưới; RTP RFC 6184) | 5004 | ~9.2 frame/s, ~4 Mbit/s |
-| `examples/NET_CAM_STREAM` | I420 1920×1080 gốc của ISP CH0 (RTP RFC 4175) | 5006 | ~2.8 frame/s, ~64 Mbit/s |
+| `examples/NET_CAM_H264` | H.264 1920×1072 (ISP crop 4 dòng trên/dưới; RTP RFC 6184) | 5004 | ~9.4–9.9 frame/s, ~4.2 Mbit/s, CPU rảnh ~75 % |
+| `examples/NET_CAM_STREAM` | I420 1920×1080 gốc của ISP CH0 (RTP RFC 4175) | 5006 | ~2 frame/s, ~52 Mbit/s (CPU là giới hạn) |
 
 Mỗi lần chạy **một** example. Board: IP tĩnh `172.27.54.12/26`, gateway `.10`; máy nhận mặc định `172.27.54.56`
-(đổi bằng `CONFIG_CAM_STREAM_DEST_IP` trong `sdkconfig` của example rồi build lại). Chi tiết thiết kế: README của
-từng example và `guide/FX1_FPGA.md` §9.
+(đổi bằng `CONFIG_CAM_STREAM_DEST_IP` trong `sdkconfig` của example rồi build lại). Chi tiết thiết kế (task, ưu tiên,
+ngắt): README của từng example và `guide/FX1_FPGA.md` §9.
 
 ## 0. Chuẩn bị (một lần)
 
@@ -33,30 +34,31 @@ cmake --preset FX1_FPGA_CAM   # hoặc: cmake --preset FX1_FPGA_CAM -DNEON_MDF_P
 cmake --build --preset FX1_FPGA_CAM     # -> build/FX1_FPGA_CAM/net_cam_h264.elf (net_cam_stream.elf)
 ```
 
-Ảnh phải vừa cửa sổ 200 KiB của monitor (dòng `IMAGE:` cuối build).
+Ảnh phải vừa cửa sổ 200 KiB của monitor (dòng `IMAGE:` cuối build; hiện ~190 KB H.264, ~180 KB RAW).
 
 ## 2. Nạp PDI
 
 ```sh
 neon-mdf/tools/fx1_fpga/fx1_fpga_program.sh \
-    /home/shared/fx1_fpga/runs/Xmipi_Fisp_Fh264_Feth_1210/m_fpt_fx1_camera_board_top.pdi
+    /home/shared/fx1_fpga/runs/profile1_crypto_1512/m_fpt_fx1_camera_board_top.pdi
 ```
 
-Khoảng 1 phút; phải thấy `DONE bit: HIGH` và `[fx1_fpga] programmed ...`. Monitor của board in `CSI LIVE CHECK`
-mỗi giây (firmware thường trú khởi tạo sensor + CSI). **Nạp lại PDI trước mỗi lần chạy** nếu trước đó đã có một
-phiên chạy AEC/AWB (lỗi đã biết, mục 6).
+Khoảng 1 phút; phải thấy `DONE bit: HIGH` và `[fx1_fpga] programmed ...`. Monitor (115200 Bd) trả
+`CAMERA READY: snap | dump thumb | load | run app | help` và in `CSI LIVE CHECK/PASS` mỗi giây. Không cần nạp lại
+PDI giữa các lần chạy: app tự reset sensor (XCLR), cấu hình lại MIPI và ISP, khi dừng thì tắt sensor/MIPI và trả ISP
+(10 lần chạy liên tiếp không nạp lại PDI ngày 2026-12-16).
 
 ## 3. Chạy, dừng
 
 ```sh
 T=neon-mdf/tools/fx1_fpga/fx1_fpga_uart.py
-python3 $T run examples/NET_CAM_H264/build/FX1_FPGA_CAM/net_cam_h264.elf --detach-s 20   # nạp (~20 s), xem 20 s, để chạy tiếp
+python3 $T run examples/NET_CAM_H264/build/FX1_FPGA_CAM/net_cam_h264.elf --detach-s 20   # nạp (~22 s), xem 20 s, để chạy tiếp
 python3 $T run examples/NET_CAM_H264/build/FX1_FPGA_CAM/net_cam_h264.elf --stop-after-s 300 --log h264.log  # chạy 300 s rồi dừng
 python3 $T stop                                                                          # dừng app đang chạy
 ```
 
 Hoặc từ thư mục example: `cmake --build --preset FX1_FPGA_CAM --target run-fpga` (chạy `CAM_STREAM_RUN_S` = 120 s,
-log ở `build/FX1_FPGA_CAM/fpga/console.log`). Đổi giữa H.264 và RAW: `stop` → nạp lại PDI → `run` example kia.
+log ở `build/FX1_FPGA_CAM/fpga/console.log`). Đổi giữa H.264 và RAW: `stop` → `run` example kia.
 
 ## 4. Xem trên máy nhận `172.27.54.56`
 
@@ -74,38 +76,48 @@ ffplay đầy và AU/s tụt, trong khi board vẫn gửi đủ (xem dòng `STAT
 
 ## 5. Đọc log UART
 
-Mỗi giây một dòng `STAT`, ví dụ H.264:
+Lúc khởi động: `ISP version=65544` (v1.08), `ISP owned: ...`, `link Mbps=100`, `receiver MAC resolved (ARP)`. Sau đó
+mỗi giây một dòng `STAT`, ví dụ H.264:
 
 ```text
-[NET_CAM_H264] STAT t_s=29 captured=.. encoded=.. fps_x10=92 pad_ms=0 pad_hidden_ms=0 enc_ms=105 enc_hw_ms=104
-  enc_memwait_pct=33 ... frame_ms=107 isp_ms=54 isp_3a_ms=91 h264_kbps=4366
-  ... tx_err=0 ... isp_frames=.. isp_drop=0 isp_stream_err=0 isp_fault=0 aec=.. awb=.. iq_applied=.. luma=.. cct=..
-  exp_lines=.. gain_q8=.. framing=0 short_lines=1 isp_damaged=1 pump_gap_ms=.. enc_err=0 ...
+[NET_CAM_H264] STAT t_s=25 captured=241 encoded=240 fps_x10=99 enc_ms=103 enc_hw_ms=103 enc_memwait_pct=37
+  enc_irqs=10 ... frame_ms=100 h264_kbps=4226 rtp_ms=63 cpu_isp=56 cpu_enc=5 cpu_3a=100 cpu_tcpip=10 cpu_tx=65
+  cpu_main=22 cpu_idle=725 isp_polls=30 isp_irqs=29 isp_ms=53 isp_3a_ms=101 isp_3a_runs=1 ... link_restarts=0
+  csi_frames=.. csi_drop=.. csi_crc=0 ... isp_frames=.. isp_drop=0 isp_stream_err=.. isp_fault=0 aec=.. awb=..
+  iq_applied=.. luma=.. cct=.. exp_lines=.. gain_q8=.. framing=.. short_lines=0 isp_damaged=0 pump_gap_ms=101 ...
 ```
 
 | Trường | Ý nghĩa |
 |---|---|
 | `fps_x10` | frame/s × 10 (H.264: đã encode; RAW: đã gửi) |
-| `enc_hw_ms`, `enc_ms`, `frame_ms` | H.264: thời gian encoder chạy (PERF_CYCLES, 190 MHz), thời gian encode, thời gian thật mỗi frame |
-| `isp_ms`, `isp_3a_ms` | ms/giây phục vụ ISP, trong đó cho 3A (AEC/AWB/IQ, ~120 ms mỗi lần, ~1 lần/s) |
-| `isp_frames` | output ISP đã retire (~15/s) |
+| `enc_hw_ms`, `enc_ms`, `frame_ms` | H.264: thời gian encoder chạy (PERF_CYCLES, 200 MHz), thời gian gọi encode, thời gian thật mỗi frame |
+| `cpu_*` | phần CPU của từng task (‰) trong giây vừa qua; `cpu_idle` = CPU rảnh |
+| `isp_polls`, `isp_irqs` | số lần poll ISP và số ngắt ISP mỗi giây (~30: một lần mỗi frame) |
+| `isp_ms`, `isp_3a_ms`, `isp_3a_runs` | ms/giây poll ISP; ms/giây và số lần chạy 3A (AEC/AWB/IQ, ~100 ms mỗi lần, ~1 lần/s) |
+| `link_restarts` | số lần khởi động lại sensor + MIPI vì receiver bỏ gần hết frame lúc khởi động (mục 6) |
+| `csi_frames`, `csi_drop`, `csi_crc` | bộ đếm của receiver CSI-2 (tích luỹ, cả thời gian của monitor: xem mức tăng) |
+| `isp_frames` | output ISP đã retire (~30/s) |
 | `aec`, `awb`, `iq_applied` | số kết quả AEC/AWB, profile IQ đã áp; `luma`, `cct`, `exp_lines`, `gain_q8`: trạng thái 3A |
-| `short_lines` | số lần thấy `INPUT_STREAM_ERR.SHORT_LINE` (bình thường 1–2 lúc khởi động) |
-| `isp_damaged` | frame bị loại vì nạp vào ISP trước một `SHORT_LINE` |
+| `framing` | số sự kiện framing mà guard 3A thấy (chỉ nên tăng lúc khởi động) |
+| `short_lines`, `isp_damaged` | ODMA thiếu buffer (`SHORT_LINE`), frame bị loại vì nó |
+| `pump_gap_ms` | lâu nhất giữa hai lần poll ISP (~100 ms = một lần chạy 3A) |
 | `isp_fault` | lỗi ISP đầu tiên (0 = tốt; khác 0 thì app dừng và in dump thanh ghi ISP) |
 
-Sau 10 s app in một lần dump thanh ghi ISP + trạng thái 3A. `FX1 APP EXIT 00005555` = dừng sạch; `00113333` = mở
-ISP lỗi (thường là lỗi mục 6 → nạp lại PDI rồi chạy lại).
+Khi dừng: `STACK_FREE_WORDS` (stack còn lại mỗi task). `FX1 APP EXIT 00005555` = dừng sạch; `00113333` = khởi động
+camera lỗi (sensor, MIPI, takeover ISP, profile) — app in dump thanh ghi ISP.
 
 ## 6. Vấn đề đã biết (nhờ nhóm ISP xem)
 
-1. **Takeover ISP lỗi sau một phiên có AEC/AWB**: lần chạy kế tiếp dừng ngay với `ISP fault=62208` (`0xF300`),
-   `ISP LSC_ERROR=0x00000002` (PROFILE_SEL_REJECT), `ISP PROFILE_LOAD_STAGE=0x00000008`, exit `0x11`; chỉ nạp lại PDI
-   mới hết. App chỉ dùng CH0 (CH1/CH2 lỗi ghi AXI trên PDI này), nên cách sửa "đồng bộ dump CH1/CH2" không áp dụng.
-   Takeover/stop: `examples/NET_CAM_STREAM/Src/cam_isp.c` (`takeover()`, `stop()`, `finish_return()`), lấy từ
-   `FX1_ISP_FPGA_UART`.
-2. **Viền hồng quanh vùng cháy sáng** (đèn trần): dữ liệu Y/U/V đúng vị trí và thẳng hàng (đã đo trên board), nghi do
-   xử lý highlight sau gain WB trong pipeline/IQ profile. So sánh trên luồng RAW (frame ISP gốc).
-3. Ghi chú tích hợp: ODMA dùng 4 index **theo thứ tự xoay vòng** và chờ ở index phần mềm còn giữ (ISP MAS §6.25); luồng
-   sensor không chờ được nên mất pixel (`SHORT_LINE`) và ISP chỉ còn ~3 frame/s. `cam_isp.c` trỏ index đang bị giữ
-   sang buffer dự phòng (ghi lại `ODMA_Y/UV_ADDR`, pool 7 buffer) nên ISP chạy đủ ~15 frame/s.
+1. **Khởi động MIPI đôi khi hỏng** (1/10 lần chạy, 2026-12-16): mọi frame vào ISP có `INPUT_STREAM_ERR.EARLY_SOF`,
+   `csi_drop` tăng ~30/s, `framing` tăng mỗi frame nên guard 3A chặn AEC (ảnh tối, `luma` ~11). Chạy lại app thì hết.
+   App giờ tự kiểm tra 200 ms sau khi link lên: receiver bỏ ≥ 3 frame thì tắt sensor, cấu hình lại và chạy lại
+   (`link_restarts`, tối đa 2 lần). Trình tự khởi động: `examples/NET_CAM_STREAM/Src/cam_isp.c` (`cam_start`),
+   `cam_mipi.c` (theo `FX1_MIPI_ISP_UART/src/mipi_link.c`, đường live).
+2. **Timing sensor**: `imx274_init.c` đặt HMAX 1080 / VMAX 2220 (`IMX274_TIMING_MODE 0`, khớp mô hình phơi sáng của
+   `imx274_control.c`); firmware thường trú của Profile 1 dùng HMAX 1000 / VMAX 2400. App luôn tự khởi tạo sensor nên
+   hai bên khớp nhau trong lúc app chạy.
+3. Lỗi takeover sau một phiên AEC/AWB (`LSC_ERROR=2`, `0xF300`) của PDI 1210 **không còn gặp** trên Profile 1
+   (ISP v1.08, 10 lần chạy liên tiếp).
+4. Ghi chú tích hợp: ODMA dùng 4 index **theo thứ tự xoay vòng** và chờ ở index phần mềm còn giữ (ISP MAS §6.25); luồng
+   sensor không chờ được nên mất pixel (`SHORT_LINE`). `cam_isp.c` trỏ index đang bị giữ sang buffer dự phòng (ghi lại
+   `ODMA_Y/UV_ADDR`, pool 7 buffer) nên ISP chạy đủ 30 frame/s.

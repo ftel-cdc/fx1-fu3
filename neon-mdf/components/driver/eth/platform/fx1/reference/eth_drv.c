@@ -175,7 +175,7 @@ int eth_init(eth_dev_t *d, const eth_hal_t *hal, const eth_cfg_t *cfg)
     WR(ETH_DMA_RX_BUF_SIZE, 1514);              /* >= ETH_RX_MAX_FRAME - 4 */
     WR(ETH_CSUM_RX_CFG, 3);
     WR(ETH_CSUM_TX_CFG, cfg->csum_tx & 3u);
-    WR(ETH_DMA_TX_COAL, cfg->coal);
+    WR(ETH_DMA_TX_COAL, cfg->tx_coal);          /* Neon: TX coalescing apart from RX */
     WR(ETH_DMA_RX_COAL, cfg->coal);
     WR(ETH_INT_EN, cfg->int_en);
     WR(RMON_CTRL, RMON_CTRL_RMON_EN_MASK);

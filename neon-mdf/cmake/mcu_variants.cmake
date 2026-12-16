@@ -28,8 +28,8 @@ set(NEON_MDF_TARGET_FX1_FPGA_SYSRAM_FAMILY FX1)
 set(NEON_MDF_TARGET_FX1_FPGA_SYSRAM_VENDOR FTEL)
 set(NEON_MDF_TARGET_FX1_FPGA_SYSRAM_ABI ilp32)
 
-# FX1_FPGA_CAM: the fx1_v2_fpga camera image (FOX ISP + H.264 + MAC, no PLIC/timer: bare metal),
-# application in the same 200 KiB window (fx1/fx1_platform_fpga_camera.h).
+# FX1_FPGA_CAM: the fx1_v2_fpga camera image Profile 1 (FOX MIPI + ISP + H.264 + MAC + crypto, FU3 PLIC +
+# timer: FreeRTOS), application in the same 200 KiB window (fx1/fx1_platform_fpga_camera.h).
 set(NEON_MDF_TARGET_FX1_FPGA_CAM_ARCH riscv-rv32imc_zicsr_zifencei)
 set(NEON_MDF_TARGET_FX1_FPGA_CAM_FAMILY FX1)
 set(NEON_MDF_TARGET_FX1_FPGA_CAM_VENDOR FTEL)

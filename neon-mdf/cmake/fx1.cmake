@@ -29,8 +29,8 @@ if(NEON_MDF_TARGET STREQUAL "FX1_FPGA")
   # routines of libgcc instead of inline register saves.
   set(_fx1_extra_flags -msave-restore)
 elseif(NEON_MDF_TARGET STREQUAL "FX1_FPGA_CAM")
-  # Camera image (fx1/fx1_platform_fpga_camera.h): same CPU and monitor window, no PLIC/timer
-  # (bare metal only), DDR4 at 0x80000000 holding the MAC DMA memory.
+  # Camera image Profile 1 (fx1/fx1_platform_fpga_camera.h): same CPU, monitor window, FU3 PLIC and
+  # timer, DDR4 at 0x80000000 holding the MAC DMA memory.
   set(_fx1_platform_defs FX1_PLATFORM_FPGA FX1_FPGA_PROFILE_CAMERA)
   set(_fx1_linker_source "${_fx1_root}/Source/gcc/fx1_fpga.ld.S")
   set(_fx1_march rv32imc_zicsr_zifencei)

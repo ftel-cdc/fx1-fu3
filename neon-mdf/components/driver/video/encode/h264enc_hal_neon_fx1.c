@@ -1,6 +1,6 @@
 /*
  * h264enc_hal_neon_fx1.c - HAL for FX1 under Neon MDF (see h264enc_hal_neon_fx1.h).
- * Polled, no interrupts, fx1_mtime() time base, caller-defined DMA regions.
+ * Polled, or caller-provided interrupt hooks; fx1_mtime() time base, caller-defined DMA regions.
  */
 #include "h264enc_hal_neon_fx1.h"
 
@@ -45,6 +45,18 @@ static void neon_delay_us(void *ctx, uint32_t us)
     const uint64_t end = fx1_mtime() + (uint64_t)us * nf->tick_mhz;
     while (fx1_mtime() < end) {
     }
+}
+
+static int neon_irq_arm(void *ctx)
+{
+    const struct h264enc_hal_neon_fx1 *nf = (const struct h264enc_hal_neon_fx1 *)ctx;
+    return nf->irq_arm(nf->irq_ctx);
+}
+
+static int neon_irq_wait(void *ctx, uint32_t timeout_us)
+{
+    const struct h264enc_hal_neon_fx1 *nf = (const struct h264enc_hal_neon_fx1 *)ctx;
+    return nf->irq_wait(nf->irq_ctx, timeout_us);
 }
 
 /* DMA range -> CPU address, or 0 if it is not inside one accepted region. */
@@ -127,12 +139,15 @@ int h264enc_hal_neon_fx1_init(struct h264enc_hal *hal, struct h264enc_hal_neon_f
     nf->regions = 0;
     nf->yield = 0;
     nf->yield_ctx = 0;
+    nf->irq_arm = 0;
+    nf->irq_wait = 0;
+    nf->irq_ctx = 0;
     hal->ctx = nf;
     hal->reg_rd = neon_reg_rd;
     hal->reg_wr = neon_reg_wr;
     hal->now_us = neon_now_us;
     hal->delay_us = neon_delay_us;
-    hal->irq_arm = 0;           /* encoder interrupt not routed: poll */
+    hal->irq_arm = 0;           /* polled until h264enc_hal_neon_fx1_set_irq() */
     hal->irq_wait = 0;
     hal->mem_wr = neon_mem_wr;
     hal->mem_rd = neon_mem_rd;
@@ -158,4 +173,16 @@ void h264enc_hal_neon_fx1_set_yield(struct h264enc_hal_neon_fx1 *nf, h264enc_neo
     if (!nf) return;
     nf->yield = yield;
     nf->yield_ctx = yield_ctx;
+}
+
+int h264enc_hal_neon_fx1_set_irq(struct h264enc_hal *hal, struct h264enc_hal_neon_fx1 *nf,
+                                 h264enc_neon_fx1_irq_arm_fn arm, h264enc_neon_fx1_irq_wait_fn wait, void *irq_ctx)
+{
+    if (!hal || !nf || (!arm) != (!wait)) return -1;
+    nf->irq_arm = arm;
+    nf->irq_wait = wait;
+    nf->irq_ctx = irq_ctx;
+    hal->irq_arm = arm ? neon_irq_arm : 0;
+    hal->irq_wait = wait ? neon_irq_wait : 0;
+    return 0;
 }

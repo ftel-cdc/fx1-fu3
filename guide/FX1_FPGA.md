@@ -13,7 +13,7 @@ Từ 2026-12-09 VP không còn được phát triển; mọi kiểm thử chạy
 |---|---|---|---|
 | `FX1_FPGA` | SYSRAM `0xC0000000`, cả ảnh ≤ **200 KiB** (cửa sổ CVA6 chạy lệnh được) | monitor (`load`, XMODEM; `run app`) | mọi example: `FX1_FreeRTOS_Smoke`, `NET_LAN`, `NET_MQTT`, `NET_TLS`, `NET_PERF` |
 | `FX1_FPGA_SYSRAM` | `.text` ≤ 200 KiB trong cửa sổ, `.rodata/.data` ở SYSRAM phía trên (ảnh ≤ 1 MiB) | loader tầng 2 (`fx1_fpga_loader`) qua monitor | ảnh lớn hơn cửa sổ (vd. bản chẩn đoán của `NET_TLS`) |
-| `FX1_FPGA_CAM` | như `FX1_FPGA`, cho **ảnh camera** (FOX ISP + H.264 + MAC, không PLIC/timer: bare metal), `.eth_dma` ở DDR4 | monitor camera (`CAMERA READY`, `load`/`run app`) | `NET_CAM_STREAM`, `NET_CAM_H264` (§9) |
+| `FX1_FPGA_CAM` | như `FX1_FPGA`, cho **ảnh camera Profile 1** (FOX MIPI + ISP v1.08 + H.264 + MAC + crypto, PLIC + timer FU3: FreeRTOS), `.eth_dma` ở DDR4 | monitor camera (`CAMERA READY`, `load`/`run app`) | `NET_CAM_STREAM`, `NET_CAM_H264` (§9) |
 
 ## 1. Ảnh FPGA cung cấp gì
 
@@ -223,26 +223,29 @@ Ghi chú TLS:
 
 ## 9. Ảnh camera — target `FX1_FPGA_CAM`
 
-PDI `/home/shared/fx1_fpga/runs/Xmipi_Fisp_Fh264_Feth_1210/m_fpt_fx1_camera_board_top.pdi`
-(2026-12-10, profile `live-fox-isp-h264-eth-190mhz` của `fx1_v2_fpga/camera_bringup`, `ISP_BRINGUP.md`):
-IMX274 → Xilinx CSI-2 RX → FOX ISP v1.07 (100 MHz) → I420 trong DDR4 → SISLAB H.264 2.5.4 (190 MHz) →
-MAC FTEL. Giá trị riêng của ảnh: `Include/fx1/fx1_platform_fpga_camera.h` (được
+PDI `/home/shared/fx1_fpga/runs/profile1_crypto_1512/m_fpt_fx1_camera_board_top.pdi` (2026-12-16, target
+`live-profile-1` của `fx1_v2_fpga/camera_bringup`, dev `d5a3461`; `ISP_BRINGUP.md` "Profile 1 with FOX D-PHY and
+MIPI", `docs/address_map.md`, `docs/interrupt_map.md` "Live Profile 1"): IMX274 → FOX D-PHY/CSI-2 (200 MHz) → FOX
+ISP v1.08 (100 MHz) → I420 trong DDR4 → SISLAB H.264 (200 MHz) → MAC FTEL (100 MHz), thêm AES-128-GCM, ChaCha20,
+ECDSA P-256, SHA-256 trên bus CPU. Giá trị riêng của ảnh: `Include/fx1/fx1_platform_fpga_camera.h` (được
 `fx1_platform_fpga.h` include khi có `FX1_FPGA_PROFILE_CAMERA`; CMake định nghĩa cho target này).
 
-| Khác với ảnh Ethernet | Ảnh camera |
+| Khác với ảnh Ethernet | Ảnh camera Profile 1 |
 |---|---|
-| PLIC `0x0C000000`, timer `0x0C000200` | **không có** (probe: truy cập bị lỗi) → `FX1_HAS_INTERRUPTS 0`, chỉ bare metal (`CONFIG_NEON_MDF_NET_NO_SYS`), không FreeRTOS |
+| PLIC `0x0C000000`, timer `0x0C000200` | **có**, cùng layout FU3 (probe 2026-12-16: timer ID `0x72130200`, ngắt reload 1 kHz trên MTIP; MAC inject → claim ID 6 trên MEIP) → FreeRTOS. Nguồn PLIC: AES 3, **ISP 4**, **H.264 5**, MAC 6, ChaCha20 7, ECDSA 8, SHA 9 (`FX1_FPGA_IRQ_*`; ISP khác VP `FX1_IRQ_ISP` = 3) |
 | DDR4 | `0x80000000`–`0xBFFFFFFF` (1 GiB); `0xD0000000` lỗi |
 | DMA của MAC | chỉ tới DDR4 (không tới SYSRAM): linker đặt `.eth_dma` ở `FX1_FPGA_ETH_DMA_BASE` `0xA0000000` (1 MiB) |
 | `ETH_DMA_AXI_CFG` | phải là `0x33` (bufferable + modifiable): reset = 0 thì upsizer 32→512 bit trước DDR4 cắt burst, DMA đọc nhầm DES1 (team FPGA đo 2026-12-01); driver ghi trước `eth_init` (`FX1_ETH_DMA_AXI_CACHE`) |
 | Descriptor | ở DDR4: driver đọc lại word descriptor cuối trước OWN và OWN của FS trước doorbell (`eth_drv.c`, mọi platform); trên ảnh camera còn đọc lại **từng** word descriptor (`FX1_ETH_DESC_READBACK`, như `fx1_v2_fpga fw/net_rtp/fx1_eth.c`) |
-| ISRAM (`.fast`) | thêm đường TX Ethernet (`neon_eth`, `fx1_eth`, `eth_drv`) và đường poll ISP (`cam_isp`, backend/stats/IRQ ISP), ~30 KB / 48 KB (`fx1_fpga_fast.ld.inc`, chỉ khi `FX1_FPGA_PROFILE_CAMERA`) |
-| ISP | ODMA dùng 4 index theo thứ tự xoay vòng và **chờ** ở index phần mềm còn giữ; luồng sensor không chờ được (FIFO 4096 beat) → mất pixel (`SHORT_LINE`). Giữ frame lâu thì trỏ index sang buffer khác (pool trong `NET_CAM_STREAM/Src/cam_isp.c`) |
-| Monitor | firmware thường trú `camera_live_probe.c`: khởi tạo sensor/CSI/ISP lúc boot, in `CSI LIVE CHECK` mỗi giây; trả `CAMERA READY: snap \| dump thumb \| load \| run app \| help` cho lệnh lạ (dòng trống: im lặng); cùng loader XMODEM, app ≤ 200 KiB ở `0xC0000000` |
+| ISRAM (`.fast`) | thêm đường TX Ethernet (`neon_eth`, `fx1_eth`, `eth_drv`) và chủ ISP (`cam_isp`, backend/stats/IRQ ISP), ~45 KB / 48 KB (`fx1_fpga_fast.ld.inc`, chỉ khi `FX1_FPGA_PROFILE_CAMERA`); monitor kết thúc ở `0x139D0` |
+| ISP | ODMA dùng 4 index theo thứ tự xoay vòng và **chờ** ở index phần mềm còn giữ; luồng sensor không chờ được → mất pixel (`SHORT_LINE`). Giữ frame lâu thì trỏ index sang buffer khác (pool trong `NET_CAM_STREAM/Src/cam_isp.c`) |
+| Camera | FOX CSI-2 RX v1.2 `0x08100000`, I2C sensor `0x08101000`, GPIO sensor `0x08102000`, monitor camera / delay XPHY `0x08201000`; app tự reset sensor (XCLR) và cấu hình CSI (như `examples/FX1_MIPI_ISP_UART`) |
+| Monitor | firmware thường trú `camera_live_probe.c`: khởi tạo sensor/CSI/ISP lúc boot, in `CSI LIVE CHECK/PASS` mỗi giây; trả `CAMERA READY: snap \| dump thumb \| load \| run app \| help` cho lệnh lạ (115200 Bd); cùng loader XMODEM, app ≤ 200 KiB ở `0xC0000000` |
 
 Bản đồ DDR4 (giống app stream của team FPGA): reference H.264 `0x80000000` (16 MiB), NAL `0x81000000`
 (2 × 8 MiB), frame buffer ISP `0x90000000` (`FX1_FPGA_FRAME_BUF_*`, 32 MiB = 8 × 4 MiB, pool dùng 7),
-`.eth_dma` `0xA0000000`. ISP `0x08210000`, H.264 `0x08300000`, CSI RX `0x08100000`.
+`.eth_dma` `0xA0000000`. ISP `0x08210000`, H.264 `0x08300000` (`FX1_FPGA_H264_CLOCK_HZ` 200 MHz), crypto
+`0x08600000`–`0x08670FFF` (`FX1_FPGA_AES_*`, `FX1_FPGA_CHACHA_CSR_BASE`, `FX1_FPGA_ECDSA_CSR_BASE`, `FX1_FPGA_SHA_*`).
 
 ```sh
 cd neon_mdf/examples/NET_CAM_STREAM          # hoặc NET_CAM_H264
@@ -250,18 +253,21 @@ cmake --preset FX1_FPGA_CAM && cmake --build --preset FX1_FPGA_CAM
 cmake --build --preset FX1_FPGA_CAM --target run-fpga    # stream 120 s rồi gửi phím dừng (--stop-after-s)
 ```
 
-Cả hai example dùng chủ ISP của nhóm ISP (takeover, IQ profile, AEC/AWB của `FX1_ISP_FPGA_UART`):
-- `NET_CAM_STREAM`: frame I420 1080 gốc của ISP, RFC 4175 framing, port 5006, trần 90 Mbit/s (CPU đạt ~62,
-  2.7 frame/s).
-- `NET_CAM_H264`: H.264 RFC 6184, port 5004 (driver `neon_video` của BuuPQ + `h264enc_split` không copy), pad
-  1088 bằng CPU chạy song song với encode.
+Hai example chạy FreeRTOS (tick timer FU3 1 kHz; `FreeRTOSConfig.h` chung ở `NET_CAM_STREAM/Inc`), dùng chung chủ
+camera (`cam_isp.c`: task `cam_isp` theo ngắt ISP + task `cam_3a`; `cam_mipi.c`), task RTP `cam_tx` (đẩy gói dưới
+`LOCK_TCPIP_CORE()`, trả buffer theo ticket TX) và console qua ring (`cam_log.c`):
+- `NET_CAM_STREAM`: frame I420 1080 gốc của ISP, RFC 4175 framing, port 5006, trần 90 Mbit/s (CPU đạt ~52,
+  ~2 frame/s).
+- `NET_CAM_H264`: H.264 1920x1072 (ISP crop), RFC 6184, port 5004; task `cam_enc` ngủ chờ ngắt encoder
+  (`neon_video_enc_config_t.irq_arm/irq_wait`), ~9.4–9.9 frame/s (encoder 103 ms/frame), CPU rảnh ~75 %.
+- Ngắt TX của MAC được gộp (`neon_eth_config_t.tx_coalesce_frames/us` = 128 / 2 ms): ~40 ngắt/s thay vì một ngắt
+  mỗi gói.
 
 Máy nhận dùng `neon-mdf/tools/rtp/` (`rtp_play_h264.sh`, `rtp_play_raw.sh`, hoặc `rtp_h264_rx.py`,
 `rtp_raw_rx.py --format i420 --height 1080`). Nạp PDI: `fx1_fpga_program.sh` với PDI camera (board dùng chung: chỉ
 nạp khi rảnh); app stream chạy tới khi có phím: `fx1_fpga_uart.py run <elf> --detach-s 20` để chạy tiếp,
-`fx1_fpga_uart.py stop` để dừng. Sau một phiên có AEC/AWB, lần takeover kế tiếp có thể lỗi (`LSC_ERROR=2`, exit
-`0x11`): nạp lại PDI. Hướng dẫn nhanh từng bước (cho nhóm ISP): `guide/FX1_CAM_STREAM_QUICKSTART.md`.
+`fx1_fpga_uart.py stop` để dừng. Hướng dẫn nhanh từng bước (cho nhóm ISP): `guide/FX1_CAM_STREAM_QUICKSTART.md`.
 
-Trạng thái 2026-12-10: chạy trên board — RAW 2.7 frame/s, H.264 6.6 frame/s (pad 1 mặt phẳng song song với
-encode), đúng màu, không dịch khung; chi tiết `docs/md/net/cam_dual_stream.md` (superproject).
-
+Lịch sử: PDI 1210 (`Xmipi_Fisp_Fh264_Feth_1210`, Xilinx CSI-2 RX, ISP v1.07, H.264 190 MHz, không PLIC/timer) chạy
+hai example bare metal (RAW 2.8 frame/s, H.264 9.2 frame/s với CPU bận); chi tiết `docs/md/net/cam_dual_stream.md`
+(superproject).

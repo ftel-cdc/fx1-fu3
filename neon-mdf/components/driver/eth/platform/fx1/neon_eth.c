@@ -25,6 +25,11 @@
  * A 1518-byte frame takes 1.22 ms at 10 Mbps; leave margin for one in flight. */
 #define ETH_RATE_IDLE_TIMEOUT_US 3000U
 #define ETH_MAC_ID 0x45544801UL
+/* MAC clock (i_eth_clk) of the coalescing timer: 100 MHz on the FPGA images (fx1_v2_fpga docs: "ETH 100 MHz"). */
+#ifndef FX1_ETH_CLOCK_HZ
+#define FX1_ETH_CLOCK_HZ 100000000UL
+#endif
+#define ETH_COAL_TIMER_NS ((uint32_t)(128ULL * 1000000000ULL / FX1_ETH_CLOCK_HZ))
 
 /*==================================================================================================
 *                                  STRUCTURES AND OTHER TYPEDEFS
@@ -49,6 +54,8 @@ static const neon_eth_config_t eth_default_config = {
     .autonegotiation = 1U,
     .phy_address = NEON_ETH_PHY_ADDRESS_SCAN,
     .phy_loopback = 0U,
+    .tx_coalesce_frames = 0U,
+    .tx_coalesce_us = 0U,
 };
 
 /*==================================================================================================
@@ -103,7 +110,8 @@ neon_status_t neon_eth_set_config(neon_eth_handle_t *handle, const neon_eth_conf
     if (!eth_valid(handle) || config == NULL || (config->speed_mbps != 10U && config->speed_mbps != 100U) ||
         config->phy_loopback > 1U || config->autonegotiation > 1U ||
         (config->phy_address > ETH_PHY_ADDRESS_MAX && config->phy_address != NEON_ETH_PHY_ADDRESS_SCAN) ||
-        (config->mac_address[0] & 1U) != 0U) {
+        config->tx_coalesce_frames > NEON_ETH_TX_COALESCE_FRAMES_MAX ||
+        config->tx_coalesce_us > NEON_ETH_TX_COALESCE_US_MAX || (config->mac_address[0] & 1U) != 0U) {
         return NEON_INVALID_PARAM;
     }
     uint32_t nonzero = 0U;
@@ -576,4 +584,11 @@ static void eth_apply_config(neon_eth_handle_t *handle) {
     handle->mac.cfg.phy_loopback = (int)handle->config.phy_loopback;
     /* The PHY belongs to this layer; eth_init() must not rewrite BMCR. */
     handle->mac.cfg.phy_addr = -1;
+    /* COAL_TIMER counts 128 MAC clocks (1.28 us at 100 MHz); round up so that a nonzero time stays nonzero. */
+    uint32_t timer = (handle->config.tx_coalesce_us * 1000U + ETH_COAL_TIMER_NS - 1U) / ETH_COAL_TIMER_NS;
+    if (timer > (ETH_DMA_TX_COAL_COAL_TIMER_MASK >> ETH_DMA_TX_COAL_COAL_TIMER_SHIFT)) {
+        timer = ETH_DMA_TX_COAL_COAL_TIMER_MASK >> ETH_DMA_TX_COAL_COAL_TIMER_SHIFT;
+    }
+    handle->mac.cfg.tx_coal = (handle->config.tx_coalesce_frames & ETH_DMA_TX_COAL_COAL_CNT_MASK) |
+                              ((timer << ETH_DMA_TX_COAL_COAL_TIMER_SHIFT) & ETH_DMA_TX_COAL_COAL_TIMER_MASK);
 }

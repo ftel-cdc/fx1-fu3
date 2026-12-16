@@ -94,6 +94,14 @@ DMA uses its own MAC engine, not SYS_DMA. Rings and buffers reserve 68 KiB in
 initialized before start. The reference HAL retains FX1 DMA ownership/barrier
 hooks; these do not establish cache coherency on real silicon.
 
+TX completion interrupts can be coalesced (`neon_eth_config_t.tx_coalesce_frames`,
+`tx_coalesce_us` -> `ETH_DMA_TX_COAL`: one TX_DONE per N frames, or the timer after the
+last frame; 0 = every frame, the default; RX stays per frame). A sender that reclaims the
+ring itself (`neon_eth_get_tx_retired`, the RTP streams) needs few TX interrupts. FPGA camera
+image, raw RTP stream of 3 500..4 600 frames/s (2026-12-16, examples/NET_CAM_STREAM): every
+frame 35 Mbit/s; 32 frames / 0.5 ms: about 245 interrupts/s (each wakes the tcpip thread: 11 %
+of the CPU), 42 Mbit/s; 128 frames / 2 ms: about 40/s (tcpip thread 3 %).
+
 A DONE interrupt can precede the descriptor's OWN write-back. The service
 keeps polling and never reuses hardware-owned memory. Stop/recover have bounded
 waits; a timeout retains ownership in FAULTED. Do not free/reset/reinitialize

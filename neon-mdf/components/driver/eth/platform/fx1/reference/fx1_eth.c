@@ -181,6 +181,7 @@ void fx1_eth_setup(fx1_eth* e)
     c->rx_lead = 2;
     c->tx_lead = 2;                 /* Neon: frame at +2, like lwIP's (ETH_PAD_SIZE 2): word copies */
     c->coal = 0;
+    c->tx_coal = 0;                 /* Neon: neon_eth_config_t tx_coalesce_* */
     c->int_en = ETH_INT_USED;
     c->filt_ctrl = ETH_FILT_CTRL_BCAST_ACCEPT_MASK;
     c->csum_tx = FX1_ETH_CSUM_TX;

@@ -25,6 +25,10 @@ extern "C" {
 ==================================================================================================*/
 /** Config phy_address value: use the lowest MDIO address (0..31) whose PHY answers. */
 #define NEON_ETH_PHY_ADDRESS_SCAN 0xFFFFFFFFUL
+/** Largest tx_coalesce_frames (8-bit COAL_CNT). */
+#define NEON_ETH_TX_COALESCE_FRAMES_MAX 255U
+/** Largest tx_coalesce_us (16-bit COAL_TIMER of 128 MAC clocks at 100 MHz: 83.9 ms). */
+#define NEON_ETH_TX_COALESCE_US_MAX 83000U
 /** Smallest frame accepted by transmit (DA, SA, EtherType); the MAC pads to 60 bytes + FCS. */
 #define NEON_ETH_FRAME_MIN_BYTES 14U
 /** Largest frame accepted by transmit and delivered by RX (DA..payload, no FCS). */
@@ -65,6 +69,12 @@ typedef struct neon_eth_config_s {
     uint32_t autonegotiation; /**< 1: advertise 10/100 full duplex; the owner follows neon_eth_get_link(). */
     uint32_t phy_address;     /**< 0..31, or NEON_ETH_PHY_ADDRESS_SCAN. */
     uint32_t phy_loopback;    /**< 0 or 1; forces speed_mbps, needs no line peer. */
+    /** TX completion interrupt coalescing (ETH_DMA_TX_COAL, MAS Table 9-3): one TX_DONE after this many frames,
+     *  0..NEON_ETH_TX_COALESCE_FRAMES_MAX (0 or 1: every frame, the default). */
+    uint32_t tx_coalesce_frames;
+    /** ... or this long after the last completed frame when fewer completed, 0..NEON_ETH_TX_COALESCE_US_MAX
+     *  (0: no timer; then only the frame count raises TX_DONE). Units of 128 MAC clocks (1.28 us at 100 MHz). */
+    uint32_t tx_coalesce_us;
 } neon_eth_config_t;
 
 typedef struct {

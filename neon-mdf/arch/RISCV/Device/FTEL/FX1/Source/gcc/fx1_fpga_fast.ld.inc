@@ -16,11 +16,11 @@
  * (startup_FX1.S) before main(). Patterns that match nothing (an application
  * without mbedTLS) cost nothing. Functions may also be tagged
  * __attribute__((section(".fast"))).
- * Camera image (FX1_FPGA_PROFILE_CAMERA, bare metal camera streams): also the
- * Ethernet TX path (neon_eth, fx1_eth, eth_drv: per packet) and the FOX ISP
- * owner polled by the stream loop (cam_isp, session backend, statistics,
- * IRQ status), about 31 KiB. On that image a raw I420 stream spent its whole
- * CPU in these two paths from the SYSRAM (2026-12-10).
+ * Camera image (FX1_FPGA_PROFILE_CAMERA, camera streams): also the Ethernet
+ * TX path (neon_eth, fx1_eth, eth_drv: per packet) and the FOX ISP owner
+ * (cam_isp, session backend, statistics, IRQ status), about 31 KiB. A raw I420
+ * stream spends nearly its whole CPU in these two paths (2026-12-10 bare
+ * metal, 2026-12-16 FreeRTOS).
  */
 #if defined(FX1_FPGA_PROFILE_CAMERA)
 #define FX1_FPGA_FAST_CAMERA_FILES                                             \

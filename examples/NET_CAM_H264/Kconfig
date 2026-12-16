@@ -15,8 +15,12 @@ config CAM_STREAM_H264_PORT
 
 config CAM_STREAM_FPS
     int "Encode rate ceiling (frames per second; the ISP runs at the sensor rate)"
-    default 10
+    default 15
     range 1 30
+    help
+        The encoder needs about 100 ms for a 1920x1072 frame at 200 MHz
+        (PERF_CYCLES), so about 9 to 10 frames per second is the hardware
+        limit; a higher ceiling encodes back to back.
 
 config CAM_STREAM_QP
     int "H.264 quantizer (0..51)"
@@ -29,28 +33,21 @@ config CAM_STREAM_GOP_M
     range 1 15
 
 config CAM_STREAM_ISP_CROP_1072
-    bool "ISP crops the picture to 1920x1072: no CPU pad"
+    bool
     default y
     help
-        The encoder reads whole 16-row macroblocks: 1080 rows need 8 more
-        (the CPU pad), 1072 rows need none. With this option the ISP's
-        CH0 crops 4 rows at the top and 4 at the bottom and writes Y, U
-        and V exactly where the encoder reads them; the stream is
-        1920x1072. Without it the picture stays 1920x1080 and the CPU pads
-        every frame to 1088 rows.
+        The encoder reads whole 16-row macroblocks: the ISP's CH0 crops 4
+        rows at the top and 4 at the bottom and writes Y, U and V exactly
+        where the encoder reads them (1920x1072, nothing padded by the
+        CPU). Always on in this example (cam_isp.h).
 
-config CAM_STREAM_PAD_ONE_PLANE
-    bool "Pad by moving only the U plane (ISP UV base placed so V lands in place)"
-    depends on !CAM_STREAM_ISP_CROP_1072
+config CAM_STREAM_ISP_IRQ
+    bool "Poll the ISP on its interrupt (CH0 output done, errors)"
     default y
     help
-        The ISP writes V right after U (960 x 540); the encoder wants V
-        960 x 544 after U. With this option the ISP's UV base is set so
-        that V lands exactly on the coded V plane and only U moves down
-        by 4 chroma lines: half the copying of the two-plane pad, so the
-        whole pad fits in the encoder's run (6.6 instead of 3.7 frames/s
-        on the camera image). Checked on the board: the written ranges
-        and the vertical alignment of Y, U and V (no shift).
+        The cam_isp task waits for the ISP interrupt (PLIC source 4 on
+        Profile 1) and polls at most every 8 ms, with a 50 ms backstop.
+        Without it the task polls every 20 ms on the tick.
 
 config CAM_STREAM_3A_TOLERATE_SHORT_LINES
     bool "AEC/AWB keep running on frames with short input lines"

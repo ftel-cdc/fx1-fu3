@@ -1,17 +1,22 @@
 /**
  * @file    cam_isp.c
- * @brief   NET_CAM_STREAM / NET_CAM_H264: FOX ISP owner with tuning and 3A (see cam_isp.h).
+ * @brief   NET_CAM_STREAM / NET_CAM_H264: FOX ISP owner with tuning and 3A on FreeRTOS (see cam_isp.h).
  * @details Adapted from examples/FX1_ISP_FPGA_UART/src/main.c (feature/isp_fx1, hieudt101): takeover(),
  *          finish_return()/stop(), pump() and the start-up sequence are that file's, with CH0 instead of
- *          CH1 + CH2 and the frame hand-off of cam_take()/cam_release() instead of snapshot/dump. The 3A owner
- *          (native_owner.inc), the 3A mapping (native.c), the IMX274 writer (imx274_control.c), the IQ profile
- *          (profile.c + generated iq_tables.h) and the tuning binaries (native_bins.S) are used unchanged from
- *          that example. Their UART helpers (text, hex, log_hex) come from isp_port.c.
+ *          CH1 + CH2 and the frame hand-off of cam_wait_frame()/cam_release() instead of snapshot/dump. The 3A
+ *          owner (native_owner.inc), the 3A mapping (native.c), the IMX274 writer (imx274_control.c), the IQ
+ *          profile (profile.c + generated iq_tables.h) and the tuning binaries (native_bins.S) are used
+ *          unchanged from that example. Their UART helpers (text, dec, hex, log_hex) come from isp_port.c.
+ *          FreeRTOS: pump() and native_worker() keep the single serialized owner of that example by running
+ *          under cam_lock (recursive: the sensor writer and the console helpers call pump() back); the
+ *          "cam_isp" task polls, the "cam_3a" task runs the worker. Only the frame hand-off state (ready_slot,
+ *          spare) is shared with the consumer, in critical sections.
  */
 #include <string.h>
 #include "port.h"
 #include "isp/platform/fx1/fx1_isp_backend.h"
 #include "isp/platform/fx1/fx1_isp_iq_loader.h"
+#include "isp/platform/fx1/fx1_isp_irq.h"
 #include "isp/neon_isp_stats.h"
 #include "fx1_isp/fx1_isp_csr.h"
 #include "fx1/fx1_memory_map.h"
@@ -19,26 +24,39 @@
 #include "iq_tables.h"
 #include "image_layout.h"
 #include "cam_isp.h"
+#include "cam_mipi.h"
+#include "imx274_init.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "semphr.h"
+#include "neon_freertos_fx1.h"
 
 #define R(n) FX1_ISP_##n##_OFFSET
 #define M(n) FX1_ISP_##n##_MASK
 
-/* Chroma placement in a slot. CONFIG_CAM_STREAM_PAD_ONE_PLANE: the ISP writes V right after U (960 x 540);
- * the UV base sits where that puts V exactly on the coded (960 x 544) V plane, so cam_pad() moves only U. */
-#define CAM_CODED_CHROMA_BYTES (CAM_CODED_Y_BYTES / 4U)
-#define CAM_CHROMA_BYTES (CAM_Y_BYTES / 4U)
-#if defined(CONFIG_CAM_STREAM_ISP_CROP_1072)
-#define CAM_UV_OFFSET (CAM_WIDTH * CAM_OUT_HEIGHT) /* U, then V, of the cropped picture: the encoder's planes */
-#elif defined(CONFIG_CAM_STREAM_PAD_ONE_PLANE)
-#define CAM_UV_OFFSET (CAM_CODED_Y_BYTES + CAM_CODED_CHROMA_BYTES - CAM_CHROMA_BYTES)
-#else
-#define CAM_UV_OFFSET Y_DMA_BYTES
-#endif
-_Static_assert(DMA_STRIDE == CAM_WIDTH && Y_DMA_BYTES == CAM_Y_BYTES && UV_DMA_BYTES == 2U * CAM_CHROMA_BYTES,
+/* Chroma placement in a slot: U, then V, right after the Y rows the ISP writes. With
+ * CONFIG_CAM_STREAM_ISP_CROP_1072 these are the encoder's planes (1920 x 1072, 960 x 536). */
+#define CAM_UV_OFFSET (CAM_WIDTH * CAM_OUT_HEIGHT)
+_Static_assert(DMA_STRIDE == CAM_WIDTH && Y_DMA_BYTES == CAM_WIDTH * CAM_HEIGHT && UV_DMA_BYTES == Y_DMA_BYTES / 2U,
                "ISP slot geometry");
 _Static_assert(CAM_UV_OFFSET % 16U == 0U && CAM_UV_OFFSET + UV_DMA_BYTES <= CAM_SLOT_BYTES, "ISP UV placement");
-_Static_assert(CAM_CODED_FRAME_BYTES <= CAM_SLOT_BYTES, "coded frame fits a slot");
 _Static_assert(CAM_BUFFERS *CAM_SLOT_BYTES <= FX1_FPGA_FRAME_BUF_SIZE, "frame buffers fit FX1_FPGA_FRAME_BUF");
+_Static_assert(CAM_BUFFERS <= 32U, "spare mask");
+
+#define CAM_ISP_STACK_WORDS 2048U
+#define CAM_3A_STACK_WORDS 4096U /* libisp_3a/libisp_iq: frames up to 1.6 KiB, several deep */
+#define CAM_3A_BACKSTOP_MS 100U
+#define CAM_STOP_WAIT_MS 2000U
+#define CAM_IRQ_PRIORITY 2U
+#define CAM_LINK_TIMEOUT_MS 2000U
+/* Link check after start-up: a start-up in which the receiver drops (nearly) every frame happened in one of
+ * ten board runs (2026-12-16: EARLY_SOF on every ISP input frame, CSI FRAME_DROP_COUNT +30/s, no AEC); the
+ * sensor and the receiver are then started again. */
+#define CAM_LINK_CHECK_MS 200U
+#define CAM_LINK_CHECK_DROPS 3U
+#define CAM_LINK_ATTEMPTS 3U
+#define CAM_TASK_ISP 1U
+#define CAM_TASK_3A 2U
 
 extern void fpga_profile(fx1_isp_profile_t *);
 
@@ -51,12 +69,21 @@ static struct {
 } work __attribute__((section(".workspace")));
 
 static const neon_isp_session_backend_t *ops;
-static uint32_t fault, last_errors, last_drops, ready_slot = CAM_NO_SLOT, return_sequence;
+static uint32_t fault, last_errors, last_drops, return_sequence;
+static volatile uint32_t ready_slot = CAM_NO_SLOT; /* newest frame not handed out (critical sections) */
 static uint32_t frames, taken, dropped, version;
 static bool started, returning;
+static SemaphoreHandle_t cam_lock;  /* recursive: the owner (pump, worker, stop, dump) */
+static SemaphoreHandle_t frame_sem; /* given when a new frame becomes ready */
+static TaskHandle_t isp_task, aaa_task;
+static volatile bool tasks_run;
+static volatile uint32_t tasks_alive; /* CAM_TASK_* bits */
+static uint32_t polls, irqs, worker_runs;
+static bool sensor_streaming; /* IMX274 stream-on written: stop it before the receiver */
+static uint32_t link_restarts;
 static uint32_t seen_lsc_sel;            /* LSC_PROFILE_SEL found at takeover (diagnostics) */
 static uint32_t index_buffer[CAM_SLOTS]; /* frame buffer behind each CH0 output index */
-static uint32_t spare;                   /* frame buffers neither behind an index nor with the application (bit mask) */
+static volatile uint32_t spare;          /* frame buffers neither behind an index nor with the application (bit mask) */
 
 /* Preserve the first failure, including a poll fault during the start-up wait. */
 static void record_fault(uint32_t code) {
@@ -98,7 +125,7 @@ static void complete(void *u, uint32_t a, uint32_t n) {
 
 static bool attach(void *u) {
     (void)u;
-    return true; /* polled, no interrupt */
+    return true; /* the "cam_isp" task registers the PLIC handler and rearms after each poll */
 }
 
 static void detach(void *u) {
@@ -147,11 +174,7 @@ static void sensor_service(void *u) {
 #define CAM_TOLERATED_FRAMING 0u
 #endif
 static uint32_t short_lines, damaged, pump_gap_max;
-static uint64_t pump_last, service_ticks, service_last, worker_ticks;
-static bool worker_gated; /* cam_3a_gate(): the 3A worker runs only from cam_3a_run() */
-/* cam_service() polls at most this often: a poll reads tens of ISP registers (about 2 ms on this image), and
- * the pool leaves the ISP four output indices, about 260 ms at 15 frames/s. */
-#define CAM_SERVICE_PERIOD_MS 20u
+static uint64_t pump_last, service_ticks, worker_ticks;
 static bool damage_valid;
 static uint32_t damage_fence; /* frames admitted before this ISP frame number may carry repaired lines */
 static uint32_t ready_frame;  /* ISP frame number of ready_slot */
@@ -234,6 +257,8 @@ static void pump(void) {
         record_fault(0xF300u);
     }
     uint32_t release = 0;
+    bool published = false;
+    taskENTER_CRITICAL(); /* the hand-off state is shared with cam_wait_frame()/cam_release() */
     if (ready_slot != CAM_NO_SLOT && cam_damaged(ready_frame)) {
         spare |= 1u << ready_slot; /* retired before the SHORT_LINE that hit it was seen */
         ready_slot = CAM_NO_SLOT;
@@ -268,6 +293,11 @@ static void pump(void) {
         ready_slot = index_buffer[index];
         ready_frame = id->ingress_frame;
         cam_map(index, next);
+        published = true;
+    }
+    taskEXIT_CRITICAL();
+    if (published) {
+        (void)xSemaphoreGive(frame_sem);
     }
     release |= work.backend.published;
     if (release && !work.backend.stopping) {
@@ -277,25 +307,109 @@ static void pump(void) {
         }
     }
     native_drain();
-    if (!worker_gated) {
-        const uint64_t worker_start = fx1_mtime();
-        native_worker();
-        worker_ticks += fx1_mtime() - worker_start;
+    if (native.have_ae && native.have_awb && aaa_task != NULL) {
+        xTaskNotifyGive(aaa_task); /* a statistics pair for the 3A worker */
     }
 }
 
-void cam_3a_gate(bool gated) {
-    worker_gated = gated;
+static void cam_lock_take(void) {
+    (void)xSemaphoreTakeRecursive(cam_lock, portMAX_DELAY);
 }
 
-void cam_3a_run(void) {
-    if (!started || returning) {
-        return;
+static void cam_lock_give(void) {
+    (void)xSemaphoreGiveRecursive(cam_lock);
+}
+
+/* ISP wake-up sources: CH0 output done, CH0 output error, common error, AXI error. Fewer than the session
+ * masks (fx1_isp_irq_session_masks: also configuration and input done): one poll per frame is enough. */
+static fx1_isp_irq_bits_t cam_irq_wanted(void) {
+    return (fx1_isp_irq_bits_t){M(COMMON_IRQ_EN_ERROR_EN), FX1_IRQ_AXI,
+                                (M(OUTPUT_IRQ_EN_DONE) & 1u) | (M(OUTPUT_IRQ_EN_ERROR) & 16u)};
+}
+
+/* PLIC FX1_FPGA_IRQ_ISP: mask the ISP sources (the level line falls before the PLIC completion), wake the task;
+ * the poll acknowledges the status and the task rearms. */
+static BaseType_t cam_isp_irq(void *user) {
+    (void)user;
+    BaseType_t woken = pdFALSE;
+    fx1_isp_irq_gate(&work.backend.port.io);
+    ++irqs;
+    vTaskNotifyGiveFromISR(isp_task, &woken);
+    return woken;
+}
+
+static void cam_task_exit(uint32_t bit) {
+    taskENTER_CRITICAL();
+    tasks_alive &= ~bit;
+    taskEXIT_CRITICAL();
+    vTaskDelete(NULL);
+}
+
+/* "cam_isp": one poll per wake-up (interrupt, backstop or period), at most every CAM_POLL_MIN_MS. */
+static void cam_isp_task(void *argument) {
+    (void)argument;
+    bool use_irq = false;
+#if defined(CONFIG_CAM_STREAM_ISP_IRQ)
+    use_irq = NEON_FX1_IRQ_Register(FX1_FPGA_IRQ_ISP, CAM_IRQ_PRIORITY, cam_isp_irq, NULL) == pdPASS;
+#endif
+    TickType_t last = xTaskGetTickCount();
+    bool immediate = true;
+    while (tasks_run) {
+        if (use_irq) {
+            if (!immediate) {
+                (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(CAM_POLL_BACKSTOP_MS));
+            }
+            const TickType_t since = xTaskGetTickCount() - last;
+            if (since < pdMS_TO_TICKS(CAM_POLL_MIN_MS)) {
+                vTaskDelay(pdMS_TO_TICKS(CAM_POLL_MIN_MS) - since);
+            }
+            last = xTaskGetTickCount();
+        } else {
+            vTaskDelayUntil(&last, pdMS_TO_TICKS(CAM_POLL_MS));
+        }
+        if (!tasks_run) {
+            break;
+        }
+        cam_lock_take();
+        const uint64_t start = fx1_mtime();
+        pump();
+        ++polls;
+        service_ticks += fx1_mtime() - start;
+        immediate = false;
+        if (use_irq && started && !returning) {
+            taskENTER_CRITICAL();
+            immediate = fx1_isp_irq_rearm(&work.backend.port.io, cam_irq_wanted());
+            taskEXIT_CRITICAL();
+        }
+        cam_lock_give();
     }
-    const uint64_t worker_start = fx1_mtime();
-    native_drain();
-    native_worker();
-    worker_ticks += fx1_mtime() - worker_start;
+    if (use_irq) {
+        taskENTER_CRITICAL();
+        fx1_isp_irq_gate(&work.backend.port.io);
+        taskEXIT_CRITICAL();
+        (void)NEON_FX1_IRQ_Unregister(FX1_FPGA_IRQ_ISP, cam_isp_irq, NULL);
+    }
+    cam_task_exit(CAM_TASK_ISP);
+}
+
+/* "cam_3a": the worker after each statistics pair (notification from pump), with a backstop. */
+static void cam_3a_task(void *argument) {
+    (void)argument;
+    while (tasks_run) {
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(CAM_3A_BACKSTOP_MS));
+        if (!tasks_run) {
+            break;
+        }
+        cam_lock_take();
+        if (started && !returning && native.have_ae && native.have_awb) {
+            const uint64_t start = fx1_mtime();
+            native_worker();
+            ++worker_runs;
+            worker_ticks += fx1_mtime() - start;
+        }
+        cam_lock_give();
+    }
+    cam_task_exit(CAM_TASK_3A);
 }
 
 static void wait_ingress_ready(void) {
@@ -384,13 +498,23 @@ static bool finish_return(void) {
     }
     started = false;
     uart_service = 0;
+    taskENTER_CRITICAL();
     ready_slot = CAM_NO_SLOT;
+    taskEXIT_CRITICAL();
     returning = false;
     return true;
 }
 
-/* Drain every slot, then soft-reset so that the resident firmware reprograms the ISP from scratch. */
+/* Stop the producer before cutting the receiver (FX1_MIPI_ISP_UART stop()), drain every slot, then soft-reset
+ * so that the resident firmware reprograms the ISP from scratch. */
 static bool stop(void) {
+    if (sensor_streaming) {
+        if (!imx274_stream_off()) {
+            return false;
+        }
+        sensor_streaming = false;
+    }
+    cam_mipi_stop();
     if (returning) {
         return finish_return();
     }
@@ -403,7 +527,9 @@ static bool stop(void) {
         reg_write(R(COMMON_CTRL), M(COMMON_CTRL_SOFT_RST));
         return finish_return();
     }
+    taskENTER_CRITICAL();
     ready_slot = CAM_NO_SLOT;
+    taskEXIT_CRITICAL();
     (void)ops->stop(&work.backend);
     uint32_t t = cycles();
     do {
@@ -425,8 +551,92 @@ static bool stop(void) {
     return false;
 }
 
-cam_status_t cam_open(void) {
+static cam_status_t cam_start(void);
+
+/* Receiver set-up and start, sensor stream on, HS clock and four lanes (FX1_MIPI_ISP_UART start_pipeline). */
+static cam_status_t cam_link_up(const sensor_io_t *io) {
+    (void)io;
+    if (!cam_mipi_configure(pump)) {
+        record_fault(0xFD03u);
+        return CAM_E_MIPI;
+    }
+    cam_mipi_start();
+    sensor_streaming = true; /* a partial sequence must be stopped too */
+    if (!imx274_stream_on()) {
+        record_fault(0xFD05u);
+        return CAM_E_SENSOR;
+    }
+    if (!cam_mipi_confirm(CAM_LINK_TIMEOUT_MS, pump)) {
+        record_fault(0xFD06u);
+        return CAM_E_MIPI;
+    }
+    return CAM_OK;
+}
+
+/* Frames reach the ISP: the receiver dropped fewer than CAM_LINK_CHECK_DROPS of the frames of CAM_LINK_CHECK_MS. */
+static bool cam_link_healthy(void) {
+    cam_mipi_stats_t before;
+    cam_mipi_stats_t after;
+    cam_mipi_get_stats(&before);
+    const uint64_t start = fx1_mtime();
+    while (fx1_mtime() - start < (uint64_t)CAM_LINK_CHECK_MS * (FX1_MTIME_HZ / 1000u)) {
+        pump();
+    }
+    cam_mipi_get_stats(&after);
+    return after.drops - before.drops < CAM_LINK_CHECK_DROPS;
+}
+
+cam_status_t cam_open(const cam_config_t *config) {
+    if (config == NULL) {
+        return CAM_E_RTOS;
+    }
+    if (cam_lock == NULL) {
+        cam_lock = xSemaphoreCreateRecursiveMutex();
+        frame_sem = xSemaphoreCreateBinary();
+    }
+    if (cam_lock == NULL || frame_sem == NULL) {
+        return CAM_E_RTOS;
+    }
+    cam_lock_take();
+    const cam_status_t status = cam_start();
+    cam_lock_give();
+    if (status != CAM_OK) {
+        return status;
+    }
+    tasks_run = true;
+    tasks_alive = CAM_TASK_ISP | CAM_TASK_3A;
+    if (xTaskCreate(cam_3a_task, "cam_3a", CAM_3A_STACK_WORDS, NULL, config->aaa_priority, &aaa_task) != pdPASS) {
+        tasks_alive = 0U;
+        tasks_run = false;
+        return CAM_E_RTOS;
+    }
+    if (xTaskCreate(cam_isp_task, "cam_isp", CAM_ISP_STACK_WORDS, NULL, config->isp_priority, &isp_task) != pdPASS) {
+        tasks_alive = CAM_TASK_3A;
+        tasks_run = false;
+        xTaskNotifyGive(aaa_task);
+        return CAM_E_RTOS;
+    }
+    return CAM_OK;
+}
+
+/* The live start-up sequence of FX1_MIPI_ISP_UART (start_pipeline, MIPI_KEEP_RESIDENT=0) with the ISP owner of
+ * FX1_ISP_FPGA_UART on CH0, under cam_lock: sensor reset and Mode 3 tables (stream off), ISP takeover and session,
+ * receiver set-up and start, sensor stream on, link confirmation, first exposure. */
+static cam_status_t cam_start(void) {
     version = reg_read(R(COMMON_VER_ID));
+    if (cam_mipi_version() != CAM_MIPI_IP_VERSION) {
+        record_fault(0xFD01u);
+        return CAM_E_MIPI;
+    }
+    sensor_io_t io = {.read = sensor_mmio_read,
+                      .write = sensor_mmio_write,
+                      .cycles = sensor_cycles,
+                      .frame = sensor_frame,
+                      .cpu_hz = CPU_HZ};
+    if (!imx274_prepare(&io)) {
+        record_fault(0xFD02u);
+        return CAM_E_SENSOR;
+    }
     fpga_profile(&work.profile);
     if (!native_init(&native.algorithm, &work.profile)) {
         return CAM_E_PROFILE;
@@ -488,12 +698,27 @@ cam_status_t cam_open(void) {
     if (fault) {
         return CAM_E_INGRESS;
     }
-    sensor_io_t io = {.read = sensor_mmio_read,
-                      .write = sensor_mmio_write,
-                      .cycles = sensor_cycles,
-                      .frame = sensor_frame,
-                      .service = sensor_service,
-                      .cpu_hz = CPU_HZ};
+    for (uint32_t attempt = 1U;; ++attempt) {
+        const cam_status_t link = cam_link_up(&io);
+        if (link != CAM_OK) {
+            return link;
+        }
+        if (cam_link_healthy() || attempt >= CAM_LINK_ATTEMPTS) {
+            break;
+        }
+        ++link_restarts; /* the receiver drops every frame: sensor and receiver again */
+        if (!imx274_stream_off()) {
+            record_fault(0xFD07u);
+            return CAM_E_SENSOR;
+        }
+        sensor_streaming = false;
+        cam_mipi_stop();
+        if (!imx274_prepare(&io)) {
+            record_fault(0xFD02u);
+            return CAM_E_SENSOR;
+        }
+    }
+    io.service = sensor_service;
     if (!native_sensor_boot(&io)) {
         record_fault(0xFC10u);
         return CAM_E_SENSOR;
@@ -502,6 +727,10 @@ cam_status_t cam_open(void) {
 }
 
 void cam_dump(void) {
+    if (cam_lock != NULL) {
+        cam_lock_take();
+    }
+
     static const struct {
         const char *name;
         uint32_t offset;
@@ -543,43 +772,77 @@ void cam_dump(void) {
     log_hex("NATIVE FRAMING_GUARD", native.framing_guard_valid);
     log_hex("NATIVE FRAMING_FENCE", native.framing_fence);
     native_status();
+    if (cam_lock != NULL) {
+        cam_lock_give();
+    }
 }
 
 void cam_close(void) {
-    for (unsigned attempt = 0; attempt < 3U; ++attempt) {
-        if (stop()) {
-            return;
-        }
-    }
-}
-
-void cam_service(void) {
-    const uint64_t start = fx1_mtime();
-    if (start - service_last < (uint64_t)CAM_SERVICE_PERIOD_MS * (FX1_MTIME_HZ / 1000u)) {
+    if (cam_lock == NULL) {
         return;
     }
-    service_last = start;
-    pump();
-    service_ticks += fx1_mtime() - start;
+    tasks_run = false;
+    if (aaa_task != NULL) {
+        xTaskNotifyGive(aaa_task);
+    }
+    if (isp_task != NULL) {
+        xTaskNotifyGive(isp_task);
+    }
+    const TickType_t start = xTaskGetTickCount();
+    while (tasks_alive != 0U && xTaskGetTickCount() - start < pdMS_TO_TICKS(CAM_STOP_WAIT_MS)) {
+        vTaskDelay(1);
+    }
+    isp_task = NULL;
+    aaa_task = NULL;
+    cam_lock_take();
+    for (unsigned attempt = 0; attempt < 3U; ++attempt) {
+        if (stop()) {
+            break;
+        }
+    }
+    cam_lock_give();
 }
 
-int cam_take(uint32_t *slot, uint32_t *base) {
-    if (ready_slot == CAM_NO_SLOT) {
+/* Newest ready frame to the caller, if any. */
+static int cam_take(uint32_t *slot, uint32_t *base) {
+    taskENTER_CRITICAL();
+    const uint32_t ready = ready_slot;
+    if (ready != CAM_NO_SLOT) {
+        ready_slot = CAM_NO_SLOT; /* with the application until cam_release() */
+        if (taken == 0u) {
+            pump_gap_max = 0u; /* steady state from the first hand-off */
+        }
+        ++taken;
+    }
+    taskEXIT_CRITICAL();
+    if (ready == CAM_NO_SLOT) {
         return 0;
     }
-    if (taken == 0u) {
-        pump_gap_max = 0u; /* steady state from the first hand-off */
-    }
-    *slot = ready_slot;
-    *base = cam_buffer_base(ready_slot);
-    ready_slot = CAM_NO_SLOT; /* with the application until cam_release() */
-    ++taken;
+    *slot = ready;
+    *base = cam_buffer_base(ready);
     return 1;
+}
+
+int cam_wait_frame(uint32_t timeout_ms, uint32_t *slot, uint32_t *base) {
+    const TickType_t start = xTaskGetTickCount();
+    const TickType_t limit = pdMS_TO_TICKS(timeout_ms);
+    for (;;) {
+        if (cam_take(slot, base)) {
+            return 1;
+        }
+        const TickType_t elapsed = xTaskGetTickCount() - start;
+        if (elapsed >= limit || frame_sem == NULL) {
+            return 0;
+        }
+        (void)xSemaphoreTake(frame_sem, limit - elapsed);
+    }
 }
 
 void cam_release(uint32_t slot) {
     if (slot < CAM_BUFFERS) {
+        taskENTER_CRITICAL();
         spare |= 1u << slot;
+        taskEXIT_CRITICAL();
     }
 }
 
@@ -603,8 +866,19 @@ void cam_get_stats(cam_stats_t *stats) {
     stats->short_lines = short_lines;
     stats->damaged = damaged;
     stats->pump_gap_max_ms = pump_gap_max;
+    stats->polls = polls;
+    stats->irqs = irqs;
     stats->service_ms = (uint32_t)(service_ticks / (FX1_MTIME_HZ / 1000u));
     stats->worker_ms = (uint32_t)(worker_ticks / (FX1_MTIME_HZ / 1000u));
+    stats->worker_runs = worker_runs;
+    cam_mipi_stats_t mipi;
+    cam_mipi_get_stats(&mipi);
+    stats->csi_frames = mipi.frames;
+    stats->csi_drops = mipi.drops;
+    stats->csi_crc_errors = mipi.crc_errors;
+    stats->csi_ecc_errors = mipi.ecc_errors;
+    stats->csi_lane_aborts = mipi.lane_aborts;
+    stats->link_restarts = link_restarts;
     stats->lsc_sel_at_takeover = seen_lsc_sel;
     stats->selected = native.selected;
 }
@@ -616,14 +890,18 @@ const char *cam_status_name(cam_status_t status) {
         case CAM_E_PROFILE:
             return "IQ profile or 3A package rejected";
         case CAM_E_REVISION:
-            return "not FOX ISP v1.07 / TUNE revision";
+            return "not the FOX ISP / TUNE revision of the register map (v1.08)";
         case CAM_E_TAKEOVER:
             return "ISP takeover (recovery, sticky errors)";
         case CAM_E_BACKEND:
             return "ISP session backend init/claim/begin";
         case CAM_E_INGRESS:
             return "no ISP input frame in 2 s (sensor/CSI not streaming)";
+        case CAM_E_SENSOR:
+            return "IMX274 reset/tables, stream on, timing contract or first exposure write";
+        case CAM_E_MIPI:
+            return "FOX CSI-2 receiver: IP version, reset, or no HS clock / 4 lanes in 2 s";
         default:
-            return "IMX274 timing contract / exposure write";
+            return "FreeRTOS mutex/semaphore/task/interrupt";
     }
 }

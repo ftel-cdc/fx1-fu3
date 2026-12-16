@@ -8,7 +8,13 @@ endif()
 include(${CMAKE_BINARY_DIR}/config/sdkconfig.cmake)
 include(${NEON_MDF_PATH}/cmake/neon_net.cmake)
 include(${NEON_MDF_PATH}/cmake/neon_rtp.cmake)
-neon_mdf_add_net()                       # CONFIG_NEON_MDF_NET_NO_SYS=y: bare metal (no interrupt on this image)
+if(CONFIG_NEON_MDF_NET_NO_SYS)
+  message(FATAL_ERROR "NET_CAM_STREAM runs on FreeRTOS: CONFIG_NEON_MDF_NET_NO_SYS must be n")
+endif()
+# FreeRTOS: FU3 timer tick, FU3 PLIC (MAC, ISP); tcpip thread of neon_net.
+include(${NEON_MDF_PATH}/cmake/freertos.cmake)
+neon_mdf_add_freertos(${NEON_MDF_TARGET} ${CMAKE_CURRENT_SOURCE_DIR}/Inc)
+neon_mdf_add_net()
 target_include_directories(neon_mdf_lwip PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Inc)
 neon_mdf_add_rtp()
 
@@ -19,6 +25,9 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 # 3A mapping, IMX274 exposure writer, IQ profile (iq_tables.h generated from its config/profile.csrw),
 # tuning binaries, the FX1 ISP session backend and the 3A/IQ archives of neon_camera_runtime.
 set(ISP_APP ${CMAKE_CURRENT_SOURCE_DIR}/../FX1_ISP_FPGA_UART)
+# Live FOX MIPI start-up of examples/FX1_MIPI_ISP_UART: IMX274 reset and Mode 3 tables (imx274_init.c); its
+# receiver set-up is cam_mipi.c here.
+set(MIPI_APP ${CMAKE_CURRENT_SOURCE_DIR}/../FX1_MIPI_ISP_UART)
 set(ISP_DRV ${NEON_MDF_PATH}/components/driver/isp/platform/fx1)
 set(ISP_3A ${NEON_MDF_PATH}/components/neon_camera_runtime/algorithms/isp_3a)
 set(ISP_GENERATED ${CMAKE_CURRENT_BINARY_DIR}/generated)
@@ -30,17 +39,19 @@ add_custom_command(OUTPUT ${ISP_GENERATED}/iq_tables.h
   DEPENDS ${ISP_APP}/tools/generate_iq.py ${ISP_APP}/config/profile.csrw
   VERBATIM)
 
-neon_mdf_add_executable(net_cam_stream Src/main.c Src/cam_isp.c Src/isp_port.c Src/cam_log.c
+neon_mdf_add_executable(net_cam_stream Src/main.c Src/cam_isp.c Src/cam_mipi.c Src/cam_tx.c Src/isp_port.c
+  Src/cam_log.c
   ${ISP_APP}/src/native.c ${ISP_APP}/src/imx274_control.c ${ISP_APP}/src/profile.c ${ISP_APP}/src/native_bins.S
+  ${MIPI_APP}/src/imx274_init.c
   ${ISP_DRV}/fx1_isp_backend.c ${ISP_DRV}/fx1_isp_irq.c ${ISP_DRV}/fx1_isp_profile_txn.c ${ISP_DRV}/fx1_isp_stats.c
   ${ISP_DRV}/fx1_isp_iq_loader.c ${ISP_DRV}/fx1_isp_iq_tables.c
   ${ISP_GENERATED}/iq_tables.h)
 target_include_directories(net_cam_stream PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Inc ${ISP_APP}/src ${ISP_GENERATED}
-  ${ISP_3A}/include ${NEON_MDF_PATH}/components/driver)
+  ${ISP_3A}/include ${NEON_MDF_PATH}/components/driver ${MIPI_APP}/src) # MIPI_APP last: port.h of ISP_APP
 target_compile_definitions(net_cam_stream PRIVATE IMX274_TIMING_MODE=0)
 # .incbin paths of native_bins.S are relative to the ISP example directory.
 set_source_files_properties(${ISP_APP}/src/native_bins.S PROPERTIES COMPILE_OPTIONS "-Wa,-I${ISP_APP}")
-target_link_libraries(net_cam_stream PRIVATE neon_mdf::rtp neon_mdf::net
+target_link_libraries(net_cam_stream PRIVATE neon_mdf::rtp neon_mdf::net neon_mdf::freertos
   -Wl,--start-group ${ISP_3A}/lib/fx1/libisp_sdk.a ${ISP_3A}/lib/fx1/libisp_3a.a ${ISP_3A}/lib/fx1/libisp_iq.a
   -Wl,--end-group)
 target_compile_options(net_cam_stream PRIVATE -Wall -Wextra)

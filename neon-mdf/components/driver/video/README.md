@@ -50,9 +50,14 @@ include any `h264enc` header.
   the reference area (3 frames, in the configuration), and the recommended output buffer (4 frames
   + 1 KiB WA3 slack). Input frames 16-byte aligned, reference 16-byte, output 4-byte (4 KiB / 4 KiB
   / 64 bytes recommended). Keep nothing live right after an output buffer (WA3).
-- **Blocking**: polled (no encoder interrupt is routed on FX1). `encode_frame` waits up to
-  `timeout_ms` (default 2 s); `yield_callback` (e.g. `vTaskDelay`) is called between register polls.
-  One task owns the handle; nothing is ISR-safe.
+- **Blocking**: polled by default. `encode_frame` waits up to `timeout_ms` (default 2 s);
+  `yield_callback` (e.g. `vTaskDelay`) is called between register polls. Where the image routes the
+  encoder interrupt (FX1 FPGA camera Profile 1, PLIC source 5), `irq_arm` + `irq_wait` (both set)
+  switch the wait to SCON.GIE: the task sleeps in `irq_wait` (e.g. `ulTaskNotifyTake`) and the
+  caller's PLIC handler reads STAT (offset 0x04, acknowledges the level line, SISLAB HW spec 4.4)
+  and wakes it; the driver reads STAT again afterwards. One task owns the handle; nothing is
+  ISR-safe. `neon_video_enc_start()` clears the reference area with the CPU (1920x1072 about
+  1.6 s on the FPGA): run it at a background priority (examples/NET_CAM_H264).
 - **Decoder**: `neon_video_dec_*` has the same handle pattern (`init`, `set_config`, `start`,
   `decode_frame`, `stop`, `deinit`) but no FX1 platform has a decoder: every call returns
   `NEON_NOT_SUPPORTED` and `neon_video_dec_get_state()` returns `NEON_VIDEO_DEC_STATE_RESET`.
@@ -120,7 +125,7 @@ With B frames (`gop_m` > 2) the display order differs from the encode order: the
 | `enc_get_default_config` | `h264enc_cfg_init(1920, 1080)` + fps 30, 65535 frames per sequence |
 | `enc_calculate_buffers` | `h264enc_frame_bytes`, `_cmb_stride`, `_refm_bytes`, `_nal_cap_bytes`, `h264enc_wa1_hold_bytes` |
 | `enc_init` | `h264enc_hal_neon_fx1_init(reg_base, dma_base)` + `h264enc_init` |
-| `enc_set_config` | config -> `struct h264enc_cfg` (`crop_bottom / 2`, `H264ENC_DFCON(enable, alpha, beta)`, `timeout_ms * 1000`, `use_irq = 0`), `h264enc_hal_neon_fx1_add_region(reference)`, `_set_yield`, `h264enc_config` |
+| `enc_set_config` | config -> `struct h264enc_cfg` (`crop_bottom / 2`, `H264ENC_DFCON(enable, alpha, beta)`, `timeout_ms * 1000`, `use_irq` = both `irq_arm`/`irq_wait` set), `h264enc_hal_neon_fx1_add_region(reference)`, `_set_yield`, `_set_irq`, `h264enc_config` |
 | `enc_register_callback` | emit function of `h264enc_wa1_init` |
 | `enc_start` | `h264enc_start(dma(reference_addr))` (WA2 reset inside) + `h264enc_wa1_init(hold, H264ENC_WA1_F_DEFAULT)` |
 | `enc_get_next_frame` | `h264enc_next_frame` |
@@ -169,7 +174,7 @@ One file pair added, nothing edited:
 
 | File | Why |
 |---|---|
-| `encode/h264enc_hal_neon_fx1.[ch]` | The SDK's `h264enc_hal_fx1.c` targets the FX1 FPGA H.264 firmware: fixed SYSRAM `0x1000_0000` and DDR4 `0x8000_0000..0xFFFF_EFFF` windows, a DDR status page at `0xFFFF_F000`, `mcycle` at a fixed 100 MHz and busy waits. On the Neon BSP the time base is `fx1_mtime()` at `FX1_MTIME_HZ` (CLINT 20 MHz on the VP, `mcycle` 100 MHz on `FX1_FPGA`), the memory map differs (VP DDR `0x8000_0000..0x9FFF_FFFF`, no status page) and a FreeRTOS task should sleep between register polls. The new HAL takes the register window, the CPU address of DMA address 0 and up to 4 DMA regions as parameters, uses `fx1_mtime()`, calls an optional yield hook from `delay_us()` and uses `fx1_mb()` as barrier. Polled, no interrupt (none is routed on the FPGA images). |
+| `encode/h264enc_hal_neon_fx1.[ch]` | The SDK's `h264enc_hal_fx1.c` targets the FX1 FPGA H.264 firmware: fixed SYSRAM `0x1000_0000` and DDR4 `0x8000_0000..0xFFFF_EFFF` windows, a DDR status page at `0xFFFF_F000`, `mcycle` at a fixed 100 MHz and busy waits. On the Neon BSP the time base is `fx1_mtime()` at `FX1_MTIME_HZ` (CLINT 20 MHz on the VP, `mcycle` 100 MHz on `FX1_FPGA`), the memory map differs (VP DDR `0x8000_0000..0x9FFF_FFFF`, no status page) and a FreeRTOS task should sleep between register polls. The new HAL takes the register window, the CPU address of DMA address 0 and up to 4 DMA regions as parameters, uses `fx1_mtime()`, calls an optional yield hook from `delay_us()` and uses `fx1_mb()` as barrier. Polled by default; `h264enc_hal_neon_fx1_set_irq()` installs the caller's interrupt hooks (`neon_video_enc_config_t.irq_arm/irq_wait`) on an image that routes the encoder interrupt (FX1 FPGA camera Profile 1: PLIC source 5; the caller's handler reads STAT to lower the level line, examples/NET_CAM_H264). |
 
 ## Build
 

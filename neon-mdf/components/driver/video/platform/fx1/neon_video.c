@@ -7,7 +7,8 @@
  * Every encoder call maps onto h264enc (see video/README.md for the table):
  *   init           h264enc_hal_neon_fx1_init() + h264enc_init()
  *   set_config     neon_video_enc_config_t -> struct h264enc_cfg, h264enc_hal_neon_fx1_add_region() for the
- *                  reference area, h264enc_hal_neon_fx1_set_yield(), h264enc_config()
+ *                  reference area, h264enc_hal_neon_fx1_set_yield(), h264enc_hal_neon_fx1_set_irq(),
+ *                  h264enc_config()
  *   start          h264enc_wa1_init() (with a callback) + h264enc_start()
  *   get_next_frame h264enc_next_frame(); get_frame_type h264enc_frame_type()
  *   encode_frame   h264enc_next_frame() for the final flag, fx1_dma_prepare(), h264enc_encode_frame(),
@@ -281,6 +282,11 @@ neon_status_t neon_video_enc_set_config(neon_video_enc_handle_t *henc, const neo
         return video_enc_fail(henc, NEON_ERROR, NEON_VIDEO_ERROR_INTERNAL);
     }
     h264enc_hal_neon_fx1_set_yield(&context->neon, config->yield_callback, config->yield_context);
+    if (h264enc_hal_neon_fx1_set_irq(&context->hal, &context->neon, config->irq_arm, config->irq_wait,
+                                     config->irq_context) != 0) {
+        context->configured = 0U;
+        return video_enc_fail(henc, NEON_INVALID_PARAM, NEON_VIDEO_ERROR_PARAM);
+    }
 
     result = h264enc_config(&context->encoder, &cfg);
     if (result != H264ENC_OK) {
@@ -740,7 +746,8 @@ static neon_status_t video_enc_map_config(const neon_video_enc_config_t *config,
     cfg->gop_n = config->gop_n;
     cfg->frames = config->sequence_frames;
     cfg->dfcon = H264ENC_DFCON(config->deblocking_enable, config->deblocking_alpha, config->deblocking_beta);
-    cfg->use_irq = 0U;                                       /* No encoder interrupt is routed on FX1. */
+    /* Completion interrupt when the caller gives both hooks (the image routes it), else STAT polling. */
+    cfg->use_irq = (config->irq_arm != NULL && config->irq_wait != NULL) ? 1U : 0U;
     cfg->timeout_us = config->timeout_ms * VIDEO_US_PER_MS; /* 0: the h264enc default (2 s). */
     cfg->slice_qp_delta = 0U;
     return (h264enc_cfg_check(cfg) == H264ENC_CFG_OK) ? NEON_OK : NEON_INVALID_PARAM;

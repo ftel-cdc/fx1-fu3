@@ -1,8 +1,9 @@
 /**
  * @file    isp_port.c
- * @brief   NET_CAM_STREAM / NET_CAM_H264: the console helpers examples/FX1_ISP_FPGA_UART/src/port.h declares (text, hex, log_hex,
- *          uart_put, uart_service), on the BSP console. The rest of that example's port.c (memset/memcpy/strcmp/
- *          memcmp, ISP device claim) comes from the BSP (fx1_libc.c) and neon_isp_claim.c here.
+ * @brief   NET_CAM_STREAM / NET_CAM_H264: the console helpers examples/FX1_ISP_FPGA_UART/src/port.h declares
+ *          (text, dec, hex, log_hex, uart_put, uart_service), on the BSP console. Called with cam_isp.c's owner lock
+ *          held (cam_dump, the 3A worker), so uart_service may poll the ISP. The rest of that example's port.c
+ *          (memset/memcpy/strcmp/memcmp, ISP device claim) comes from the BSP (fx1_libc.c) and neon_isp_claim.c.
  */
 #include "port.h"
 #include "fx1_fw.h"
@@ -20,6 +21,18 @@ void uart_put(uint8_t c) {
 void text(const char *s) {
     while (*s) {
         uart_put((uint8_t)*s++);
+    }
+}
+
+void dec(uint32_t v) {
+    char digits[10];
+    unsigned count = 0u;
+    do {
+        digits[count++] = (char)('0' + v % 10u);
+        v /= 10u;
+    } while (v != 0u);
+    while (count != 0u) {
+        uart_put((uint8_t)digits[--count]);
     }
 }
 

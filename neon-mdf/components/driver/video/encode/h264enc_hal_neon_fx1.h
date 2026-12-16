@@ -2,7 +2,7 @@
  * h264enc_hal_neon_fx1.h - HAL for FX1 under Neon MDF (fx1-fu3: targets FX1,
  * FX1_VP and FX1_FPGA, FreeRTOS or bare metal).
  *
- * Same contract as h264enc_hal_fx1.c (polled, no interrupt), adapted to the
+ * Same contract as h264enc_hal_fx1.c (polled, optional interrupt hooks), adapted to the
  * Neon FX1 BSP instead of the FX1 FPGA H.264 firmware environment:
  *   - time base: fx1_mtime() at FX1_MTIME_HZ (CLINT 20 MHz on the VP, mcycle
  *     100 MHz on FX1_FPGA) instead of mcycle at a fixed 100 MHz;
@@ -40,6 +40,10 @@ extern "C" {
  * least one tick). us = 0: between register polls, yield briefly. */
 typedef void (*h264enc_neon_fx1_yield_fn)(void *ctx, uint32_t us);
 
+/* Encoder interrupt hooks (h264enc_hal irq_arm / irq_wait contract). */
+typedef int (*h264enc_neon_fx1_irq_arm_fn)(void *ctx);
+typedef int (*h264enc_neon_fx1_irq_wait_fn)(void *ctx, uint32_t timeout_us);
+
 struct h264enc_hal_neon_fx1_region {
     uint32_t base;      /* CPU address */
     uint32_t bytes;
@@ -54,6 +58,9 @@ struct h264enc_hal_neon_fx1 {
     struct h264enc_hal_neon_fx1_region region[H264ENC_NEON_FX1_MAX_REGIONS];
     h264enc_neon_fx1_yield_fn yield;
     void *yield_ctx;
+    h264enc_neon_fx1_irq_arm_fn irq_arm;
+    h264enc_neon_fx1_irq_wait_fn irq_wait;
+    void *irq_ctx;
 };
 
 /* Fills hal (ops + ctx = nf). reg_base: encoder register window (must be
@@ -70,6 +77,12 @@ int h264enc_hal_neon_fx1_add_region(struct h264enc_hal_neon_fx1 *nf, uint32_t ba
 /* Installs the wait hook (NULL: busy-wait). */
 void h264enc_hal_neon_fx1_set_yield(struct h264enc_hal_neon_fx1 *nf, h264enc_neon_fx1_yield_fn yield,
                                     void *yield_ctx);
+
+/* Installs the encoder interrupt hooks into hal (both non-NULL), or removes them (both NULL: polled).
+ * The caller's PLIC handler reads STAT to lower the level line and wakes irq_wait. Returns 0, or -1 when
+ * only one hook is given. */
+int h264enc_hal_neon_fx1_set_irq(struct h264enc_hal *hal, struct h264enc_hal_neon_fx1 *nf,
+                                 h264enc_neon_fx1_irq_arm_fn arm, h264enc_neon_fx1_irq_wait_fn wait, void *irq_ctx);
 
 /* Address conversions for buffers inside the accepted regions. */
 static inline uint32_t h264enc_hal_neon_fx1_dma(const struct h264enc_hal_neon_fx1 *nf, uint32_t cpu)

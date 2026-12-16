@@ -91,8 +91,12 @@ function(neon_mdf_add_freertos TARGET_NAME CONFIG_DIR)
     target_include_directories(freertos_config INTERFACE
       ${NEON_MDF_PATH}/rtos/include
       ${NEON_MDF_PATH}/arch/RISCV/Device/FTEL/FX1/Include)
+    # The BSP's platform macros (FX1_PLATFORM_FPGA, FX1_FPGA_PROFILE_CAMERA, ...) also for port.c/portASM.S,
+    # which do not link the device: FreeRTOSConfig.h must see the same memory map (tick source, CLINT or not)
+    # in the kernel as in the application.
     target_compile_definitions(freertos_config INTERFACE
-      NEON_MDF_FREERTOS_ARCH_RISCV=1 NEON_MDF_FREERTOS_HAS_FPU=${_fx1_freertos_fpu})
+      NEON_MDF_FREERTOS_ARCH_RISCV=1 NEON_MDF_FREERTOS_HAS_FPU=${_fx1_freertos_fpu}
+      $<TARGET_PROPERTY:${NEON_MDF_DEVICE_TARGET},INTERFACE_COMPILE_DEFINITIONS>)
   endif()
 
   set(FREERTOS_PORT ${_freertos_port} CACHE STRING "" FORCE)

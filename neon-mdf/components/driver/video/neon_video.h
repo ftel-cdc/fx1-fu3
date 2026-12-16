@@ -22,9 +22,11 @@
  * Addresses are 32-bit CPU addresses. The backend converts them to encoder DMA addresses
  * (NEON_VIDEO_ENC0_DMA_BASE) and does the fx1_dma_prepare()/fx1_dma_complete() calls for the input and
  * output buffers of each frame.
- * @note The encoder is polled (no interrupt is routed on the FX1 images). Every call is for task context
- * and blocks at most for the configured per-frame timeout; a yield callback lets a FreeRTOS task sleep
- * between register polls. One task owns a handle; calls are not ISR-safe.
+ * @note The encoder is polled by default. Every call is for task context and blocks at most for the
+ * configured per-frame timeout; a yield callback lets a FreeRTOS task sleep between register polls. On an
+ * image that routes the encoder interrupt (FX1 FPGA camera Profile 1: PLIC source FX1_FPGA_IRQ_H264) the
+ * irq_arm/irq_wait callbacks let the task sleep until the frame is done instead. One task owns a handle;
+ * calls are not ISR-safe.
  */
 
 #ifndef __NEON_VIDEO_H__
@@ -139,6 +141,22 @@ typedef neon_status_t (*neon_video_enc_output_callback_t)(void *context, const u
  */
 typedef void (*neon_video_enc_yield_callback_t)(void *context, uint32_t delay_us);
 
+/**
+ * @brief Encoder interrupt, arm: let the next completion interrupt reach the waiting task (e.g. clear a
+ *        stale task notification). Called before each activation and again after an early wake-up.
+ * @return 0, or a negative value (the frame then fails with NEON_VIDEO_ERROR_INTERNAL).
+ * @details The caller's PLIC handler acknowledges the encoder by reading STAT (offset 0x04; reading STAT or
+ *          STM_LEN lowers the level line, SISLAB HW spec 4.4) before the PLIC completion, then wakes the task.
+ *          The status bits stay readable: the driver reads STAT again after every wake-up.
+ */
+typedef int (*neon_video_enc_irq_arm_callback_t)(void *context);
+
+/**
+ * @brief Encoder interrupt, wait: sleep until the interrupt fired or timeout_us passed.
+ * @return 1 when the interrupt fired, 0 on timeout, a negative value on error.
+ */
+typedef int (*neon_video_enc_irq_wait_callback_t)(void *context, uint32_t timeout_us);
+
 typedef struct {
     neon_video_codec_t codec;          /* NEON_VIDEO_CODEC_H264. */
     uint32_t width;                    /* Coded width in pixels: multiple of 16, 48..2032. */
@@ -171,6 +189,11 @@ typedef struct {
     uint32_t hold_size_bytes;
     neon_video_enc_yield_callback_t yield_callback; /* NULL: busy-wait between register polls. */
     void *yield_context;
+    /* Completion interrupt (SCON.GIE): both set = wait with irq_wait instead of polling STAT; both NULL =
+     * poll (default). Only on an image that routes the encoder interrupt to the CPU. */
+    neon_video_enc_irq_arm_callback_t irq_arm;
+    neon_video_enc_irq_wait_callback_t irq_wait;
+    void *irq_context;
 } neon_video_enc_config_t;
 
 /** Buffer sizes of a configuration, from neon_video_enc_calculate_buffers(). */

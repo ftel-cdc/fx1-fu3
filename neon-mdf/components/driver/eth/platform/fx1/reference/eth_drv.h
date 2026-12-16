@@ -33,7 +33,8 @@ typedef struct eth_cfg {
     uint32_t rx_lead;               /* RX buffer offset in its slot (2 aligns the IP header) */
     uint32_t tx_lead;               /* Neon: TX frame offset in its slot (2: same alignment as an lwIP
                                        frame, so the copy goes by words; MAS 6.10.3 any offset) */
-    uint32_t coal;                  /* ETH_DMA_*_COAL */
+    uint32_t coal;                  /* ETH_DMA_RX_COAL (Neon: RX only) */
+    uint32_t tx_coal;               /* Neon: ETH_DMA_TX_COAL, {COAL_TIMER[23:8], COAL_CNT[7:0]} */
     uint32_t int_en;                /* ETH_INT_EN */
     uint32_t filt_ctrl;             /* ETH_FILT_CTRL */
     uint32_t csum_tx;               /* Neon: ETH_CSUM_TX_CFG (3: IPv4 + TCP/UDP insertion, 0: off) */

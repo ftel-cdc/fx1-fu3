@@ -20,14 +20,23 @@ config CAM_STREAM_RAW_KBPS
     help
         One raw frame is the ISP's I420 frame (1920 x 1080 x 1.5 =
         3 110 400 bytes, about 2 130 packets); the link is 100 Mbit/s.
-        On the camera image the CPU reaches about 62 Mbit/s (2.7 frames
-        per second) below a 90 Mbit/s ceiling. Bursts stay short
-        (neon_rtp_stream, 8 KiB), so the lab switch keeps up.
+        The CPU (100 MHz, no cache) limits the rate below this ceiling:
+        about 64 Mbit/s (2.8 frames per second) on the bare-metal build.
+        Bursts stay short (neon_rtp_stream, 8 KiB), so the lab switch
+        keeps up.
 
 config CAM_STREAM_RAW_INTERVAL_MS
     int "Least time between two raw frames (ms, 0: as soon as the previous one has left)"
     default 0
     range 0 60000
+
+config CAM_STREAM_ISP_IRQ
+    bool "Poll the ISP on its interrupt (CH0 output done, errors)"
+    default y
+    help
+        The cam_isp task waits for the ISP interrupt (PLIC source 4 on
+        Profile 1) and polls at most every 8 ms, with a 50 ms backstop.
+        Without it the task polls every 20 ms on the tick.
 
 config CAM_STREAM_3A_TOLERATE_SHORT_LINES
     bool "AEC/AWB keep running on frames with short input lines"

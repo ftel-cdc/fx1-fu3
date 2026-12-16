@@ -79,7 +79,7 @@
     },
     {
       "name": "FX1_FPGA_CAM",
-      "displayName": "FX1 FPGA camera image (FOX ISP + H.264 + ETH, no IRQ: bare metal, 200 KiB SYSRAM app)",
+      "displayName": "FX1 FPGA camera image Profile 1 (FOX MIPI + ISP + H.264 + ETH + crypto, PLIC + timer: FreeRTOS, 200 KiB SYSRAM app)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/FX1_FPGA_CAM",
       "cacheVariables": {
