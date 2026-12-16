@@ -215,6 +215,33 @@ int fx1_eth_probe(fx1_eth* e, fx1_eth_probe_info* info)
     return ETH_OK;
 }
 
+/* Neon: an image that ends without fx1_eth_stop() (an exit on an error path, a trap) leaves the
+ * IP released and its DMA running on the old rings, and only i_eth_rst_n restores the reset
+ * values (MAS L690). The next image's eth_init() then finds a direction not IDLE (ETH_E_STATE).
+ * Take the IP over as a stop would (both directions HALTED, every issued AXI write answered,
+ * MACs idle), then hold every block in reset: DMA_RST_N = 0 returns both directions to IDLE
+ * (Table 6-2 row 7) and is allowed only while both read HALTED (CSR row 7). The fresh device
+ * has no ring state, so nothing is drained or reclaimed. */
+static int take_over(fx1_eth* e)
+{
+    const uint32_t dma_up = ETH_CTRL_RST_N_MASK | ETH_CTRL_DMA_RST_N_MASK;
+    if ((RD(ETH_CTRL) & dma_up) != dma_up) return ETH_OK;   /* DMA held in reset: IDLE */
+    const uint32_t st_mask = ETH_DMA_TX_STAT_RUNNING_MASK | ETH_DMA_TX_STAT_HALTED_MASK |
+                             ETH_DMA_TX_STAT_IDLE_MASK | ETH_DMA_TX_STAT_SUSPENDED_MASK;
+    if ((RD(ETH_DMA_TX_STAT) & st_mask) == ETH_DMA_TX_STAT_IDLE_MASK &&
+        (RD(ETH_DMA_RX_STAT) & st_mask) == ETH_DMA_TX_STAT_IDLE_MASK)
+        return ETH_OK;                                       /* released, never started */
+    e->dev.hal = e->hal;
+    const int rc = eth_quiesce(&e->dev, 0, 5000, &e->last_stop);
+    e->last_stop_rc = rc;
+    if (rc != ETH_OK) return rc;
+    WR(ETH_DMA_TX_STAT, ETH_DMA_TX_STAT_DONE_MASK | ETH_DMA_TX_STAT_ERR_MASK);
+    WR(ETH_DMA_RX_STAT, ETH_DMA_RX_STAT_DONE_MASK | ETH_DMA_RX_STAT_ERR_MASK);
+    WR(ETH_CTRL, 0);
+    e->c.take_overs++;
+    return ETH_OK;
+}
+
 static void unmask_all(fx1_eth* e)
 {
     e->err_halted = 0;
@@ -235,6 +262,8 @@ int fx1_eth_start(fx1_eth* e)
     case FX1_ETH_STOPPING:
         return ETH_E_STATE;
     case FX1_ETH_UNINIT:
+        rc = take_over(e);
+        if (rc != ETH_OK) return rc;
 #if defined(FX1_ETH_DMA_AXI_CACHE)
         /* Platform AXI cache attributes of the DMA (fx1/fx1_platform_fpga_camera.h), before the
          * DMA reads its first descriptor; ETH_DMA_AXI_CFG resets to 0. */

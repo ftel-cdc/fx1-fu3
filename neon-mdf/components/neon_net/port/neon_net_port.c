@@ -248,13 +248,25 @@ static void port_emit_number(port_sink_t *sink, unsigned long long value, int ne
     char digits[24];
     uint32_t count = 0U;
     const char *table = spec->upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    const int is_zero = value == 0ULL;
     do {
         digits[count++] = table[value % base];
         value /= base;
     } while (value != 0ULL && count < sizeof(digits));
-    uint32_t length = count + (negative ? 1U : 0U);
+    /* C99 7.19.6.1: a precision is the minimum digit count ("%.2X" of 0x0D is "0D"), a zero
+     * value with precision 0 has no digit, and with a precision the '0' flag is ignored. */
+    uint32_t zeros = 0U;
+    int zero_flag = spec->zero;
+    if (spec->precision >= 0) {
+        zero_flag = 0;
+        if (spec->precision == 0 && is_zero) {
+            count = 0U;
+        }
+        zeros = (uint32_t)spec->precision > count ? (uint32_t)spec->precision - count : 0U;
+    }
+    uint32_t length = zeros + count + (negative ? 1U : 0U);
     uint32_t pad = spec->width > length ? spec->width - length : 0U;
-    if (!spec->left && !spec->zero) {
+    if (!spec->left && !zero_flag) {
         for (; pad > 0U; --pad) {
             port_emit(sink, ' ');
         }
@@ -262,10 +274,13 @@ static void port_emit_number(port_sink_t *sink, unsigned long long value, int ne
     if (negative) {
         port_emit(sink, '-');
     }
-    if (!spec->left && spec->zero) {
+    if (!spec->left && zero_flag) {
         for (; pad > 0U; --pad) {
             port_emit(sink, '0');
         }
+    }
+    for (; zeros > 0U; --zeros) {
+        port_emit(sink, '0');
     }
     while (count > 0U) {
         port_emit(sink, digits[--count]);

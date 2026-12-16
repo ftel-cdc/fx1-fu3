@@ -76,6 +76,7 @@ typedef struct fx1_eth_counters {
     uint32_t tx_fifo_flushes;               /* stops that flushed written-back frames not seen sent */
     uint32_t recover_timeouts;              /* HALTED not reached by a recovery: FAULTED (stays) */
     uint32_t hal_range_errors;              /* HAL refused an access outside DDR */
+    uint32_t take_overs;                    /* cold starts that halted a previous image's DMA */
 } fx1_eth_counters;
 
 typedef struct fx1_eth_hw_stats {
@@ -135,7 +136,8 @@ void fx1_eth_setup(fx1_eth* e);
  * (the MDIO block) when the IP is still held. ETH_OK, ETH_E_BUILDCFG (MAC not
  * the expected IP) or ETH_E_MDIO (no PHY). */
 int fx1_eth_probe(fx1_eth* e, fx1_eth_probe_info* info);
-/* UNINIT: cold init (MAS 9.1); STOPPED: restart (SRST, rings rebuilt);
+/* UNINIT: cold init (MAS 9.1), after halting a DMA a previous image left running
+ * (ETH_E_TIMEOUT if it does not halt); STOPPED: restart (SRST, rings rebuilt);
  * RUNNING: nothing to do (ETH_OK); FAULTED: ETH_E_STATE (recover first). */
 int fx1_eth_start(fx1_eth* e);
 /* RUNNING: drain up to drain_us, then quiesce (forced if needed) -> STOPPED,
