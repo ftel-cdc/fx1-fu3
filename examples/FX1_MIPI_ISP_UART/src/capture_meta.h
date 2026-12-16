@@ -48,27 +48,33 @@ static void capture_match(void)
    capture_meta.archive=capture_meta.recent[i];capture_meta.matched=true;return;
   }
 }
+static void capture_read_engine(unsigned e)
+{
+ neon_camera_result_t r=fx1_isp_backend_read_stats_selected(&work.backend,e,&capture_meta.scratch,capture_select,0);
+ if(r!=NEON_CAMERA_OK) {
+  if(r!=NEON_CAMERA_NO_DATA && r!=NEON_CAMERA_BUSY && r!=NEON_CAMERA_CANCELLED && r!=NEON_CAMERA_INVALID)
+   fault=0xFC00u+(uint32_t)r;
+  return;
+ }
+ if(e==0) {
+  capture_meta.aec_recent[capture_meta.aec_head++%CAPTURE_HISTORY]=capture_meta.scratch.data.aec;
+  capture_match();return;
+ }
+ const neon_isp_awb_snapshot_t *s=&capture_meta.scratch.data.awb;
+ if(!s->identity.valid || s->identity.overflow || !s->columns || !s->rows || s->columns*s->rows>CAPTURE_ZONES)return;
+ capture_awb_t *dst=&capture_meta.recent[capture_meta.head++%CAPTURE_HISTORY];
+ dst->identity=s->identity;dst->columns=s->columns;dst->rows=s->rows;dst->global=s->global;
+ memcpy(dst->zones,s->zones,s->columns*s->rows*sizeof(s->zones[0]));
+ capture_match();
+}
 static void capture_drain(void)
 {
  if(!(work.config.stats_capture_mask&2u))return;
  for(unsigned i=0;i<2;++i)for(unsigned e=0;e<2;++e) {
   if(!(work.config.stats_capture_mask&(1u<<e)))continue;
-  neon_camera_result_t r=fx1_isp_backend_read_stats_selected(&work.backend,e,&capture_meta.scratch,capture_select,0);
-  if(r!=NEON_CAMERA_OK) {
-   if(r!=NEON_CAMERA_NO_DATA && r!=NEON_CAMERA_BUSY && r!=NEON_CAMERA_CANCELLED && r!=NEON_CAMERA_INVALID)
-    fault=0xFC00u+(uint32_t)r;
-   continue;
-  }
-  if(e==0) {
-   capture_meta.aec_recent[capture_meta.aec_head++%CAPTURE_HISTORY]=capture_meta.scratch.data.aec;
-   capture_match();continue;
-  }
-  const neon_isp_awb_snapshot_t *s=&capture_meta.scratch.data.awb;
-  if(!s->identity.valid || s->identity.overflow || !s->columns || !s->rows || s->columns*s->rows>CAPTURE_ZONES)continue;
-  capture_awb_t *dst=&capture_meta.recent[capture_meta.head++%CAPTURE_HISTORY];
-  dst->identity=s->identity;dst->columns=s->columns;dst->rows=s->rows;dst->global=s->global;
-  memcpy(dst->zones,s->zones,s->columns*s->rows*sizeof(s->zones[0]));
-  capture_match();
+  capture_read_engine(e);
+  /* Complete the selected read/copy, then return DMA slots before any next engine. */
+  dma_service();
  }
 }
 /* META v2: CRC includes header and each key/value CRLF; excludes footer. */

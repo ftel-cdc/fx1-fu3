@@ -102,6 +102,53 @@ failed:
  if(!(rd(s,SR)&BUS_BUSY)) (void)enable(s);
  return r;
 }
+/* Resident-style register read: STOP after the 16-bit register address, then
+ * a dynamic START/read of one byte. Use real RX data, never a cached write. */
+sensor_result_t sensor_read_register(sensor_state_t *s,uint16_t reg,uint8_t *value)
+{
+ if(!s->configured || !value)return SENSOR_ERR_CONFIG;
+ sensor_result_t r=enable(s);if(r!=SENSOR_OK)return r;
+ /* Discard any stale FIFO bytes from an earlier failed read (FIFO depth 16). */
+ for(unsigned i=0;i<16u && !(rd(s,SR)&0x40u);++i)(void)rd(s,0x10Cu);
+ if(!(rd(s,SR)&0x40u))return SENSOR_ERR_TIMEOUT;
+ const uint32_t address_words[]={0x134u,reg>>8,0x200u|(reg&255u)};
+ const uint32_t read_words[]={0x135u,0x201u};
+ uint8_t received=0;
+ for(unsigned phase=0;phase<2u;++phase) {
+  wr(s,ISR,rd(s,ISR)&(ERRORS|BUS_NOT_BUSY));
+  uint32_t start=s->io.cycles(s->io.user);
+  unsigned count=phase?2u:3u;
+  const uint32_t *words=phase?read_words:address_words;
+  for(unsigned i=0;i<count;++i) {
+   do {
+    s->last_isr=rd(s,ISR);s->last_sr=rd(s,SR);
+    if(s->last_isr&ERRORS) {r=SENSOR_ERR_NACK;goto failed;}
+    if(!(s->last_sr&TX_FULL))break;
+    if(expired(s,start)) {r=SENSOR_ERR_TIMEOUT;goto failed;}
+   }while(true);
+   wr(s,TX,words[i]);
+  }
+  bool have_byte=false;
+  do {
+   s->last_isr=rd(s,ISR);s->last_sr=rd(s,SR);
+   if(phase && !have_byte && !(s->last_sr&0x40u)) {
+    received=(uint8_t)rd(s,0x10Cu);have_byte=true;
+   }
+   /* The final receiver NACK may set TX_ERROR (bit 1). Accept it only
+    * with an actual received byte; arbitration loss always fails. */
+   if((s->last_isr&1u) || ((s->last_isr&2u) && !have_byte)) {r=SENSOR_ERR_NACK;goto failed;}
+   if((!phase || have_byte) && (s->last_isr&BUS_NOT_BUSY) &&
+      (s->last_sr&(BUS_BUSY|TX_EMPTY))==TX_EMPTY)break;
+   if(expired(s,start)) {r=SENSOR_ERR_TIMEOUT;goto failed;}
+  }while(true);
+ }
+ *value=received;return SENSOR_OK;
+failed:
+ if((s->last_isr&1u) || (rd(s,CR)&4u))wr(s,CR,rd(s,CR)&~4u);
+ s->need_reset=true;
+ if(!(rd(s,SR)&BUS_BUSY))(void)enable(s);
+ return r;
+}
 static sensor_result_t write_serviced(sensor_state_t *s,uint16_t reg,uint8_t value)
 {
  sensor_result_t r=sensor_write_register(s,reg,value);

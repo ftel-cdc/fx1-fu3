@@ -62,7 +62,8 @@ SYS_MODE selects MIPI 1.44 Gbps; these commands do not prove physical LP-11.
 The XML SHR=6462 is retained by prepare to match the requested XML sequence;
 it exceeds VMAX=2220. Native sensor boot subsequently applies the package's
 quantized exposure/gain. REGHOLD and ACK/delayed-feedback behavior remain
-unchanged; no sensor readback or external MCLK generation is claimed.
+unchanged. Boot verifies clock mode through real I2C readback of `3A43`;
+exposure/gain feedback still uses ACK plus frame delay. External MCLK is required.
 
 Datasheet cross-check (printed page numbers):
 
@@ -78,16 +79,44 @@ Datasheet cross-check (printed page numbers):
 | SHR bounds | 8..VMAX-4 for Mode 3, p.74; XML startup value is replaced by native sensor controls |
 | PGC <=1957, DGAIN codes 0..2 | Within sensor ranges, p.45; app caps digital gain at +12 dB |
 
-VP1902 live uses the resident-style direct CSI Stream setup: IRQs and core off,
-TPG off, DMA_CONTROL=0x10, PROTOCOL_CONFIG=3, metadata DT=0x12, 1920x1080,
-Stream=2 and PHY_CONFIG=0x7D. Configure waits at most one second for an existing
-reset to finish, but never requests `dphy_rst_req` or waits for LP-11. Start
-writes Stream=3/core=1 and clears IRQ flags. Stop writes core=0/Stream=2 and
-preserves PHY_CONFIG. HS clock and four applied lanes remain mandatory after
-sensor stream-on. This board-specific path preserves xphy initialization;
-it does not establish physical link correctness or follow the MAS PHY reset
-sequence. TPG still uses the real CSI/PHY driver configure/start/confirm/stop
-path. The obsolete MIPI_CLOCK_STOP_BYPASS option has been removed.
+VP1902 live follows Resident's `BOOT WARM CONTINUOUS` two-phase sequence.
+
+Phase 1 primes the RX using Non-continuous Clock before the app starts ISP:
+
+1. Reset/prepare IMX274 in standby, loading init/resolution/timing with `3A43=01`.
+2. Disable CSI IRQs, core, Stream and TPG. Assert only `PHY_CONFIG=02` for 10 ms.
+   Never use CSI `SOFT_RESET`: byte_clk may be off and soft reset needs HS clock.
+3. Poll existing `RESET_IN_PROGRESS` (1 s timeout/UART service), then restore
+   TPG=0, DMA=10, four lanes, metadata DT=12, 1920x1080, record ID=0,
+   Stream=3, core=1 and PHY=7D; clear IRQs. Reload only data delay taps
+   `80BC812C`/`80E08104`, with a 10 us commit guard.
+4. Start the sensor (`3000=00`, `303E=02`, 7 ms, `30F4=00`). Non-continuous
+   frame gaps provide LP-11 for T_INIT. Confirm `INIT_DONE`, HS clock and four
+   applied lanes within 2 s, then log `MIPI_PHASE1_NONCONT OK`.
+
+Phase 2 switches the initialized RX to Continuous Clock without resetting it:
+
+1. Write `3000=12`, wait 100 ms, write `3A43=00`, read it back over I2C and
+   require zero (`IMX274_REG3A43=00000000`). A write/read failure or mismatch
+   blocks stream-on and reports `FAULT=FD08`; cleanup can still stop the sensor.
+2. Clear CSI IRQs only. Keep core, Stream, PHY, XPHY PLL and calibration intact.
+3. Start/configure ISP and wait for ingress readiness while the sensor is stopped.
+4. Start the sensor again, confirm the same three link conditions within 2 s,
+   and log `MIPI_PHASE2_CONTINUOUS OK`. Then enable normal native 3A processing.
+
+Standby may leave lanes LP-00/Hi-Z on VP1902, so phase 1 does not require
+`init_done` before sensor ON. Phase 2 preserves the initialization established
+by phase 1. `mipi_configure(false)` now enables the live receiver;
+`mipi_start()` then logs its state without rewriting an already running RX.
+XPHY reset, PLL and calibration registers are never written by the live path.
+Only the existing data delay taps are reloaded during phase 1. TPG and
+`MIPI_KEEP_RESIDENT=1` retain their respective driver/inherited paths.
+
+Stop puts the owned sensor in standby before cutting CSI; failed startup also
+attempts sensor standby. `hssettle` first stops the owned sensor, refuses an
+active HS clock, re-enables PHY=7D and clears IRQs. It allows `init_done=0` until
+sensor resume and link confirmation. Invalid input or a lane-disable failure
+still fails. In inherited live mode `hssettle` writes remain refused.
 
 The current D-PHY driver has no confirmed timer CSR base (OPEN K3). The build
 leaves `FX1_CSIDPHY_BASE` undefined: timer values are validated/computed, while the
@@ -102,13 +131,57 @@ interrupt implementation is needed. `tests/fx1_fw.h` is a host-only MMIO seam.
 
 ## Operation
 
-Boot defaults to Live: version -> XCLR reset/sensor prepare -> ISP ingress ready ->
-CSI direct configure without D-PHY reset -> CSI start -> sensor stream-on -> HS/lane confirmation
-(2 s deadline) -> native sensor controls. Step names and failure codes are printed.
+Boot defaults to Live: non-continuous sensor prepare -> D-PHY digital reset ->
+CSI enable -> sensor ON/phase 1 confirmation -> standby 100 ms -> Continuous
+Clock write/readback -> IRQ clear -> ISP start/ingress ready -> sensor ON/phase 2
+confirmation -> native sensor controls. Each confirmation has a 2 s deadline.
 Faults retain the command loop; `status`, `tpg`, `live` and `exit` remain available.
 
 Commands: `help`, `status`, `snap`, `dump nv12`, `dump rgb`, `dump meta`, `tpg`,
 `live`, `log on`, `log off`, `exit`.
+
+The main loop runs `dma_service()`, `native_drain()`, then `native_worker()`.
+Both capture and native drains service DMA after each enabled engine read and
+its statistics bookkeeping/copy, including empty, rejected and error results.
+Optional AF also yields before AE/AWB. `MAX_DRAIN_US` remains a total-turn
+measurement and may still exceed one frame; use `MAX_DMA_GAP_US` to measure the
+uninterrupted interval between services. A single engine read is not subdivided.
+UART (every 128 bytes), I2C and archive row-copy callbacks service DMA only;
+they never enter the 3A worker or drain its statistics. The worker pins its
+same-frame pair and candidate, servicing DMA between candidate copy/map, AE,
+AWB, IQ and sensor writes. Enabled LSC yields every 128 coefficients; disabled
+LSC skips coefficient extraction. Fresh framing events seen during those
+callbacks quarantine the candidate before sensor/profile application.
+
+CH2 release confirms W1C per bit, immediately grants FREE for cleared bits and
+retries the remaining mask on the next DMA service, excluding held slots.
+Snapshot keeps 3A paused through both archive copies and slot release, including
+cleanup on capture failure. Default live output prints FPS once per second;
+per-frame CH1/CH2 lines and detailed 3A logs require `log on`.
+
+`status` includes `MAX_DMA_GAP_US`, `MAX_MAP_US`, `MAX_AE_US`, `MAX_AWB_US`,
+`MAX_IQ_US`, `MAX_SENSOR_US`, `DMA_WAIT_FREE_EVENTS`, `EARLY_SOF_EVENTS` and
+`CH2_RELEASE_PENDING`, alongside CH1/CH2 FREE/DONE. Timers use unsigned cycle
+differences at 100 cycles/us and reset on pipeline startup. Map includes the
+candidate copy; IQ/sensor elapsed times include their nested DMA callbacks.
+Gap attribution also reports `MAX_DMA_GAP_SITE`, `MAX_DMA_GAP_FRAME`,
+`WAIT_FREE_FIRST_FRAME` and `WAIT_FREE_FIRST_SITE`. Frame fields use the app's
+CH1 output count (`APP_FRAMES`), sampled before the current poll's outputs.
+Site codes: 1=main_loop, 2=ops_poll_inside_dma, 3=native_drain, 4=worker_map, 5=worker_ae, 6=worker_awb, 7=worker_iq, 8=worker_sensor, 9=worker_apply, 10=uart_cb, 11=snap.
+A gap is attributed to the active work tag at the DMA entry that observes a new
+maximum, rather than a hardware event timestamp. Poll temporarily uses site 2
+and restores the calling work tag. The first wait-FREE site is the calling tag
+if the bit was already set before poll, otherwise site 2. `MAX_POLL_US` measures
+only backend poll; `MAX_DRAIN_US` measures the complete native drain turn,
+including the DMA services between engine reads; `MAX_APPLY_US` sums
+candidate validation/geometry and profile submission, excluding intervening DMA
+service. UART callbacks preserve their surrounding work tag. Map now yields
+at row 8; IQ also yields after frame setting, LSC setting, gamma and gain IQ.
+Error counters record newly observed assertions across pre-poll/captured/post-poll
+samples: a held sticky bit counts once until cleared; an acknowledged EARLY_SOF
+can count again on a later poll. Multiple hardware events between samples cannot
+be distinguished. There is no timing output in the DMA/3A hot path. On-board
+measurements are still needed to verify the 10–20 ms DMA service-gap target.
 
 `tpg`/`live` stop the old source and fully drain the ISP before starting a fresh
 session. TPG uses RGGB vertical bars, hblank=200 cycles and vblank=45 lines;
@@ -131,7 +204,7 @@ inspection until reconfiguration. There is no standalone `neon_csi_recover()`.
 - IQ/capture: `src/profile.c`, `native.c`, `native.h`, `native_bins.S`,
   `native_owner.inc`, `app_memory.h`, `image_layout.h`, `capture_meta.h`, `run_history.h`.
 - Tools: `tools/generate_iq.py`, `check_mipi_isp.py`, `audit_layout.py`.
-- Host tests: `tests/init_tests.c`, `check_sensor_xml.py`, `mipi_tests.c`, `fx1_fw.h`.
+- Host tests: `tests/init_tests.c`, `check_sensor_xml.py`, `mipi_tests.c`, `read_tests.c`, `native_iq_tests.c`, `dma_tests.c`, `fx1_fw.h`.
 
 Normal boot uses `MIPI_KEEP_RESIDENT ?= 0`. The optional resident handoff
 experiment, built with `MIPI_KEEP_RESIDENT=1`, preserves the

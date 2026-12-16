@@ -31,7 +31,18 @@ static uint32_t rgb_pending_frame, rgb_pending_profile;
 static bool rgb_snapshot_found;
 static bool started, want_snapshot, snapshot_found, archive_valid, returning;
 static uint32_t return_sequence;
-static bool use_tpg,sensor_streaming;
+static bool use_tpg,sensor_streaming,sensor_owned,logging;
+static uint32_t rgb_release_pending;
+static struct {
+ uint32_t last_cycle,max_dma_gap_us,wait_free_events,early_sof_events;
+ uint32_t dma_latched,stream_latched;
+ uint32_t max_dma_gap_site,max_dma_gap_frame,wait_free_first_frame,wait_free_first_site;
+ uint32_t max_poll_us,max_drain_us,max_apply_us;
+ bool have_cycle;
+} dma_metrics;
+static void dma_service(void);
+static uint32_t dma_gap_tag=1;
+static void dma_site(uint32_t site) {dma_gap_tag=site;}
 static volatile bool keep_resident=MIPI_KEEP_RESIDENT; /* Temporary live bring-up; retain normal path. */
 #define SLOT_LOG_CAP 64u
 typedef struct { uint32_t frame; uint8_t ch, slot; } slot_event_t;
@@ -43,11 +54,12 @@ static struct {
 static void mon_push(uint8_t ch,uint32_t frame,uint8_t slot)
 {
  if(ch==1u) ++mon.ch1_cnt; else ++mon.ch2_cnt;
- if(mon.head-mon.tail<SLOT_LOG_CAP)
+ if(logging && mon.head-mon.tail<SLOT_LOG_CAP)
   mon.q[mon.head++&(SLOT_LOG_CAP-1u)]=(slot_event_t){.frame=frame,.ch=ch,.slot=slot};
 }
 static void mon_emit(void)
 {
+ if(!logging) {mon.tail=mon.head;return;}
  while(mon.tail!=mon.head) {
   slot_event_t e=mon.q[mon.tail++&(SLOT_LOG_CAP-1u)];
   uint32_t addr=(e.ch==1u)?(OUTPUT_BASE+(uint32_t)e.slot*SLOT_BYTES)
@@ -95,38 +107,59 @@ static bool capture_native_metadata(void)
  capture_meta.values.status=r.status;
  return true;
 }
-static void pump(void);
+
 static uint32_t sensor_mmio_read(void *u,uint32_t o) {(void)u;return *(volatile uint32_t *)(uintptr_t)(IMX274_IIC_BASE+o);}
 static void sensor_mmio_write(void *u,uint32_t o,uint32_t v) {(void)u;*(volatile uint32_t *)(uintptr_t)(IMX274_IIC_BASE+o)=v;barrier();}
 static uint32_t sensor_cycles(void *u) {(void)u;return cycles();}
 static uint32_t sensor_frame(void *u) {(void)u;return reg_read(R(TUNE_NEXT_FRAME));}
-static void sensor_service(void *u) {(void)u;pump();}
+static void sensor_service(void *u) {(void)u;dma_service();}
 static void rgb_release(uint32_t slots)
 {
  if(!slots)return;
  reg_write(R(CH2_ODMA_BUF_DONE),slots);barrier();
- if(reg_read(R(CH2_ODMA_BUF_DONE))&slots)return;
+ uint32_t remaining=reg_read(R(CH2_ODMA_BUF_DONE))&slots;
+ uint32_t cleared=slots&~remaining;
+ rgb_release_pending=(rgb_release_pending&~slots)|remaining;
  if(!work.backend.stopping && !work.backend.faulted) {
-  barrier();reg_write(R(CH2_ODMA_BUF_FREE),slots);barrier();
+  if(cleared) {barrier();reg_write(R(CH2_ODMA_BUF_FREE),cleared);barrier();}
  }
 }
-static void pump(void)
+static void dma_service(void)
 {
  if(!started || returning) return;
- /* Never log here: pump is also called during binary UART transmission. */
- if(work.config.stats_capture_mask&4u) {
-  neon_camera_result_t r=fx1_isp_backend_read_stats_selected(&work.backend,2,&work.stats,native_accept_stats,0);
-  if(r==NEON_CAMERA_CANCELLED) {++native.fast_discard[2];r=NEON_CAMERA_NO_DATA;}
-  if(r==NEON_CAMERA_OK) ++af_reads;
-  else if(r!=NEON_CAMERA_NO_DATA && r!=NEON_CAMERA_BUSY) record_fault(0xF100u+(uint32_t)r);
+ /* Never log here: dma_service is also called during binary UART transmission. */
+ uint32_t now=cycles();
+ if(!use_tpg) {
+  if(dma_metrics.have_cycle) {
+   uint32_t us=(now-dma_metrics.last_cycle)/100u;
+   if(us>dma_metrics.max_dma_gap_us) {
+    dma_metrics.max_dma_gap_us=us;dma_metrics.max_dma_gap_site=dma_gap_tag;dma_metrics.max_dma_gap_frame=frames;
+   }
+  }
+  dma_metrics.last_cycle=now;dma_metrics.have_cycle=true;
  }
+ /* Read before backend ACK/W1C; polling cannot count events hidden between samples. */
+ uint32_t dma_before=reg_read(R(DMA_ERR)),stream_before=reg_read(R(INPUT_STREAM_ERR));
+ uint32_t caller_site=dma_gap_tag;dma_gap_tag=DMA_SITE_POLL;
+ uint32_t poll_start=cycles();
  neon_camera_result_t r=ops->poll(&work.backend,&work.observation);
+ native_max_us(&dma_metrics.max_poll_us,cycles()-poll_start);
  if(r!=NEON_CAMERA_OK && r!=NEON_CAMERA_NO_DATA && r!=NEON_CAMERA_PENDING) record_fault(0xF200u+(uint32_t)r);
  const neon_isp_session_observation_t *o=&work.observation;
+ uint32_t dma_after=reg_read(R(DMA_ERR)),stream_after=reg_read(R(INPUT_STREAM_ERR));
+ if((dma_before|o->hardware.dma_error|dma_after)&4u&~dma_metrics.dma_latched) {
+  if(!dma_metrics.wait_free_events) {
+   dma_metrics.wait_free_first_frame=frames;
+   dma_metrics.wait_free_first_site=(dma_before&4u)?caller_site:dma_gap_tag;
+  }
+  ++dma_metrics.wait_free_events;
+ }
+ if((stream_before|o->hardware.stream_error|stream_after)&2u&~dma_metrics.stream_latched)++dma_metrics.early_sof_events;
+ dma_metrics.dma_latched=dma_after&4u;dma_metrics.stream_latched=stream_after&2u;
  /* Check again after retired identities were read: a late sticky event must
   * be quarantined before running a candidate. Keep the backend's captured bits
   * as well, since poll may already have acknowledged those exact bits. */
- uint32_t framing=o->hardware.stream_error|reg_read(R(INPUT_STREAM_ERR));
+ uint32_t framing=stream_before|o->hardware.stream_error|stream_after;
  if(framing&0x1fu)native_framing_event(framing,reg_read(R(TUNE_NEXT_FRAME)));
  native_observe(o);
  last_errors=o->hardware.stream_error_seen;
@@ -152,7 +185,7 @@ static void pump(void)
     rgb_snapshot_found=true;
   } else release|=1u<<slot;
  }
- release|=work.backend.published&~held;
+ release=(release|work.backend.published)&~held;
  if(release && !work.backend.stopping) {
   r=ops->release_outputs(&work.backend,release);
   if(r!=NEON_CAMERA_OK && r!=NEON_CAMERA_BUSY) record_fault(0xF400u+(uint32_t)r);
@@ -183,24 +216,25 @@ static void pump(void)
   }
  }
  uint32_t rgb_retire=rgb_done&~rgb_held;
- for(unsigned i=0;i<4;++i)if(rgb_retire&(1u<<i))
+ for(unsigned i=0;i<4;++i)if((rgb_retire&~rgb_release_pending)&(1u<<i))
   mon_push(2u,reg_read(R(TUNE_CH2_BUF0_FRAME)+4u*i),(uint8_t)i);
- rgb_release(rgb_retire);
- if(capture_meta.collecting)capture_drain();
- capture_match();
- if(!capture_meta.collecting)native_drain();
- native_worker();
+ rgb_release((rgb_retire|rgb_release_pending)&~rgb_held);
+ dma_gap_tag=caller_site;
+}
+static void uart_dma_service(void)
+{
+ uint32_t caller=dma_gap_tag;dma_gap_tag=DMA_SITE_UART;dma_service();dma_gap_tag=caller;
 }
 static void wait_ingress_ready(void)
 {
  uint32_t t=cycles();
- while(!work.observation.hardware.ingress_ready && !fault && cycles()-t<2u*CPU_HZ)pump();
+ while(!work.observation.hardware.ingress_ready && !fault && cycles()-t<2u*CPU_HZ)dma_service();
  if(!work.observation.hardware.ingress_ready && !fault)record_fault(0xF900u);
 }
 static void status(void)
 {
  /* Freeze all pipeline diagnostics before the first UART byte. UART service
-  * may call pump(), release buffers and advance frame/ownership registers. */
+  * may call dma_service(), release buffers and advance frame/ownership registers. */
  static const struct {const char *name;uint32_t offset;} diagnostic[] = {
   {"OUTPUT_ENABLE",R(OUTPUT_ENABLE)},
   {"COMMON_STATUS",R(COMMON_STATUS)},
@@ -244,11 +278,25 @@ static void status(void)
  };
  uint32_t values[sizeof(diagnostic)/sizeof(diagnostic[0])];
  for(unsigned i=0;i<sizeof(values)/sizeof(values[0]);++i)values[i]=reg_read(diagnostic[i].offset);
- /* Read before UART output can call pump() and advance the backend. */
+ /* Read before UART output can call dma_service() and advance the backend. */
+ const native_timing_t timing=native.algorithm.timing;
+ const uint32_t max_gap=dma_metrics.max_dma_gap_us,wait_free=dma_metrics.wait_free_events,early_sof=dma_metrics.early_sof_events;
+ const uint32_t gap_site=dma_metrics.max_dma_gap_site,gap_frame=dma_metrics.max_dma_gap_frame;
+ const uint32_t first_frame=dma_metrics.wait_free_first_frame,first_site=dma_metrics.wait_free_first_site;
+ const uint32_t poll_us=dma_metrics.max_poll_us,drain_us=dma_metrics.max_drain_us,apply_us=dma_metrics.max_apply_us;
+ const uint32_t pending_rgb=rgb_release_pending;
  const uint32_t dma_error=reg_read(R(DMA_ERR));
  const uint32_t lsc_error=reg_read(R(LSC_ERROR));
  const uint32_t ee_status=reg_read(R(EE_STATUS));
  const uint32_t tune_active_id=reg_read(R(TUNE_ACTIVE_ID));
+ log_hex("MAX_DMA_GAP_SITE",gap_site);log_hex("MAX_DMA_GAP_FRAME",gap_frame);
+ log_hex("WAIT_FREE_FIRST_FRAME",first_frame);log_hex("WAIT_FREE_FIRST_SITE",first_site);
+ log_hex("MAX_POLL_US",poll_us);log_hex("MAX_DRAIN_US",drain_us);log_hex("MAX_APPLY_US",apply_us);
+ log_hex("MAX_DMA_GAP_US",max_gap);log_hex("MAX_MAP_US",timing.max_map_us);
+ log_hex("MAX_AE_US",timing.max_ae_us);log_hex("MAX_AWB_US",timing.max_awb_us);
+ log_hex("MAX_IQ_US",timing.max_iq_us);log_hex("MAX_SENSOR_US",timing.max_sensor_us);
+ log_hex("DMA_WAIT_FREE_EVENTS",wait_free);log_hex("EARLY_SOF_EVENTS",early_sof);
+ log_hex("CH2_RELEASE_PENDING",pending_rgb);
  native_status();
  log_hex("APP_FRAMES",frames);log_hex("INGRESS_FRAME",last_frame);
  log_hex("ACTIVE_PROFILE",last_profile);log_hex("STREAM_ERROR_SEEN",last_errors);
@@ -314,9 +362,9 @@ static bool stop(void)
 {
  native.dumping=true;uart_service=0;
  /* Stop the producer before cutting CSI, then drain/recover the ISP owner. */
- if(sensor_streaming) {
+ if(sensor_owned || sensor_streaming) {
   if(!imx274_stream_off()) {text("IMX274_STREAM_OFF FAIL\r\n");return false;}
-  sensor_streaming=false;text("IMX274_STREAM_OFF OK\r\n");
+  sensor_owned=sensor_streaming=false;text("IMX274_STREAM_OFF OK\r\n");
  }
  if(mipi_stop()!=NEON_OK) {mipi_log_status();return false;}
  if(returning) return finish_return();
@@ -345,44 +393,51 @@ static bool stop(void)
 }
 static bool snapshot(void)
 {
+ dma_gap_tag=DMA_SITE_SNAP;
  if(fault || !started || work.backend.stopping) return false;
  archive_valid=false;snapshot_found=false;rgb_snapshot_found=false;rgb_held=0;
- rgb_pending_frame=0;rgb_pending_profile=0;want_snapshot=true;
+ rgb_pending_frame=0;rgb_pending_profile=0;want_snapshot=false;
+ native_dump_begin(); /* Pause 3A before clearing histories and servicing DMA. */
+ capture_meta.collecting=false;
  /* Release any previous failed capture before asking for another. */
  held=0;
  memset(capture_meta.recent,0,sizeof(capture_meta.recent));
+ dma_service();
  capture_meta.aec_head=0;capture_meta.head=0;capture_meta.matched=false;capture_meta.aec_matched=false;
- memset(capture_meta.aec_recent,0,sizeof(capture_meta.aec_recent));capture_meta.collecting=true;
+ memset(capture_meta.aec_recent,0,sizeof(capture_meta.aec_recent));
+ dma_service();
+ capture_meta.collecting=true;want_snapshot=true;
  archive_context=work.profile.statistics.context;
- native_dump_begin(); /* serialize capture stats independently of the cadence/pending profile */
  uint32_t t=cycles();
- while((!snapshot_found || !rgb_snapshot_found) && !fault && cycles()-t<2u*CPU_HZ) pump();
+ while((!snapshot_found || !rgb_snapshot_found) && !fault && cycles()-t<2u*CPU_HZ) {dma_service();capture_drain();capture_match();}
  want_snapshot=false;
  if(snapshot_found && !fault && (work.config.stats_capture_mask&2u)) {
   uint32_t stats_start=cycles();
-  while((!capture_meta.matched || !capture_meta.aec_matched) && !fault && cycles()-stats_start<CPU_HZ/2u)pump();
+  while((!capture_meta.matched || !capture_meta.aec_matched) && !fault && cycles()-stats_start<CPU_HZ/2u) {dma_service();capture_drain();capture_match();}
  }
  capture_meta.collecting=false;
- native_dump_end();
  if(!snapshot_found || !rgb_snapshot_found || !capture_meta.matched || !capture_meta.aec_matched || fault) {
-  held=0;rgb_held=0;pump();return false;
+  held=0;rgb_held=0;dma_service();native_dump_end();return false;
  }
- if(!capture_native_metadata()) {held=0;rgb_held=0;pump();return false;}
- capture_meta.run_count=run_history.count;
  uint32_t src=OUTPUT_BASE+snapshot_slot*SLOT_BYTES;
  volatile uint32_t *dst=(volatile uint32_t *)(uintptr_t)ARCHIVE_BASE;
  const volatile uint32_t *yp=(const volatile uint32_t *)(uintptr_t)src;
  const volatile uint32_t *uv=(const volatile uint32_t *)(uintptr_t)(src+Y_DMA_BYTES);
  /* Preserve DONE ownership until the complete archive has been copied. Service
   * other retired slots between chunks; no source/IDMA disable during a dump. */
- copy_active_plane(dst,yp,HEIGHT,pump);
- copy_active_plane(dst+Y_BYTES/4u,uv,HEIGHT/2u,pump);
+ copy_active_plane(dst,yp,HEIGHT,dma_service);
+ copy_active_plane(dst+Y_BYTES/4u,uv,HEIGHT/2u,dma_service);
  copy_rgb((volatile uint32_t *)(uintptr_t)RGB_ARCHIVE_BASE,
-  (const volatile uint32_t *)(uintptr_t)(RGB_OUTPUT_BASE+rgb_snapshot_slot*RGB_SLOT_BYTES),pump);
+  (const volatile uint32_t *)(uintptr_t)(RGB_OUTPUT_BASE+rgb_snapshot_slot*RGB_SLOT_BYTES),dma_service);
  barrier();
  rgb_held=0;
- held&=~(1u<<snapshot_slot);
- pump();
+ held=0;
+ dma_service();
+ /* Measure from retained stats only after both image slots are returned.
+  * Keep live 3A paused until the private metadata measurement is complete. */
+ if(!capture_native_metadata()) {native_dump_end();return false;}
+ capture_meta.run_count=run_history.count;
+ native_dump_end();
  if(fault) return false;
  archive_valid=true;
  text("ISP frame done size=" IMAGE_LABEL " NV12 frame=0x");hex(archive_frame);
@@ -405,7 +460,7 @@ static void dump(bool rgb)
  uint32_t count=rgb?RGB_BYTES:FRAME_BYTES,crc=0xFFFFFFFFu;
  for(uint32_t i=0;i<count;++i) {
   uint8_t value=p[i];uart_put(value);crc=crc_byte(crc,value);
-  if(!(i&127u)) pump(); /* <=11.2 ms UART spacing at 115200, four output slots */
+  if(!(i&127u)) dma_service(); /* <=11.2 ms UART spacing at 115200, four output slots */
  }
  text(rgb?"\r\nRGB CRC32 0x":"\r\nNV12 CRC32 0x");hex(~crc);text("\r\n");
  native_dump_end();
@@ -432,12 +487,15 @@ static bool diagnostic_command(const char *command)
   const char *p=skip_spaces(command+8);uint32_t value;
   if(!*p)log_hex("XPHY_TIMING0",*(volatile uint32_t *)(uintptr_t)XPHY_TIMING0);
   else if(command_number(&p,10,255,&value) && value && !*skip_spaces(p)) {
+   if(!use_tpg && keep_resident) {
+    text("HS_SETTLE refused: MIPI_KEEP_RESIDENT preserves the running link\r\n");return true;
+   }
    bool resume=!use_tpg && sensor_streaming;
    if(resume) {
     if(!imx274_stream_off()) {text("IMX274_STREAM_OFF FAIL\r\n");return true;}
     sensor_streaming=false;text("IMX274_STREAM_OFF OK\r\n");
    }
-   mipi_set_hs_settle(value);
+   if(!mipi_set_hs_settle(value)) {record_fault(0xFD07u);return true;}
    if(resume) {
     sensor_streaming=true; /* A failed partial sequence must also be stopped. */
     bool on=imx274_stream_on();text(on?"IMX274_STREAM_ON OK\r\n":"IMX274_STREAM_ON FAIL\r\n");
@@ -470,6 +528,7 @@ static bool start_pipeline(bool tpg)
  use_tpg=tpg;fault=0;archive_valid=false;want_snapshot=snapshot_found=rgb_snapshot_found=false;
  memset(&work,0,sizeof(work));memset(&native,0,sizeof(native));memset(&capture_meta,0,sizeof(capture_meta));
  memset(&run_history,0,sizeof(run_history));memset(&mon,0,sizeof(mon));
+ memset(&dma_metrics,0,sizeof(dma_metrics));rgb_release_pending=0;
  frames=last_frame=last_profile=last_errors=last_drops=af_reads=held=rgb_held=0;
  log_hex("MIPI_IP_VERSION",mipi_version());
  if(mipi_version()!=0x00010200u) {record_fault(0xFD01u);goto failed;}
@@ -477,12 +536,27 @@ static bool start_pipeline(bool tpg)
   .frame=sensor_frame,.cpu_hz=CPU_HZ};
  if(inherit) {text("MIPI_KEEP_RESIDENT=1; sensor/MIPI init skipped; sensor 3A enabled\r\n");mipi_log_status();}
  if(!use_tpg && !inherit) {
+  /* Phase 1 primes T_INIT in non-continuous mode before ISP startup. */
+  sensor_owned=true; /* Also quiesce a failed/partial prepare on exit or re-init. */
   text("IMX274_PREPARE BEGIN\r\n");
   bool ready=imx274_prepare(&io);
   text(ready?"IMX274_PREPARE OK\r\n":"IMX274_PREPARE FAIL\r\n");
   if(ready)mipi_log_phy_status();
   log_hex("IMX274_HMAX",IMX274_HMAX);log_hex("IMX274_VMAX",IMX274_VMAX);log_hex("IMX274_SVR",IMX274_SVR);
   if(!ready) {record_fault(0xFD02u);goto failed;}
+  if(mipi_configure(false)!=NEON_OK) {record_fault(0xFD03u);goto failed;}
+  if(mipi_start()!=NEON_OK) {record_fault(0xFD04u);goto failed;}
+  sensor_streaming=true; /* A partial stream-on must also be quiesced. */
+  if(!imx274_stream_on()) {record_fault(0xFD05u);goto failed;}
+  if(!mipi_confirm_link(2000)) {record_fault(0xFD06u);goto failed;}
+  text("MIPI_PHASE1_NONCONT OK\r\n");
+  uint8_t readback=0xFFu;
+  bool warm=imx274_warm_continuous(&readback);
+  log_hex("IMX274_REG3A43",readback);
+  if(!warm) {record_fault(0xFD08u);goto failed;}
+  sensor_streaming=false;
+  /* Phase 2 preserves initialized RX/PHY; ISP starts while sensor is stopped. */
+  mipi_clear_irqs();
  }
  mipi_profile(&work.profile);
  if(!native_init(&native.algorithm,&work.profile)) {record_fault(0xF400u);goto failed;}
@@ -510,20 +584,23 @@ static bool start_pipeline(bool tpg)
   if(r==NEON_CAMERA_OK) {
    neon_isp_session_profile_t profile={&work.profile,sizeof(work.profile),1};
    r=ops->begin(&work.backend,&work.config,&profile);
-   if(r==NEON_CAMERA_PENDING || r==NEON_CAMERA_OK) {started=true;uart_service=pump;}
+   if(r==NEON_CAMERA_PENDING || r==NEON_CAMERA_OK) {started=true;uart_service=uart_dma_service;}
    else { record_fault(0xF700u+(uint32_t)r);ops->release(&work.backend,&work); }
   } else record_fault(0xF800u+(uint32_t)r);
  }
  if(!fault) {text("ISP_INGRESS_READY WAIT\r\n");wait_ingress_ready();}
  text(!fault?"ISP_INGRESS_READY OK\r\n":"ISP_INGRESS_READY FAIL\r\n");
- if(!fault && !inherit && mipi_configure(use_tpg)!=NEON_OK)record_fault(0xFD03u);
- if(!fault && !inherit && mipi_start()!=NEON_OK)record_fault(0xFD04u);
+ /* TPG retains its driver path; live RX was enabled during phase 1. */
+ if(!fault && use_tpg && mipi_configure(true)!=NEON_OK)record_fault(0xFD03u);
+ if(!fault && use_tpg && mipi_start()!=NEON_OK)record_fault(0xFD04u);
  if(!fault && !use_tpg && !inherit) {
+  /* Phase 2: Continuous Clock starts only after ISP ingress is ready. */
   sensor_streaming=true; /* A failed partial sequence must also be stopped. */
   bool on=imx274_stream_on();text(on?"IMX274_STREAM_ON OK\r\n":"IMX274_STREAM_ON FAIL\r\n");
   if(!on)record_fault(0xFD05u);
  }
  if(!fault && !(inherit?mipi_resident_ready():mipi_confirm_link(2000)))record_fault(0xFD06u);
+ if(!fault && !use_tpg && !inherit)text("MIPI_PHASE2_CONTINUOUS OK\r\n");
  if(!fault && !use_tpg) {
   io.service=sensor_service;
   if(!native_sensor_boot(&io))record_fault(0xFC10u);
@@ -532,6 +609,7 @@ static bool start_pipeline(bool tpg)
  if(fault)goto failed;
  help();return true;
 failed:
+ if(sensor_owned && imx274_stream_off())sensor_streaming=false;
  log_hex("FAULT",fault);mipi_log_status();return false;
 }
 int main(void)
@@ -541,7 +619,9 @@ int main(void)
  char command[40];unsigned n=0;bool overflow=false;
  uint32_t fps_ts=cycles(),reported_fault=fault,reported_mipi=0;
  for(;;) {
-  pump();
+  dma_gap_tag=DMA_SITE_MAIN;dma_service();
+  native_drain();dma_service();
+  native_worker();
   native_emit_log();
   mon_emit();
   uint32_t errors=mipi_error_flags();

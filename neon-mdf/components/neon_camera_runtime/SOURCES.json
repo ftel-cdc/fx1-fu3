@@ -67,22 +67,22 @@
   {
     "source": "out/imx274-fx1-softfloat/libisp_sdk.a",
     "copy": "algorithms/isp_3a/lib/fx1/libisp_sdk.a",
-    "sha256": "a71d58ce1396107da3cfb1de5492289b8a3a9381425c7a151c0652101ca9ce02"
+    "sha256": "6dda6aade335b8ee828a8d805d71dc8c25a9068e1c05787b7e9756d1de0eeeed"
   },
   {
     "source": "out/imx274-fx1-softfloat/libisp_3a.a",
     "copy": "algorithms/isp_3a/lib/fx1/libisp_3a.a",
-    "sha256": "7e9f6e4fd8b96f3eaae9a07f42368a654191f784eb4a5c7ca762553203209402"
+    "sha256": "2799a19eae7f006ea476db62f868c1d4e0f4f2a150f8bf0f674536c85df5ae23"
   },
   {
     "source": "out/imx274-fx1-softfloat/libisp_iq.a",
     "copy": "algorithms/isp_3a/lib/fx1/libisp_iq.a",
-    "sha256": "9159a1472c4dfcb799ad9c6abd3dd1dc4b47346c5bf02301c927c220fb6a4082"
+    "sha256": "6a33735153612b8d158def5287579f9333cf07f76486c8109f2d4b6ad44aa038"
   },
   {
     "source": "out/imx274-fx1-softfloat/bins/fpt.tuned.sony_imx274.bin",
     "copy": "tuning/imx274/fpt.tuned.sony_imx274.bin",
-    "sha256": "987a901d569cb4b5080aca1e8ea00e3ca24f695f6adbae50350300db491a441b"
+    "sha256": "978098bb54bf001681b4d34b15c89a8d607c6f5e364bae1704906273fa107b9a"
   },
   {
     "source": "out/imx274-fx1-softfloat/bins/fpt.sensormodule.sony_imx274.bin",
@@ -92,6 +92,6 @@
   {
     "source": "out/imx274-fx1-softfloat/bins/imx274_demo.manifest.json",
     "copy": "tuning/imx274/imx274_demo.manifest.json",
-    "sha256": "88dd971edd8b7511aa09ed63039cb73846f7070baf1f7b98c229cdaf4f4bf2e1"
+    "sha256": "e78a0bd0c8f7e4aef78fd9e4ee3faaaeced2a5dfa66eb27485e2be6d364b7171"
   }
 ]

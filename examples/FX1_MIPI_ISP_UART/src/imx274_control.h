@@ -49,6 +49,7 @@ typedef struct {
 bool sensor_configure(sensor_state_t *,const sensor_io_t *,uint32_t line_length,uint64_t pixel_clock);
 bool sensor_quantize(const sensor_state_t *,uint32_t lines,uint32_t gain,sensor_controls_t *);
 sensor_result_t sensor_write_register(sensor_state_t *,uint16_t reg,uint8_t value);
+sensor_result_t sensor_read_register(sensor_state_t *,uint16_t reg,uint8_t *value);
 sensor_result_t sensor_apply(sensor_state_t *,uint32_t lines,uint32_t gain);
 bool sensor_feedback(const sensor_state_t *,uint32_t stats_frame,sensor_controls_t *);
 const char *sensor_status_name(sensor_result_t);

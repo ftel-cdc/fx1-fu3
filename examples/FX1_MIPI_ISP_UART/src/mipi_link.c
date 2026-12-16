@@ -8,6 +8,10 @@ static neon_phy_t phy;
 static neon_csi_handle_t csi;
 static bool bound,live_configured,live_running;
 static uint32_t read_csi(uint32_t address) {return *(volatile uint32_t *)(uintptr_t)address;}
+static void delay_cycles(uint32_t ticks)
+{
+ uint32_t start=cycles();while(cycles()-start<ticks) {if(uart_service)uart_service();}
+}
 uint32_t mipi_version(void) {return read_csi(C(IP_VERSION));}
 neon_status_t mipi_configure(bool use_tpg)
 {
@@ -16,23 +20,34 @@ neon_status_t mipi_configure(bool use_tpg)
   if(bound || live_running) {r=NEON_BUSY;goto done;}
   live_configured=false;
   if(mipi_version()!=0x00010200u) {r=NEON_NOT_SUPPORTED;goto done;}
+  /* Phase 1: byte_clk may be off. Never assert CORE_CONFIG.SOFT_RESET.
+   * Only reset D-PHY digital; preserve XPHY PLL and calibration. */
+  fx1_write32(C(GLOBAL_IRQ_ENABLE),0);fx1_write32(C(IRQ_ENABLE),0);
+  fx1_write32(C(CORE_CONFIG),0);fx1_write32(C(STREAM_CONFIG),0);
+  fx1_write32(C(TPG_CONTROL),0);
+  fx1_write32(C(PHY_CONFIG),0x02u);
+  delay_cycles(CPU_HZ/100u); /* 10 ms digital reset, released by PHY=7D below. */
   uint32_t start=cycles();
   while(read_csi(C(CORE_STATUS))&NEON_FX1_MIPI_CSI2_CORE_STATUS_RESET_IN_PROGRESS_MASK) {
    if(cycles()-start>=CPU_HZ) {r=NEON_TIMEOUT;goto done;}
    if(uart_service)uart_service();
   }
-  /* VP1902 live: preserve xphy initialization; never request D-PHY reset. */
-  fx1_write32(C(GLOBAL_IRQ_ENABLE),0);fx1_write32(C(IRQ_ENABLE),0);
-  fx1_write32(C(CORE_CONFIG),0);fx1_write32(C(TPG_CONTROL),0);fx1_write32(C(DMA_CONTROL),0x10u);
+  fx1_write32(C(TPG_CONTROL),0);fx1_write32(C(DMA_CONTROL),0x10u);
   fx1_write32(C(PROTOCOL_CONFIG),3u);fx1_write32(C(METADATA_DT_CONFIG),0x12u);
   fx1_write32(C(EXPECTED_RESOLUTION),(1080u<<16)|1920u);fx1_write32(C(METADATA_RECORD_ID),0);
-  fx1_write32(C(STREAM_CONFIG),2u);fx1_write32(C(PHY_CONFIG),0x7Du);
+  fx1_write32(C(STREAM_CONFIG),3u);fx1_write32(C(CORE_CONFIG),1u);
+  fx1_write32(C(PHY_CONFIG),0x7Du);fx1_write32(C(IRQ_STATUS),0x00FFFFFFu);
   fx1_write32(XPHY_MON_BASE+0x18u,0x80BC812Cu);fx1_write32(XPHY_MON_BASE+0x1Cu,0x80E08104u);
   start=cycles();while(cycles()-start<CPU_HZ/100000u) {} /* 10 us for VAR_LOAD. */
   log_hex("XPHY_STATUS",read_csi(XPHY_MON_BASE+0x0Cu));
   log_hex("XPHY_DLY_CFG01",read_csi(XPHY_MON_BASE+0x18u));log_hex("XPHY_DLY_CFG23",read_csi(XPHY_MON_BASE+0x1Cu));
   log_hex("XPHY_DLY_OUT01",read_csi(XPHY_MON_BASE+0x24u));log_hex("XPHY_DLY_OUT23",read_csi(XPHY_MON_BASE+0x28u));
-  live_configured=true;r=NEON_OK;goto done;
+  delay_cycles(CPU_HZ/500u);
+  /* Standby need not drive LP-11: leave lanes enabled for sensor stream-on.
+   * INIT_DONE is mandatory only in the post-stream-on link confirmation. */
+  if(!(read_csi(C(PHY_STATUS))&NEON_FX1_MIPI_CSI2_PHY_STATUS_INIT_DONE_MASK))
+   text("MIPI_PHY_INIT deferred until sensor stream-on\r\n");
+  live_configured=live_running=true;r=NEON_OK;goto done;
  }
  if(live_configured) {r=NEON_BUSY;goto done;}
  if(!bound) {
@@ -80,11 +95,15 @@ neon_status_t mipi_start(void)
 {
  neon_status_t r;
  if(live_configured) {
-  fx1_write32(C(STREAM_CONFIG),3u);fx1_write32(C(CORE_CONFIG),1u);
-  fx1_write32(C(IRQ_STATUS),0x00FFFFFFu);live_running=true;r=NEON_OK;
+  if(!live_running) {
+   fx1_write32(C(STREAM_CONFIG),3u);fx1_write32(C(CORE_CONFIG),1u);
+   fx1_write32(C(IRQ_STATUS),0x00FFFFFFu);live_running=true;
+  }
+  r=NEON_OK;
  } else r=bound?neon_csi_start(&csi):NEON_ERROR;
  log_hex("MIPI_START",r);log_hex("MIPI_CORE_STATUS",read_csi(C(CORE_STATUS)));
- log_hex("MIPI_STREAM_CONFIG",read_csi(C(STREAM_CONFIG)));return r;
+ log_hex("MIPI_STREAM_CONFIG",read_csi(C(STREAM_CONFIG)));
+ mipi_log_phy_status();log_hex("MIPI_LANE_ALIGN_STATUS",read_csi(C(LANE_ALIGN_STATUS)));return r;
 }
 bool mipi_confirm_link(uint32_t timeout_ms)
 {
@@ -93,10 +112,12 @@ bool mipi_confirm_link(uint32_t timeout_ms)
  uint32_t start=cycles();neon_status_t r;
  do {
   if(live_configured) {
-   bool hs=read_csi(C(PHY_STATUS))&NEON_FX1_MIPI_CSI2_PHY_STATUS_CL_RXCLKACTIVEHS_MASK;
+   uint32_t status=read_csi(C(PHY_STATUS));
+   bool initialized=status&NEON_FX1_MIPI_CSI2_PHY_STATUS_INIT_DONE_MASK;
+   bool hs=status&NEON_FX1_MIPI_CSI2_PHY_STATUS_CL_RXCLKACTIVEHS_MASK;
    uint32_t lanes=(read_csi(C(PROTOCOL_CONFIG))&NEON_FX1_MIPI_CSI2_PROTOCOL_CONFIG_ACTIVE_LANES_APPLIED_MASK)>>
     NEON_FX1_MIPI_CSI2_PROTOCOL_CONFIG_ACTIVE_LANES_APPLIED_SHIFT;
-   r=!live_running?NEON_ERROR:hs && lanes==3u?NEON_OK:NEON_BUSY;
+   r=!live_running?NEON_ERROR:initialized && hs && lanes==3u?NEON_OK:NEON_BUSY;
   } else r=bound?neon_csi_confirm_link(&csi):NEON_ERROR;
   if(r!=NEON_BUSY)break;
   if(uart_service)uart_service();
@@ -110,6 +131,7 @@ bool mipi_confirm_link(uint32_t timeout_ms)
  log_hex("MIPI_ACTIVE_LANES_APPLIED",(protocol&NEON_FX1_MIPI_CSI2_PROTOCOL_CONFIG_ACTIVE_LANES_APPLIED_MASK)>>NEON_FX1_MIPI_CSI2_PROTOCOL_CONFIG_ACTIVE_LANES_APPLIED_SHIFT);
  return r==NEON_OK;
 }
+void mipi_clear_irqs(void) {fx1_write32(C(IRQ_STATUS),0x00FFFFFFu);}
 neon_status_t mipi_stop(void)
 {
  if(live_configured) {
@@ -133,18 +155,25 @@ void mipi_log_phy_status(void)
  log_hex("MIPI_PHY_STATUS",read_csi(C(PHY_STATUS)));
  log_hex("MIPI_LANE_STATUS",read_csi(C(LANE_STATUS)));
 }
-void mipi_set_hs_settle(uint32_t cyc)
+bool mipi_set_hs_settle(uint32_t cyc)
 {
- if(!cyc || cyc>255u)return;
- /* Resident timing sequence: disable lanes without requesting D-PHY reset. */
+ if(!cyc || cyc>255u)return false;
+ /* Disabling lanes under continuous HS clock can strand init_done low.
+  * Caller must first put the sensor in true standby; inherited links stay intact. */
+ if(read_csi(C(PHY_STATUS))&NEON_FX1_MIPI_CSI2_PHY_STATUS_CL_RXCLKACTIVEHS_MASK) {
+  text("HS_SETTLE refused: sensor must be in standby\r\n");return false;
+ }
  fx1_write32(C(PHY_CONFIG),0x00u);
  uint32_t start=cycles();while(cycles()-start<CPU_HZ/1000u) {}
- if(read_csi(C(PHY_CONFIG))&0x7Du) {text("HS_SETTLE lane disable failed\r\n");return;}
+ if(read_csi(C(PHY_CONFIG))&0x7Du) {text("HS_SETTLE lane disable failed\r\n");return false;}
  fx1_write32(XPHY_TIMING0,(read_csi(XPHY_TIMING0)&0xFF00FFFFu)|(cyc<<16));
  start=cycles();while(cycles()-start<CPU_HZ/1000u) {}
  fx1_write32(C(PHY_CONFIG),0x7Du);fx1_write32(C(IRQ_STATUS),0x00FFFFFFu);
  log_hex("XPHY_TIMING0",read_csi(XPHY_TIMING0));log_hex("MIPI_PHY_STATUS",read_csi(C(PHY_STATUS)));
  log_hex("MIPI_LANE_ALIGN_STATUS",read_csi(C(LANE_ALIGN_STATUS)));
+ /* Standby may leave INIT_DONE low. Caller resumes the sensor and confirms
+  * INIT_DONE + HS clock + applied lanes together after stream-on. */
+ return true;
 }
 void mipi_set_xphy_dly(unsigned lane,bool override,uint32_t tap)
 {

@@ -42,10 +42,10 @@ h=run('readelf','-h',elf)
 assert re.search(r'Entry point address:\s+0xc0000000\b',h), 'entry'
 assert not run('nm','-u',elf).strip(), 'undefined symbols'
 syms=run('nm',elf)
-for name in ('isp_ae_update_for_mode_stateful','isp_awb_update_for_lux_stateful_debug','isp_iq_frame_setting_with_triggers','isp_package_decode','sensor_apply','sensor_quantize','sensor_write_register','neon_csi_configure','neon_csi_start','neon_csi_confirm_link','neon_phy_configure','imx274_prepare','imx274_stream_on','imx274_stream_off'):
+for name in ('isp_ae_update_for_mode_stateful','isp_awb_update_for_lux_stateful_debug','isp_iq_frame_setting_with_triggers','isp_package_decode','sensor_apply','sensor_quantize','sensor_write_register','sensor_read_register','imx274_warm_continuous','neon_csi_configure','neon_csi_start','neon_csi_confirm_link','neon_phy_configure','imx274_prepare','imx274_stream_on','imx274_stream_off'):
     assert re.search(r'\bT '+name+r'$',syms,re.M),name
 for name in ('neon_csi_recover','sensor_start_stream','reset_sensor','sensor_read'):
-    assert name not in syms,name
+    assert not re.search(r'\b'+name+r'$',syms,re.M),name
 size=binary.stat().st_size
 assert 0<size<=((size+127)//128*128)<=200*1024, '200 KiB image'
 # Symbol bounds prove workspace / stack layout without interpreting decimal size.

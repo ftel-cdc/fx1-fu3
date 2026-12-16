@@ -9,7 +9,7 @@
     "tuning": {
       "bytes": 25976,
       "file": "fpt.tuned.sony_imx274.bin",
-      "sha256": "987a901d569cb4b5080aca1e8ea00e3ca24f695f6adbae50350300db491a441b"
+      "sha256": "978098bb54bf001681b4d34b15c89a8d607c6f5e364bae1704906273fa107b9a"
     }
   },
   "binary_version": 1,
@@ -343,7 +343,7 @@
     "tuning/manifest.json": "c20d09a17608e1fe9c71e91ef769488c97571cf72c707d280c72b92fe4a480fb",
     "tuning/pipeline/2dnr.json": "860e757e3ee66bf78e927d3bbe53645c0ad42ab6c8d4cf291ab8f9bbeb593cd5",
     "tuning/pipeline/blc.json": "910b587bad26b413d6dacd09ae44c17f1e72a96a0f4363f91126cb3552ef0e80",
-    "tuning/pipeline/bpc.json": "bff078a23b09b62a9a7ae1ec08e0c7920c0a9a2203bbb6867a5cb004931fd38e",
+    "tuning/pipeline/bpc.json": "ba6c401ee088001c7d9384dd3cf47e67c159af0d8c6f52302efd8fd6aedfd515",
     "tuning/pipeline/ccm.json": "dd52b7c17b07cfd7572e7a791266f22532b6ad4c15155570e173a30efb0242cf",
     "tuning/pipeline/cnf.json": "dc369dd2ecc8772004fed3390239070a23dd9e4984ec2da494e024b115ee85dd",
     "tuning/pipeline/csc.json": "dabb3a9bbecfa1422fa083a59d3bc43948216094cae9b9bbf88494492ee4f448",
@@ -353,7 +353,7 @@
     "tuning/pipeline/gtm.json": "396672673f71e56f3f8fc0caa88dca6fce2620c279c6a77f9fffd7caf520f3d7",
     "tuning/pipeline/input_formatter.json": "4f1aa485e7c7af23a506a42c96e8a29925bec99f33a9b966748984876f04efe3",
     "tuning/pipeline/lsc.json": "23a64ad61cafdf53199313f670200de707261a639ce34f1c9fc98fadc188c2b2",
-    "tuning/pipeline/sharpness.json": "ea93ac2d99424c75df5e5aa77317836482417a44255d4325db8548ddc44098ad",
+    "tuning/pipeline/sharpness.json": "a63bf1e653769435510ea868ef508d8f481770d44018df79c97b1e5a3ed7e35d",
     "tuning/pipeline/wb.json": "b0f8265bbb44d04b9f6fbc93b5a93fb7a0f3c6fd2a9d5ede1a6b9d27f37f3a04"
   },
   "mode_id": 0,
