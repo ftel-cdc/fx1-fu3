@@ -34,6 +34,7 @@
 #define WEBRTC_TOKEN_BYTES 160U
 #define WEBRTC_HTTP_BYTES 8192U       /* request header + response (SDP answers are 1..4 KiB) */
 #define WEBRTC_REQUEST_HEAD_BYTES 512U
+#define WEBRTC_NALUS_MAX 64U
 #ifndef NEON_WEBRTC_LOOP_MS
 #define NEON_WEBRTC_LOOP_MS 1U /* CONFIG_NEON_MDF_WEBRTC_LOOP_MS */
 #endif
@@ -125,6 +126,7 @@ neon_status_t neon_webrtc_whip_start(neon_webrtc_t **session, const neon_webrtc_
     }
     peer_connection_oniceconnectionstatechange(s->pc, webrtc_state_cb);
     peer_connection_set_video_frame_rate(s->pc, config->video_fps);
+    neon_webrtc_port_set_raw(config->net); /* NULL: every datagram through lwIP */
 
     /* Offer: DTLS key pair + self-signed certificate (fingerprint), ICE credentials, host candidate. */
     s->state = NEON_WEBRTC_STATE_SIGNALING;
@@ -207,6 +209,40 @@ neon_status_t neon_webrtc_send_video_at(neon_webrtc_t *session, const uint8_t *a
     return webrtc_send_video(session, access_unit, size_bytes, 1U, timestamp_90khz);
 }
 
+neon_status_t neon_webrtc_send_video_nalus(neon_webrtc_t *session, const neon_webrtc_nalu_t *units, uint32_t count,
+                                           uint32_t timestamp_90khz) {
+    if (session != &webrtc_session || !webrtc_in_use || units == NULL || count == 0U ||
+        count > WEBRTC_NALUS_MAX) {
+        return NEON_INVALID_PARAM;
+    }
+    uint32_t size_bytes = 0U;
+    for (uint32_t i = 0U; i < count; ++i) {
+        if (units[i].data == NULL || units[i].size_bytes == 0U) {
+            return NEON_INVALID_PARAM;
+        }
+        size_bytes += units[i].size_bytes;
+    }
+    if (session->state != NEON_WEBRTC_STATE_CONNECTED) {
+        ++session->stats.frames_dropped;
+        return NEON_ERROR;
+    }
+    (void)xSemaphoreTake(session->lock, portMAX_DELAY);
+    peer_connection_set_video_timestamp(session->pc, timestamp_90khz);
+    int ret = 0;
+    for (uint32_t i = 0U; i < count && ret >= 0; ++i) {
+        ret = peer_connection_send_video_nalu(session->pc, units[i].data, units[i].size_bytes); /* patch 0009 */
+    }
+    webrtc_update_srtp_stats(session);
+    (void)xSemaphoreGive(session->lock);
+    if (ret < 0) {
+        ++session->stats.frames_dropped;
+        return NEON_ERROR;
+    }
+    ++session->stats.frames_sent;
+    session->stats.bytes_sent += size_bytes;
+    return NEON_OK;
+}
+
 /* Packetize one access unit under the session lock; stamped: RTP timestamp given by the caller (patch 0008). */
 static neon_status_t webrtc_send_video(neon_webrtc_t *session, const uint8_t *access_unit, uint32_t size_bytes,
                                        uint32_t stamped, uint32_t timestamp_90khz) {
@@ -255,6 +291,7 @@ void neon_webrtc_get_stats(const neon_webrtc_t *session, neon_webrtc_stats_t *st
     uint64_t ticks = 0U;
     neon_webrtc_port_send_time(&stats->udp_sends, &ticks);
     stats->udp_send_us = (uint32_t)(ticks / (FX1_MTIME_HZ / 1000000U));
+    neon_webrtc_port_raw_counts(&stats->udp_raw_sends, &stats->udp_raw_fallbacks);
 }
 
 neon_status_t neon_webrtc_stop(neon_webrtc_t *session) {
@@ -283,6 +320,7 @@ neon_status_t neon_webrtc_stop(neon_webrtc_t *session) {
         peer_connection_destroy(s->pc);
         s->pc = NULL;
     }
+    neon_webrtc_port_set_raw(NULL);
     if (s->lock != NULL) {
         vSemaphoreDelete(s->lock);
         s->lock = NULL;

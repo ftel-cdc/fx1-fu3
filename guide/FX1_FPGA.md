@@ -272,7 +272,9 @@ camera (`cam_isp.c`: task `cam_isp` theo ngắt ISP + task `cam_3a`; `cam_mipi.c
   task `cam_whip` thay cho `cam_tx`. Build vừa sát cả hai vùng chạy lệnh (`.text` 199.7/200 KiB, `.fast` 46.8/48 KiB:
   mbedTLS cắt còn DTLS server, không DNS). Board 2026-12-16: PASS có video (sau khi tắt/bật nguồn board để luồng MIPI
   chạy lại), 1920x1072, ~2–7 frame/s, ~1.5 Mbit/s: CPU kín ở ~165 gói SRTP/s (engine AES-GCM ~1.6 ms + lwIP ~1.25 ms
-  mỗi gói); xem `docs/md/net/cam_webrtc.md`.
+  mỗi gói). 2026-12-17: gửi UDP thẳng xuống driver ETH (0.42 ms/gói) + gửi theo NAL unit (patch libpeer 0009): chế độ
+  benchmark không camera (`CAM_WEBRTC_SYNTHETIC`) đạt 10 frame/s (giới hạn encoder), 270 gói/s; xem
+  `docs/md/net/cam_webrtc.md`.
 
 Máy nhận dùng `neon-mdf/tools/rtp/` (`rtp_play_h264.sh`, `rtp_play_raw.sh`, hoặc `rtp_h264_rx.py`,
 `rtp_raw_rx.py --format i420 --height 1080`). Nạp PDI: `fx1_fpga_program.sh` với PDI camera (board dùng chung: chỉ

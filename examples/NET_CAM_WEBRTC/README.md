@@ -6,8 +6,9 @@ every block of the pipeline in hardware where the image has one:
 ```text
 IMX274 -> FOX D-PHY/CSI-2 (200 MHz) -> FOX ISP v1.08 CH0 (100 MHz; IQ profile + AEC/AWB, I420 cropped to 1920x1072)
    -> DDR4 frame buffer -> SISLAB H.264 (200 MHz, completion interrupt, I P I P) -> h264enc_split (WA1, in place)
-   -> cam_whip: Annex-B access unit in SYSRAM -> neon_webrtc / libpeer: RTP RFC 6184 (FU-A)
-   -> SRTP AEAD_AES_128_GCM on the AES-GCM engine (100 MHz) -> lwIP UDP -> FTEL MAC (100 MHz)
+   -> cam_whip: NAL units in SYSRAM -> neon_webrtc / libpeer: RTP RFC 6184 (FU-A, per NAL unit, no start-code scan)
+   -> SRTP AEAD_AES_128_GCM on the AES-GCM engine (100 MHz) -> prebuilt Ethernet/IPv4/UDP header -> FTEL MAC (100 MHz)
+      (lwIP keeps the socket for receiving, ARP, WHIP over TCP and the fallback)
    -> MediaMTX (WHIP, ICE + DTLS 1.2) -> browser (http://<mediamtx>:8889/<path>)
 ```
 
@@ -27,19 +28,23 @@ ICE + DTLS-SRTP (the board is the DTLS server, ECDSA P-256 certificate made per 
 | `cam_isp` | 4 | ISP owner poll on the ISP interrupt (as in `NET_CAM_STREAM`) |
 | `tcpip` | 3 | lwIP and the Ethernet driver, woken by the MAC interrupt |
 | `webrtc` | 3 | libpeer loop: ICE checks and consent, DTLS handshake, incoming SRTCP (PLI) |
-| `cam_whip` | 2 | access unit into SYSRAM (NAL area back to `cam_enc` at once), `neon_webrtc_send_video_at()`: RTP packets, one AES-GCM engine call each, UDP |
+| `cam_whip` | 2 | NAL units into SYSRAM (NAL area back to `cam_enc` at once), `neon_webrtc_send_video_nalus()`: RTP packets, one AES-GCM engine call each, UDP straight to the MAC driver |
 | `cam_3a` | 2 | 3A worker (AEC/AWB, about 100 ms per run, about once per second) |
 | `main` | 2 | start-up, console ring, one status line per second, stop |
 
 - Video: 1920x1072, I P I P (every I is an IDR with SPS/PPS; WebRTC receivers expect no B pictures, so a PLI needs
   no action), QP `CONFIG_CAM_WEBRTC_QP` (32), at most `CONFIG_CAM_WEBRTC_FPS` (15; the encoder alone reaches about 10).
-- RTP timestamps: the capture time of each frame (90 kHz from `mcycle`), passed with `neon_webrtc_send_video_at()`
+- RTP timestamps: the capture time of each frame (90 kHz from `mcycle`), passed with `neon_webrtc_send_video_nalus()`
   (libpeer patch 0008); the fixed `90000 / fps` step of `NET_WEBRTC_WHIP` would drift from real time at a camera rate.
+- Send path: the NAL units go to libpeer one by one (patch 0009: no byte-by-byte start-code scan); with
+  `CONFIG_CAM_WEBRTC_RAW_UDP` (default y) neon_webrtc gives every datagram to the peer (SRTP, STUN, DTLS) a prebuilt
+  Ethernet/IPv4/UDP header (UDP checksum 0) and queues it with `neon_eth_transmit_segments()` under the lwIP core lock;
+  lwIP sends what this path cannot (next-hop MAC unknown, TX ring full: counter `udp_lwip`).
 - Back-pressure: two NAL areas. `cam_enc` waits for a free one; `cam_whip` frees an area as soon as the access unit is
   copied, so the encoder codes the next frame while the previous one is being encrypted and sent. When the sender is
   slower than the encoder, frames are skipped at the ISP (newest frame wins), never queued.
-- The largest NAL unit (the slice) is copied from the uncached DDR4 with aligned 32-bit loads and stores: the access
-  unit starts at a 0..3 byte pad chosen so that the slice's destination has its source's alignment.
+- The largest NAL unit (the slice) is copied from the uncached DDR4 with aligned 32-bit loads and stores: the units
+  start at a 0..3 byte pad chosen so that the slice's destination has its source's alignment.
 
 ## Memory (target `FX1_FPGA_CAM_SYSRAM`)
 
@@ -48,7 +53,7 @@ memories take together with the stock configuration, so the build trims what Web
 
 | Region | Used | Content |
 |---|---|---|
-| EXEC window `0xC0000000` (200 KiB) | 200204 B | `.text` |
+| EXEC window `0xC0000000` (200 KiB) | 201228 B | `.text` |
 | ISRAM `.fast` (48 KiB) | 46800 B | camera owner, ISP backend/statistics, `libisp_3a`, Ethernet TX path, mbedTLS `bignum_core` + SHA-256, `memcpy` |
 | SYSRAM image above the window | 116784 B | `.rodata` (tuning binaries 29 KiB), `.data`, `.fast` load image |
 | SYSRAM `.bss` | 1.6 MiB | FreeRTOS heap 512 KiB, access unit 512 KiB, lwIP heap 64 KiB, ISP workspace |
@@ -87,8 +92,17 @@ after `CAM_WEBRTC_RUN_S` (120 s; `cmake -DCAM_WEBRTC_RUN_S=...`): the stream sto
 verdict goes back to the monitor.
 
 Kconfig (menu "NET_CAM_WEBRTC example"): WHIP URL and bearer token, static address, fps ceiling, QP, GOP (1 or 2),
-seconds (0: until a key), connection timeout, and the camera owner's options (`CAM_STREAM_ISP_IRQ`,
+seconds (0: until a key), connection timeout, `CAM_WEBRTC_RAW_UDP` (fast UDP path, default y), the benchmark mode
+`CAM_WEBRTC_SYNTHETIC` (+ `CAM_WEBRTC_SYNTHETIC_SHIFT`), and the camera owner's options (`CAM_STREAM_ISP_IRQ`,
 `CAM_STREAM_3A_TOLERATE_SHORT_LINES`).
+
+### Benchmark without the camera
+
+`CONFIG_CAM_WEBRTC_SYNTHETIC=y` (edit `sdkconfig` or menuconfig, then configure again): the camera owner is not
+started; the CPU writes one 1920x1072 frame (luma `32 + ((x >> s) ^ (y >> s)) & 0x7F`, chroma gradients, about 4 s)
+into the first frame buffer and the encoder codes it as I pictures only, so the send path carries a steady load
+whatever the scene (shift 2: 31.8 KB per picture, 27 RTP packets). Measures the send path only (no ISP or 3A on the
+CPU); the image is smaller (EXEC 164 KB) but the send path code sits where it does in the camera build.
 
 ## Console
 
@@ -159,6 +173,20 @@ per 1.2 KB packet 1.6 ms in the AES-GCM engine, 1.25 ms in lwIP `sendto`, the re
 4-7 ms). QP 36 gave 5-7 frames/s but met the encoder's WA1 (30 chunks ending in 1-2 zero bytes) and 2 decode errors:
 QP 32 stays the default. Faster paths (SRTP around lwIP like `neon_rtp_stream`, libpeer without the byte scan, cheaper
 engine calls) are the next step; the executable memories are nearly full (EXEC 4.5 KB, ISRAM 2.3 KB left).
+
+**Send path (a) raw UDP + (b) per NAL unit, 2026-12-17, benchmark mode (no camera: the camera link was down, an RTL
+issue), I pictures of 31.8 KB (27 RTP packets), 75 s each:**
+
+| | `CAM_WEBRTC_RAW_UDP=n` (lwIP) | `=y` (raw) |
+|---|---|---|
+| frames/s | 8.8 (send path bound, CPU idle 0) | **10.0** (encoder bound, 97 ms; CPU idle 9 %) |
+| SRTP packets/s, bit rate | 237, 2.24 Mbit/s | 270, 2.55 Mbit/s |
+| per packet: total / AES-GCM / UDP send | 3.72 / 1.58 / 1.35 ms | **2.67 / 1.52 / 0.42 ms** |
+| send path per frame | 100 ms (+13 ms copy) | 71 ms (+14 ms copy) |
+
+Both PASS (614 and 538 frames, all SRTP on the engine, 0 errors); MediaMTX 0 RTP lost, RTSP read-back decoded without
+error (232 frames in 20 s). With camera-sized pictures (about 48 KB, 38 packets) the send path would take about
+100 ms + 30 ms copy per frame: the AES-GCM engine call (1.5 ms per packet, 57 %) is the next cost to cut.
 
 Expected limits from the earlier board runs: encoder about 10 frames/s at 1920x1072;
 each RTP packet costs one AES-GCM engine call (about 8.8 Mbit/s for 4 KiB on `FX1_CRYPTO_TEST`) plus lwIP from

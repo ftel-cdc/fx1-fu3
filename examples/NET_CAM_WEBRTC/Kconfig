@@ -60,6 +60,37 @@ config CAM_WEBRTC_CONNECT_TIMEOUT_MS
     int "ICE + DTLS-SRTP connection timeout (ms)"
     default 30000
 
+config CAM_WEBRTC_RAW_UDP
+    bool "WebRTC datagrams straight to the Ethernet driver (lwIP keeps the socket, ARP, the fallback)"
+    default y
+    help
+        neon_webrtc_config_t.net: SRTP, STUN and DTLS datagrams get a prebuilt
+        Ethernet/IPv4/UDP header (UDP checksum 0) and go to neon_eth under the
+        lwIP core lock instead of through lwIP's socket, UDP and IP output
+        (about 0.3 instead of 1.2 ms per RTP packet on the board). n: all
+        through lwIP (A/B comparison).
+
+config CAM_WEBRTC_SYNTHETIC
+    bool "Benchmark without the camera (synthetic frame, I pictures only)"
+    default n
+    help
+        The camera owner (sensor, receiver, ISP, 3A) is not started: the
+        CPU writes one textured 1920x1072 I420 frame into the first frame
+        buffer at start-up and the encoder codes it again and again as I
+        pictures, so the send path (RTP, SRTP on the AES-GCM engine, UDP)
+        carries a steady load of the size of a camera picture whatever the
+        scene. For measuring the send path; no ISP or 3A load on the CPU.
+
+config CAM_WEBRTC_SYNTHETIC_SHIFT
+    int "Synthetic texture scale (luma 32 + ((x >> s) ^ (y >> s)) & 0x7F)"
+    default 2
+    range 1 4
+    depends on CAM_WEBRTC_SYNTHETIC
+    help
+        Larger is coarser and smaller pictures. With x264 at QP 32 (CAVLC):
+        1 about 65 KB, 2 about 34 KB, 3 about 20 KB per picture; the SISLAB
+        encoder prints its own size (au_max, kbps).
+
 config CAM_STREAM_ISP_CROP_1072
     bool
     default y

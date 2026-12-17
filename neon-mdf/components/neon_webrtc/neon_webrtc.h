@@ -11,8 +11,8 @@
  *
  *          Lifecycle: neon_webrtc_whip_start() (offer, POST, answer; a session task then runs ICE, DTLS and the
  *          incoming RTCP), neon_webrtc_wait_connected(), neon_webrtc_send_video() per access unit
- *          (neon_webrtc_send_video_at() with the capture time of a live source), neon_webrtc_stop(). One
- *          session at a time.
+ *          (neon_webrtc_send_video_at() with the capture time of a live source, neon_webrtc_send_video_nalus()
+ *          with NAL unit bounds already known), neon_webrtc_stop(). One session at a time.
  * @note    FreeRTOS tasks only (not ISR-safe). send_video() and the session task are serialized by a mutex.
  *          Bring-up limits: no TURN/STUN servers (host candidates on the LAN), no trickle ICE, plain HTTP for
  *          WHIP (no HTTPS), video only.
@@ -57,6 +57,11 @@ typedef struct neon_webrtc_config_s {
     uint32_t timeout_ms;      /* WHIP HTTP exchange; 0 = NEON_WEBRTC_DEFAULT_TIMEOUT_MS */
     uint32_t task_priority;   /* session task; 0 = NEON_WEBRTC_DEFAULT_PRIORITY */
     uint32_t task_stack_words;/* session task; 0 = NEON_WEBRTC_DEFAULT_STACK_WORDS */
+    /* Optional (neon_net.h): UDP datagrams to an IPv4 peer go straight to this interface's Ethernet driver
+     * (prebuilt Ethernet/IPv4/UDP header, UDP checksum 0, under LOCK_TCPIP_CORE) instead of lwIP's UDP/IP
+     * output; lwIP keeps the socket for receiving, resolves the next hop (ARP) and sends whatever the fast path
+     * cannot (next hop unknown, TX ring full). NULL: everything through lwIP. */
+    struct neon_net_handle_s *net;
 } neon_webrtc_config_t;
 
 typedef struct neon_webrtc_stats_s {
@@ -70,9 +75,17 @@ typedef struct neon_webrtc_stats_s {
     uint32_t srtp_auth_failures; /* SRTCP packets that failed authentication */
     uint32_t keyframe_requests;  /* PLI/FIR from the server */
     uint32_t connect_ms;         /* from the POST to CONNECTED */
-    uint32_t udp_sends;          /* UDP datagrams handed to lwIP (all sessions since boot) */
-    uint32_t udp_send_us;        /* time in lwIP sendto() for them, microseconds (wraps) */
+    uint32_t udp_sends;          /* UDP datagrams sent (all sessions since boot) */
+    uint32_t udp_send_us;        /* time spent sending them (raw path or lwIP sendto()), microseconds (wraps) */
+    uint32_t udp_raw_sends;      /* of them straight to the Ethernet driver (config.net) */
+    uint32_t udp_raw_fallbacks;  /* of them through lwIP although config.net was set (no ARP entry, ring full) */
 } neon_webrtc_stats_t;
+
+/** One H.264 NAL unit for neon_webrtc_send_video_nalus(): header byte first, no start code, no trailing zeros. */
+typedef struct neon_webrtc_nalu_s {
+    const uint8_t *data;
+    uint32_t size_bytes;
+} neon_webrtc_nalu_t;
 
 typedef struct neon_webrtc_session_s neon_webrtc_t;
 
@@ -117,6 +130,18 @@ neon_status_t neon_webrtc_send_video(neon_webrtc_t *session, const uint8_t *acce
  */
 neon_status_t neon_webrtc_send_video_at(neon_webrtc_t *session, const uint8_t *access_unit, uint32_t size_bytes,
                                         uint32_t timestamp_90khz);
+
+/**
+ * @brief Send one H.264 access unit given as its NAL units (the caller knows their bounds, as after
+ *        h264enc_split: libpeer does not scan for start codes), stamped with timestamp_90khz.
+ * @param[in] session Connected session.
+ * @param[in] units NAL units in decoding order (SPS/PPS before an IDR slice), CPU memory.
+ * @param[in] count 1..64.
+ * @param[in] timestamp_90khz RTP timestamp of the access unit (90 kHz media clock, wraps at 2^32).
+ * @return NEON_OK, NEON_INVALID_PARAM or NEON_ERROR (not connected, packetizer refused a unit).
+ */
+neon_status_t neon_webrtc_send_video_nalus(neon_webrtc_t *session, const neon_webrtc_nalu_t *units, uint32_t count,
+                                           uint32_t timestamp_90khz);
 
 /**
  * @brief Read and clear the "keyframe requested" flag (PLI/FIR from the server).

@@ -67,11 +67,22 @@ int main(int argc, char **argv) {
         } else { au[n++]=0; au[n++]=0; au[n++]=0; au[n++]=1; au[n++]=0x41; }
         size_t payload = f % 15 == 0 ? 4000 : 700;
         for (size_t i = 0; i < payload; ++i) au[n++] = (uint8_t)(0x11 + i * 7 + f);
-        if (f >= 30) {
-            /* Patch 0008: capture timestamps (90 kHz) as a live source gives them, a 66 ms step from 0x10000000. */
+        if (f < 30) {
+            peer_connection_send_video(pc, au, n);
+        } else {
+            /* Patch 0008: capture timestamps (90 kHz) as a live source gives them, a 66 ms step from 0x10000000.
+             * Patch 0009: the NAL units one by one (their bounds are known here), no start-code scan. */
             peer_connection_set_video_timestamp(pc, 0x10000000u + (uint32_t)(f - 30) * 6000u);
+            size_t start = 4;
+            for (size_t i = 4; i + 4 <= n; ++i) {
+                if (au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 0 && au[i + 3] == 1) {
+                    peer_connection_send_video_nalu(pc, au + start, i - start);
+                    start = i + 4;
+                    i += 3;
+                }
+            }
+            peer_connection_send_video_nalu(pc, au + start, n - start);
         }
-        peer_connection_send_video(pc, au, n);
         for (int k = 0; k < 60; ++k) { peer_connection_loop(pc); usleep(1000); }
     }
     DtlsSrtp *d = (DtlsSrtp *)peer_connection_get_dtls_srtp(pc);

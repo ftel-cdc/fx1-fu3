@@ -4,16 +4,18 @@
  * @details cam_whip_open() posts the WHIP offer (neon_webrtc: libpeer, DTLS 1.2 server, SRTP AEAD_AES_128_GCM on the
  *          AES-GCM engine); cam_whip_wait_connected() waits for ICE + DTLS-SRTP. The encoder task then queues one job
  *          per access unit (cam_whip_submit): its NAL units as h264enc_split left them in a NAL area of the DDR4
- *          (restored header bytes in a prefix) plus SPS/PPS copies. The "cam_whip" task copies the units into one
- *          Annex-B access unit in the SYSRAM (the encoder's slice with aligned 32-bit loads and stores), gives the
- *          NAL area back at once (done callback), then hands the access unit to neon_webrtc_send_video_at() with the
- *          capture timestamp: libpeer packetizes it (RFC 6184 FU-A), every RTP packet is encrypted by the AES-GCM
- *          engine and sent through lwIP. cam_whip_close() drains the queue and deletes the WHIP session.
+ *          (restored header bytes in a prefix) plus SPS/PPS copies. The "cam_whip" task copies the units into the
+ *          SYSRAM back to back (the encoder's slice with aligned 32-bit loads and stores), gives the NAL area back
+ *          at once (done callback), then hands the NAL units to neon_webrtc_send_video_nalus() with the capture
+ *          timestamp: libpeer packetizes each one (RFC 6184 FU-A, no start-code scan), every RTP packet is
+ *          encrypted by the AES-GCM engine and, with config.net, goes straight to the Ethernet driver (lwIP keeps
+ *          the socket, ARP and the fallback). cam_whip_close() drains the queue and deletes the WHIP session.
  */
 #ifndef __CAM_WHIP_H__
 #define __CAM_WHIP_H__
 
 #include <stdint.h>
+#include "neon_net.h"
 #include "neon_types.h"
 #include "neon_webrtc.h"
 #include "h264enc_split.h"
@@ -57,6 +59,7 @@ typedef struct {
     const char *bearer_token; /**< "" or NULL: none */
     uint32_t video_fps;       /**< nominal rate (SDP and the default RTP step; the jobs carry their timestamps) */
     uint32_t priority;        /**< "cam_whip" task priority */
+    neon_net_handle_t *net;   /**< UDP straight to this interface's driver (neon_webrtc_config_t.net); NULL: lwIP */
     cam_whip_done_fn done;
 } cam_whip_config_t;
 
@@ -69,7 +72,7 @@ typedef struct {
     uint32_t keyframe_requests; /**< PLI/FIR taken (I P I P: the next I picture is at most one frame away) */
     uint32_t au_max_bytes;      /**< largest access unit */
     uint64_t copy_ticks;        /**< fx1_mtime ticks copying NAL units into the access unit */
-    uint64_t send_ticks;        /**< fx1_mtime ticks in neon_webrtc_send_video_at() (RTP, SRTP, UDP) */
+    uint64_t send_ticks;        /**< fx1_mtime ticks in neon_webrtc_send_video_nalus() (RTP, SRTP, UDP) */
 } cam_whip_stats_t;
 
 /**

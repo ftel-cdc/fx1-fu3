@@ -179,6 +179,9 @@ static void stream_keep_ps(const h264enc_split_unit_t *unit, uint8_t *store, uin
 static void stream_enc_task(void *argument);
 static void stream_report(uint32_t seconds);
 static void stream_stacks(void);
+#if defined(CONFIG_CAM_WEBRTC_SYNTHETIC)
+static void stream_synthetic_fill(uint32_t base);
+#endif
 
 /*==================================================================================================
 *                                         GLOBAL FUNCTIONS
@@ -218,9 +221,16 @@ static int stream_run(void) {
     if (nal_free == NULL) {
         return (int)STREAM_FAIL_RTOS;
     }
+    cam_stats_t cam;
+#if defined(CONFIG_CAM_WEBRTC_SYNTHETIC)
+    const uint64_t fill_start = fx1_mtime();
+    stream_synthetic_fill(FX1_FPGA_FRAME_BUF_BASE);
+    stream_log_value("BENCHMARK: no camera, synthetic frame (I only), texture shift",
+                     CONFIG_CAM_WEBRTC_SYNTHETIC_SHIFT);
+    stream_log_value("synthetic frame written in ms", (uint32_t)((fx1_mtime() - fill_start) / (FX1_MTIME_HZ / 1000U)));
+#else
     const cam_config_t cam_config = {STREAM_PRIO_ISP, STREAM_PRIO_WORK};
     const cam_status_t opened = cam_open(&cam_config);
-    cam_stats_t cam;
     cam_get_stats(&cam);
     stream_log_value("ISP version", cam.version);
     if (opened != CAM_OK) {
@@ -232,6 +242,7 @@ static int stream_run(void) {
         return (int)STREAM_FAIL_CAMERA;
     }
     stream_log("ISP owned: IQ profile loaded, AEC/AWB running");
+#endif
     cam_log_flush();
     if (neon_net_init(&net, NEON_NET0) != NEON_OK || stream_net_up() != NEON_OK) {
         stream_log("network did not come up");
@@ -328,10 +339,12 @@ static int stream_run(void) {
         vTaskDelay(1);
     }
     cam_whip_close(STREAM_DRAIN_MS);
+#if !defined(CONFIG_CAM_WEBRTC_SYNTHETIC)
     if (result != 0 && result != (int)STREAM_FAIL_WHIP && result != (int)STREAM_FAIL_CONNECT) {
         cam_dump();
     }
     cam_close();
+#endif
     (void)neon_net_stop(net);
     (void)neon_net_deinit(net);
     result = stream_verdict(result);
@@ -347,6 +360,9 @@ static int stream_connect(void) {
     config.bearer_token = CONFIG_CAM_WEBRTC_WHIP_TOKEN;
     config.video_fps = CONFIG_CAM_WEBRTC_FPS;
     config.priority = STREAM_PRIO_WORK;
+#if defined(CONFIG_CAM_WEBRTC_RAW_UDP)
+    config.net = net; /* SRTP/STUN/DTLS datagrams straight to the MAC driver, lwIP for the rest */
+#endif
     config.done = stream_done;
     cam_log_flush();
     const uint64_t t0 = fx1_mtime();
@@ -505,8 +521,13 @@ static neon_status_t stream_open_encoder(void) {
     config.crop_bottom = 0U;
     config.frame_rate_fps = CONFIG_CAM_WEBRTC_FPS;
     config.qp = CONFIG_CAM_WEBRTC_QP;
+#if defined(CONFIG_CAM_WEBRTC_SYNTHETIC)
+    config.gop_m = 1U; /* a still frame: I pictures keep the load at the size of a camera picture */
+    config.gop_n = 1U;
+#else
     config.gop_m = CONFIG_CAM_WEBRTC_GOP_M;
     config.gop_n = CONFIG_CAM_WEBRTC_GOP_M == 1 ? 1U : 2U;
+#endif
     config.sequence_frames = NEON_VIDEO_ENC_MAX_SEQUENCE_FRAMES;
     config.reference_addr = FX1_FPGA_H264_REF_BASE;
     config.reference_size_bytes = FX1_FPGA_H264_REF_SIZE;
@@ -602,7 +623,13 @@ static void stream_enc_task(void *argument) {
         uint32_t slot = 0U;
         uint32_t base = 0U;
         t0 = fx1_mtime();
+#if defined(CONFIG_CAM_WEBRTC_SYNTHETIC)
+        slot = CAM_NO_SLOT; /* cam_release() ignores it */
+        base = FX1_FPGA_FRAME_BUF_BASE;
+        const int got = 1;
+#else
         const int got = cam_wait_frame(STREAM_FRAME_WAIT_MS, &slot, &base);
+#endif
         counters.frame_wait_ticks += fx1_mtime() - t0;
         if (!got) {
             ++counters.no_frame;
@@ -795,6 +822,8 @@ static void stream_report(uint32_t seconds) {
                                     : 0U);
     cam_log_field("udp_us_pkt",
                   datagrams != 0U ? (whip.webrtc.udp_send_us - previous_whip.webrtc.udp_send_us) / datagrams : 0U);
+    cam_log_field("udp_raw", whip.webrtc.udp_raw_sends);
+    cam_log_field("udp_lwip", whip.webrtc.udp_raw_fallbacks);
     cam_log_field("srtcp_in", whip.webrtc.rtcp_packets);
     cam_log_field("srtcp_auth_fail", whip.webrtc.srtp_auth_failures);
     cam_log_field("pli", whip.webrtc.keyframe_requests);
@@ -859,6 +888,39 @@ static void stream_report(uint32_t seconds) {
     previous_irqs = h264_irqs;
     previous_time = now;
 }
+
+#if defined(CONFIG_CAM_WEBRTC_SYNTHETIC)
+/* Benchmark frame (I420 1920x1072 in the DDR4, 32-bit stores): luma 32 + ((x >> s) ^ (y >> s)) & 0x7F, chroma
+ * gradients. */
+static void stream_synthetic_fill(uint32_t base) {
+    const uint32_t shift = (uint32_t)CONFIG_CAM_WEBRTC_SYNTHETIC_SHIFT;
+    volatile uint32_t *luma = (volatile uint32_t *)(uintptr_t)base;
+    for (uint32_t row = 0U; row < CAM_OUT_HEIGHT; ++row) {
+        const uint32_t ry = row >> shift;
+        for (uint32_t x = 0U; x < CAM_WIDTH; x += 4U) {
+            uint32_t word = 0U;
+            for (uint32_t k = 0U; k < 4U; ++k) {
+                word |= (32U + ((((x + k) >> shift) ^ ry) & 0x7FU)) << (8U * k);
+            }
+            luma[(row * CAM_WIDTH + x) / 4U] = word;
+        }
+    }
+    const uint32_t chroma_width = CAM_WIDTH / 2U;
+    volatile uint32_t *u = (volatile uint32_t *)(uintptr_t)(base + CAM_Y_BYTES);
+    volatile uint32_t *v = (volatile uint32_t *)(uintptr_t)(base + CAM_Y_BYTES + CAM_Y_BYTES / 4U);
+    for (uint32_t row = 0U; row < CAM_OUT_HEIGHT / 2U; ++row) {
+        const uint32_t v_level = 96U + ((row >> 3) & 0x3FU);
+        for (uint32_t x = 0U; x < chroma_width; x += 4U) {
+            uint32_t word = 0U;
+            for (uint32_t k = 0U; k < 4U; ++k) {
+                word |= (96U + (((x + k) >> 3) & 0x3FU)) << (8U * k);
+            }
+            u[(row * chroma_width + x) / 4U] = word;
+            v[(row * chroma_width + x) / 4U] = v_level * 0x01010101UL;
+        }
+    }
+}
+#endif
 
 /* Stack left on each task (words), printed at the end: sizes for the next build. */
 static void stream_stacks(void) {

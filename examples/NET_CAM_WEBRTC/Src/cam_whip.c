@@ -21,7 +21,6 @@
 ==================================================================================================*/
 #define CAM_WHIP_STACK_WORDS 2048U
 #define CAM_WHIP_IDLE_MS 20U
-#define CAM_WHIP_START_CODE_BYTES 4U
 
 /*==================================================================================================
 *                                         LOCAL VARIABLES
@@ -38,10 +37,8 @@ static struct {
     cam_whip_stats_t stats;
 } whip;
 
-/* One Annex-B access unit (SYSRAM), 4 bytes of room for the alignment pad. */
+/* The NAL units of one access unit back to back (SYSRAM), 4 bytes of room for the alignment pad. */
 static uint8_t whip_au[CAM_WHIP_AU_MAX_BYTES + 4U] __attribute__((aligned(4)));
-
-static const uint8_t whip_start_code[CAM_WHIP_START_CODE_BYTES] = {0U, 0U, 0U, 1U};
 
 /*==================================================================================================
 *                                   PRIVATE FUNCTION PROTOTYPES
@@ -69,6 +66,7 @@ neon_status_t cam_whip_open(const cam_whip_config_t *config) {
     webrtc.whip_url = config->whip_url;
     webrtc.bearer_token = config->bearer_token;
     webrtc.video_fps = config->video_fps;
+    webrtc.net = config->net;
     const neon_status_t status = neon_webrtc_whip_start(&whip.session, &webrtc);
     if (status != NEON_OK) {
         neon_webrtc_get_stats(NULL, &whip.stats.webrtc);
@@ -167,9 +165,9 @@ static void cam_whip_task(void *argument) {
     vTaskDelete(NULL);
 }
 
-/* Copy the job into one Annex-B access unit, give its NAL area back, send. The largest unit (the slice) is copied
- * word by word: the access unit starts at a pad of 0..3 bytes chosen so that its destination has the alignment of
- * its source in the NAL area. */
+/* Copy the job's NAL units back to back into the SYSRAM (no start codes: neon_webrtc_send_video_nalus() takes
+ * their bounds), give its NAL area back, send. The largest unit (the slice) is copied word by word: the units
+ * start at a pad of 0..3 bytes chosen so that its destination has the alignment of its source in the NAL area. */
 static void cam_whip_send(const cam_whip_job_t *job) {
     ++whip.stats.jobs;
     const uint64_t copy_start = fx1_mtime();
@@ -178,7 +176,7 @@ static void cam_whip_send(const cam_whip_job_t *job) {
     uint32_t largest_offset = 0U;
     for (uint32_t i = 0U; i < job->unit_count; ++i) {
         const cam_whip_unit_t *unit = &job->units[i];
-        total += CAM_WHIP_START_CODE_BYTES + unit->prefix_bytes; /* offset of the unit's data */
+        total += unit->prefix_bytes; /* offset of the unit's data */
         if (i == 0U || unit->size_bytes > job->units[largest].size_bytes) {
             largest = i;
             largest_offset = total;
@@ -191,11 +189,12 @@ static void cam_whip_send(const cam_whip_job_t *job) {
         return;
     }
     uint8_t *const au = &whip_au[(job->units[largest].addr - largest_offset) & 3U];
+    neon_webrtc_nalu_t nalus[CAM_WHIP_UNITS_MAX];
     uint32_t size = 0U;
     for (uint32_t i = 0U; i < job->unit_count; ++i) {
         const cam_whip_unit_t *unit = &job->units[i];
-        memcpy(&au[size], whip_start_code, CAM_WHIP_START_CODE_BYTES);
-        size += CAM_WHIP_START_CODE_BYTES;
+        nalus[i].data = &au[size];
+        nalus[i].size_bytes = unit->prefix_bytes + unit->size_bytes;
         memcpy(&au[size], unit->prefix, unit->prefix_bytes);
         size += unit->prefix_bytes;
         if (i == largest) {
@@ -211,7 +210,7 @@ static void cam_whip_send(const cam_whip_job_t *job) {
     if (size > whip.stats.au_max_bytes) {
         whip.stats.au_max_bytes = size;
     }
-    if (neon_webrtc_send_video_at(whip.session, au, size, job->timestamp) != NEON_OK) {
+    if (neon_webrtc_send_video_nalus(whip.session, nalus, job->unit_count, job->timestamp) != NEON_OK) {
         ++whip.stats.send_errors;
     }
     whip.stats.send_ticks += fx1_mtime() - send_start;

@@ -4,7 +4,7 @@ Publish one H.264 video track to a WHIP server (RFC 9725) such as MediaMTX, Free
 
 ```text
 neon_webrtc/
-  neon_webrtc.h                     API: whip_start, wait_connected, send_video(_at), take_keyframe_request, stats, stop
+  neon_webrtc.h                     API: whip_start, wait_connected, send_video(_at|_nalus), take_keyframe_request, stats, stop
   src/neon_webrtc.c                 WHIP over HTTP/1.1 (lwIP sockets), session task, mutex around libpeer
   third_party/libpeer/              git submodule github.com/sepfy/libpeer @ 5b849de (MIT), never modified
   patches/000N-*.patch              the Neon changes to libpeer, applied in the build tree at configure time
@@ -53,7 +53,15 @@ Patches (all marked `Neon:` in the code; the libpeer clone used to write them is
 fields in the ICE candidate parser (network input); 0005 `peer_connection_get_dtls_srtp()`; 0006 IPv4-only lwIP
 host address; 0007 seed the CTR_DRBG before the DTLS server's cookie key (libpeer used it unseeded with mbedTLS 3.x);
 0008 `peer_connection_set_video_timestamp()`: RTP timestamp of the next access unit (a live camera stamps its capture
-time instead of the fixed step).
+time instead of the fixed step); 0009 `peer_connection_send_video_nalu()`: one NAL unit whose bounds the caller knows,
+packetized without the byte-by-byte start-code scan (`neon_webrtc_send_video_nalus()`).
+
+Raw UDP path (`neon_webrtc_config_t.net`): `port/neon_webrtc_libpeer_port.c` gives every datagram to an IPv4 peer a
+prebuilt Ethernet/IPv4/UDP header (IPv4 checksum computed, UDP checksum 0) and queues it with
+`neon_eth_transmit_segments()` under `LOCK_TCPIP_CORE()`; the next hop comes from lwIP's ARP table, and lwIP's
+`sendto()` takes what the path cannot (no ARP entry yet, TX ring full). lwIP keeps the socket for receiving. Board
+2026-12-17 (`examples/NET_CAM_WEBRTC` benchmark): 0.42 instead of 1.35 ms per RTP packet; stats `udp_raw_sends`,
+`udp_raw_fallbacks`, `udp_send_us`.
 
 Trimmed builds: without `LWIP_DNS` (`CONFIG_NEON_MDF_NET_DNS=n`) the WHIP host must be an IPv4 address and the libpeer
 port makes name resolution fail (host candidates on the LAN are addresses); the application may also cut mbedTLS down

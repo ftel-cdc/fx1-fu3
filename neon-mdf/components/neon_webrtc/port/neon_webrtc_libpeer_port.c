@@ -18,6 +18,10 @@
 #include "task.h"
 #include "fx1_fw.h"
 #include "arch/cc.h" /* neon_net formatter and random numbers */
+#include "lwip/etharp.h"
+#include "lwip/netif.h"
+#include "lwip/tcpip.h"
+#include "neon_net.h"
 
 void neon_net_port_seed(const uint8_t *bytes, uint32_t size_bytes);
 
@@ -276,16 +280,129 @@ int usleep(useconds_t microseconds) {
     return 0;
 }
 
-/* ---- timed UDP send ---------------------------------------------------------------------------------------- */
+/* ---- UDP send: raw fast path, timed ------------------------------------------------------------------------ */
+#define PORT_RAW_ETH_BYTES 14U
+#define PORT_RAW_IP_BYTES 20U
+#define PORT_RAW_UDP_BYTES 8U
+#define PORT_RAW_HEADER_BYTES (PORT_RAW_ETH_BYTES + PORT_RAW_IP_BYTES + PORT_RAW_UDP_BYTES)
+#define PORT_RAW_PAYLOAD_MAX (NEON_ETH_FRAME_MAX_BYTES - PORT_RAW_HEADER_BYTES)
+
 static volatile uint32_t port_sends;
 static volatile uint64_t port_send_ticks;
+static neon_net_handle_t *port_raw_net;
+static int port_raw_fd = -1;
+static uint16_t port_raw_source_port; /* network order */
+static uint16_t port_raw_ip_id;
+static volatile uint32_t port_raw_sends;
+static volatile uint32_t port_raw_fallbacks;
+
+static void port_put16(uint8_t *at, uint32_t value) {
+    at[0] = (uint8_t)(value >> 8);
+    at[1] = (uint8_t)value;
+}
+
+/* One's complement sum of the 20-byte IPv4 header (checksum field 0); the MAC inserts the same value. */
+static uint16_t port_ip_checksum(const uint8_t *ip) {
+    uint32_t sum = 0U;
+    for (uint32_t i = 0U; i < PORT_RAW_IP_BYTES; i += 2U) {
+        sum += ((uint32_t)ip[i] << 8) | ip[i + 1U];
+    }
+    while ((sum >> 16) != 0U) {
+        sum = (sum & 0xFFFFU) + (sum >> 16);
+    }
+    return (uint16_t)~sum;
+}
+
+/* Ethernet/IPv4/UDP header + the datagram to the driver under the lwIP core lock (the stack is the driver's
+ * owner). Returns 1 when queued; 0 when lwIP has to send it (no route or next-hop MAC yet, ring full, other). */
+static int port_raw_send(int s, const void *data, size_t size, const struct sockaddr *to, socklen_t tolen) {
+    if (port_raw_net == NULL || to == NULL || tolen < (socklen_t)sizeof(struct sockaddr_in) ||
+        to->sa_family != AF_INET || size > PORT_RAW_PAYLOAD_MAX) {
+        return 0;
+    }
+    if (s != port_raw_fd) {
+        struct sockaddr_in local;
+        socklen_t length = sizeof(local);
+        if (lwip_getsockname(s, (struct sockaddr *)&local, &length) != 0 || local.sin_family != AF_INET ||
+            local.sin_port == 0U) {
+            return 0;
+        }
+        port_raw_fd = s;
+        port_raw_source_port = local.sin_port;
+    }
+    const struct sockaddr_in *peer = (const struct sockaddr_in *)to;
+    uint32_t header_words[(PORT_RAW_HEADER_BYTES + 3U) / 4U];
+    uint8_t *header = (uint8_t *)header_words;
+    int queued = 0;
+    LOCK_TCPIP_CORE();
+    struct netif *netif = neon_net_get_netif(port_raw_net);
+    neon_eth_handle_t *eth = neon_net_get_eth(port_raw_net);
+    if (netif != NULL && eth != NULL && netif_is_up(netif) && netif_is_link_up(netif) &&
+        !ip4_addr_isany_val(*netif_ip4_addr(netif))) {
+        ip4_addr_t destination;
+        ip4_addr_set_u32(&destination, peer->sin_addr.s_addr);
+        ip4_addr_t hop = destination;
+        if (!ip4_addr_net_eq(&destination, netif_ip4_addr(netif), netif_ip4_netmask(netif))) {
+            hop = *netif_ip4_gw(netif);
+        }
+        struct eth_addr *mac = NULL;
+        const ip4_addr_t *found = NULL;
+        if (etharp_find_addr(netif, &hop, &mac, &found) >= 0 && mac != NULL) {
+            const uint32_t udp_bytes = PORT_RAW_UDP_BYTES + (uint32_t)size;
+            const uint32_t source = ip4_addr_get_u32(netif_ip4_addr(netif)); /* network order */
+            memcpy(header, mac->addr, 6U);
+            memcpy(header + 6, netif->hwaddr, 6U);
+            port_put16(header + 12, 0x0800U);
+            uint8_t *ip = header + PORT_RAW_ETH_BYTES;
+            ip[0] = 0x45U; /* IPv4, no options */
+            ip[1] = 0U;
+            port_put16(ip + 2, PORT_RAW_IP_BYTES + udp_bytes);
+            port_put16(ip + 4, port_raw_ip_id++);
+            port_put16(ip + 6, 0x4000U); /* DF */
+            ip[8] = 64U;                 /* TTL */
+            ip[9] = 17U;                 /* UDP */
+            port_put16(ip + 10, 0U);
+            memcpy(ip + 12, &source, 4U);
+            memcpy(ip + 16, &peer->sin_addr.s_addr, 4U);
+            port_put16(ip + 10, port_ip_checksum(ip));
+            uint8_t *udp = ip + PORT_RAW_IP_BYTES;
+            memcpy(udp, &port_raw_source_port, 2U);
+            memcpy(udp + 2, &peer->sin_port, 2U);
+            port_put16(udp + 4, udp_bytes);
+            port_put16(udp + 6, 0U); /* no checksum (IPv4) */
+            const neon_eth_segment_t pieces[2] = {{header, PORT_RAW_HEADER_BYTES}, {(const uint8_t *)data, (uint32_t)size}};
+            queued = neon_eth_transmit_segments(eth, pieces, size != 0U ? 2U : 1U) == NEON_OK;
+        }
+    }
+    UNLOCK_TCPIP_CORE();
+    return queued;
+}
 
 int neon_webrtc_port_sendto(int s, const void *data, size_t size, int flags, const struct sockaddr *to, socklen_t tolen) {
     const uint64_t start = fx1_mtime();
-    const int ret = lwip_sendto(s, data, size, flags, to, tolen);
+    int ret;
+    if (port_raw_send(s, data, size, to, tolen)) {
+        ret = (int)size;
+        ++port_raw_sends;
+    } else {
+        ret = lwip_sendto(s, data, size, flags, to, tolen);
+        if (port_raw_net != NULL) {
+            ++port_raw_fallbacks;
+        }
+    }
     port_send_ticks += fx1_mtime() - start;
     ++port_sends;
     return ret;
+}
+
+void neon_webrtc_port_set_raw(struct neon_net_handle_s *net) {
+    port_raw_net = net;
+    port_raw_fd = -1;
+}
+
+void neon_webrtc_port_raw_counts(uint32_t *raw, uint32_t *fallbacks) {
+    *raw = port_raw_sends;
+    *fallbacks = port_raw_fallbacks;
 }
 
 void neon_webrtc_port_send_time(uint32_t *sends, uint64_t *ticks) {

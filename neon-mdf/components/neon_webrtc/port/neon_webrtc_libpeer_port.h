@@ -61,9 +61,13 @@ struct ip_mreq {
 
 #define socket(domain, type, protocol) lwip_socket(domain, type, protocol)
 #define bind(s, name, namelen) lwip_bind(s, name, namelen)
-/* sendto() is timed (neon_webrtc_stats_t udp_sends/udp_send_us: the lwIP + MAC share of a media packet). */
+/* sendto() is timed (neon_webrtc_stats_t udp_sends/udp_send_us) and, with neon_webrtc_port_set_raw(), sends IPv4
+ * datagrams straight to the Ethernet driver (prebuilt header) instead of lwIP's UDP/IP output. */
+struct neon_net_handle_s;
 int neon_webrtc_port_sendto(int s, const void *data, size_t size, int flags, const struct sockaddr *to, socklen_t tolen);
 void neon_webrtc_port_send_time(uint32_t *sends, uint64_t *ticks);
+void neon_webrtc_port_set_raw(struct neon_net_handle_s *net);
+void neon_webrtc_port_raw_counts(uint32_t *raw, uint32_t *fallbacks);
 #define sendto(s, data, size, flags, to, tolen) neon_webrtc_port_sendto(s, data, size, flags, to, tolen)
 #define recvfrom(s, mem, len, flags, from, fromlen) lwip_recvfrom(s, mem, len, flags, from, fromlen)
 #define setsockopt(s, level, optname, optval, optlen) lwip_setsockopt(s, level, optname, optval, optlen)
