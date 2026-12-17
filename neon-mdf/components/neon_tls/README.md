@@ -51,6 +51,7 @@ neon_tls_set_config(tls, &config);            /* parses and copies certificates/
 neon_tls_connect(tls, "broker.example.com", 8883U);
 neon_tls_write(tls, data, size, NULL);
 neon_tls_read(tls, buffer, sizeof(buffer), &got);   /* got == 0: peer closed */
+neon_tls_read_timeout(tls, buffer, sizeof(buffer), &got, 20U); /* poll: NEON_TIMEOUT when nothing came (neon_mqtt) */
 neon_tls_close(tls);                           /* close_notify; handle reusable */
 neon_tls_deinit(tls);
 ```

@@ -343,6 +343,22 @@ neon_status_t neon_tls_read(neon_tls_handle_t *handle, uint8_t *data, uint32_t s
     }
 }
 
+/** @copydoc neon_tls_read_timeout */
+neon_status_t neon_tls_read_timeout(neon_tls_handle_t *handle, uint8_t *data, uint32_t size_bytes,
+                                    uint32_t *read_bytes, uint32_t timeout_ms) {
+    if (!tls_valid(handle) || timeout_ms == 0U) {
+        return NEON_INVALID_PARAM;
+    }
+    mbedtls_ssl_conf_read_timeout(&handle->conf, timeout_ms);
+    const neon_status_t status = neon_tls_read(handle, data, size_bytes, read_bytes);
+    mbedtls_ssl_conf_read_timeout(&handle->conf, handle->timeout_ms);
+    /* The BIO left the socket at timeout_ms for both directions: writes get the configured bound back. */
+    if (handle->socket >= 0 && handle->socket_timeout_ms != handle->timeout_ms) {
+        (void)tls_set_socket_timeouts(handle, handle->timeout_ms);
+    }
+    return status;
+}
+
 /** @copydoc neon_tls_close */
 neon_status_t neon_tls_close(neon_tls_handle_t *handle) {
     if (!tls_valid(handle)) {

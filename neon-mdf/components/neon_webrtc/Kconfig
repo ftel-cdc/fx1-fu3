@@ -1,5 +1,5 @@
 config NEON_MDF_WEBRTC
-    bool "Build Neon WebRTC (WHIP publisher on libpeer)"
+    bool "Build Neon WebRTC (WHIP publisher / peer sessions on libpeer)"
     default n
     depends on NEON_MDF_TLS && !NEON_MDF_NET_NO_SYS
     select NEON_MDF_TLS_DTLS_SRTP
@@ -13,6 +13,26 @@ config NEON_MDF_WEBRTC
         neon_mdf_add_webrtc() after neon_mdf_add_tls().
 
 if NEON_MDF_WEBRTC
+
+config NEON_MDF_WEBRTC_MAX_SESSIONS
+    int "Sessions at once (WHIP or peer)"
+    default 1
+    range 1 4
+    help
+        Each session has its own libpeer peer connection (about 75 KiB of
+        FreeRTOS heap with the data channel buffers), DTLS context, task
+        (16 KiB stack) and SRTP keys: every viewer costs its own AES-GCM
+        engine call per RTP packet.
+
+config NEON_MDF_WEBRTC_DATACHANNEL
+    bool "Data channels (libpeer's internal SCTP over DTLS)"
+    default n
+    help
+        Peer sessions with an m=application section: text messages on
+        reliable ordered channels (neon_webrtc_channel_open/_send, events
+        CHANNELS_READY / CHANNEL_MESSAGE). libpeer's SCTP with the Neon
+        patch 0012 (retransmission, in-order delivery, reassembly): about
+        5 KiB of code. Off: stubs, WHIP and video-only peers.
 
 config NEON_MDF_WEBRTC_LOG_LEVEL
     int "libpeer log level (0 error, 1 warn, 2 info, 3 debug)"

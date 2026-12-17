@@ -24,12 +24,20 @@ endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_libpeer_patches} ${_libpeer_dir}/src/dtls_srtp.c
              ${_libpeer_dir}/src/peer_connection.c ${_libpeer_dir}/src/sdp.c ${_libpeer_dir}/src/ice.c)
 
-# libpeer core: ICE agent (host candidates), STUN, DTLS-SRTP, RTP/RTCP, SDP. Not built: SCTP data channels
-# (stubs in port/), mDNS, the MQTT/HTTP signaling client (coreHTTP/coreMQTT/cJSON; neon_webrtc does WHIP
-# itself), libsrtp (neon_tls_srtp).
+# libpeer core: ICE agent (host + server-reflexive candidates, patch 0011), STUN, DTLS-SRTP, RTP/RTCP, SDP; with
+# CONFIG_NEON_MDF_WEBRTC_DATACHANNEL the internal SCTP of data channels (CONFIG_USE_USRSCTP=0, reliable with patch
+# 0012), otherwise stubs (port/neon_webrtc_sctp_stubs.c). Not built: mDNS (stub in port/),
+# the MQTT/HTTP signaling client (coreHTTP/coreMQTT/cJSON; neon_webrtc does WHIP itself, peer mode leaves signaling
+# to the application), libsrtp (neon_tls_srtp), usrsctp.
 set(_libpeer_sources address.c agent.c base64.c dtls_srtp.c ice.c peer_connection.c ports.c rtcp.c rtp.c sdp.c
     socket.c stun.c utils.c)
+if(CONFIG_NEON_MDF_WEBRTC_DATACHANNEL)
+  list(APPEND _libpeer_sources sctp.c)
+endif()
 list(TRANSFORM _libpeer_sources PREPEND ${_libpeer_build}/src/)
+if(NOT CONFIG_NEON_MDF_WEBRTC_DATACHANNEL)
+  list(APPEND _libpeer_sources port/neon_webrtc_sctp_stubs.c) # no data channels: libpeer's SCTP left out
+endif()
 
 add_library(neon_mdf_libpeer STATIC ${_libpeer_sources} port/neon_webrtc_libpeer_port.c)
 target_include_directories(neon_mdf_libpeer PUBLIC ${_libpeer_build}/src PRIVATE ${CMAKE_CURRENT_LIST_DIR}/port)
@@ -50,4 +58,7 @@ target_compile_features(neon_mdf_webrtc PUBLIC c_std_11)
 target_compile_options(neon_mdf_webrtc PRIVATE -Wall -Wextra)
 if(CONFIG_NEON_MDF_WEBRTC_LOOP_MS)
   target_compile_definitions(neon_mdf_webrtc PRIVATE NEON_WEBRTC_LOOP_MS=${CONFIG_NEON_MDF_WEBRTC_LOOP_MS}U)
+endif()
+if(CONFIG_NEON_MDF_WEBRTC_MAX_SESSIONS)
+  target_compile_definitions(neon_mdf_webrtc PRIVATE NEON_WEBRTC_MAX_SESSIONS=${CONFIG_NEON_MDF_WEBRTC_MAX_SESSIONS}U)
 endif()

@@ -73,9 +73,10 @@
  * instruction against 8.0 in the SYSRAM window): what a TLS/DTLS session runs only in its handshake (mbedTLS minus
  * the record path: GCM, the cipher wrapper, SSL record layer stay warm; bignum_core and SHA-256 are in .fast; the
  * ECDHE arithmetic bignum/ECP stays in .fast or, with FX1_FPGA_FAST_TLS_PK_IN_WINDOW, in the window), the
- * TCP of lwIP (WHIP signaling, MQTT/HTTPS handshakes; UDP media and the tcpip thread stay warm), ICE/STUN/SDP/HTTP of
- * libpeer (its agent stays warm: agent_send() carries every RTP packet), and the
- * camera ISP SDK's one-time profile loading. Patterns that match nothing cost nothing.
+ * TCP of lwIP (WHIP signaling, MQTT/HTTPS handshakes; UDP media and the tcpip thread stay warm), ICE/STUN/SDP/HTTP and
+ * the data channels' SCTP of libpeer (its agent stays warm: agent_send() carries every RTP packet), the MQTT client and
+ * JSON (a few messages per second), SNTP, an application's cloud protocol core (fcam_core.c), and the camera ISP SDK's one-time
+ * profile loading. Patterns that match nothing cost nothing.
  */
 #define FX1_FPGA_DDR_COLD_FILES                                                \
     *libneon_mdf_mbedtls.a:asn1*.c.obj                                         \
@@ -109,6 +110,12 @@
     *libneon_mdf_libpeer.a:utils.c.obj                                         \
     *libneon_mdf_libpeer.a:*whip*.c.obj                                        \
     *libneon_mdf_libpeer.a:http*.c.obj                                         \
+    *libneon_mdf_libpeer.a:sctp.c.obj                                          \
+    *libneon_mdf_coremqtt.a:*.c.obj                                            \
+    *libneon_mdf_mqtt.a:*.c.obj                                                \
+    *libneon_mdf_json.a:*.c.obj                                                \
+    *libneon_mdf_lwip.a:sntp.c.obj                                             \
+    *fcam_core.c.obj                                                           \
     *libisp_sdk.a:isp_bin.c.obj                                                \
     *fx1_isp_iq_loader.c.obj                                                   \
     *imx274_init.c.obj
@@ -144,6 +151,12 @@
     *libneon_mdf_libpeer.a:utils.c.obj(.text .text.*)                          \
     *libneon_mdf_libpeer.a:*whip*.c.obj(.text .text.*)                         \
     *libneon_mdf_libpeer.a:http*.c.obj(.text .text.*)                          \
+    *libneon_mdf_libpeer.a:sctp.c.obj(.text .text.*)                           \
+    *libneon_mdf_coremqtt.a:*.c.obj(.text .text.*)                             \
+    *libneon_mdf_mqtt.a:*.c.obj(.text .text.*)                                 \
+    *libneon_mdf_json.a:*.c.obj(.text .text.*)                                 \
+    *libneon_mdf_lwip.a:sntp.c.obj(.text .text.*)                              \
+    *fcam_core.c.obj(.text .text.*)                                            \
     *libisp_sdk.a:isp_bin.c.obj(.text .text.*)                                 \
     *fx1_isp_iq_loader.c.obj(.text .text.*)                                    \
     *imx274_init.c.obj(.text .text.*)

@@ -1,6 +1,7 @@
 /**
  * @file    neon_webrtc.h
- * @brief   Neon WebRTC: publish one H.264 video track to a WHIP server (RFC 9725), e.g. MediaMTX.
+ * @brief   Neon WebRTC: publish one H.264 video track to a WHIP server (RFC 9725), e.g. MediaMTX, or to a peer that
+ *          answers an offer carried by the application's own signaling (peer mode, with a data channel).
  * @details Stack: libpeer (components/neon_webrtc/third_party/libpeer + patches/) for the ICE agent (host
  *          candidates, connectivity checks as the controlling agent, STUN answers), the DTLS-SRTP handshake (as
  *          DTLS server: the offer carries a=setup:passive, MediaMTX/pion answers active) and the H.264 RTP
@@ -12,10 +13,20 @@
  *          Lifecycle: neon_webrtc_whip_start() (offer, POST, answer; a session task then runs ICE, DTLS and the
  *          incoming RTCP), neon_webrtc_wait_connected(), neon_webrtc_send_video() per access unit
  *          (neon_webrtc_send_video_at() with the capture time of a live source, neon_webrtc_send_video_nalus()
- *          with NAL unit bounds already known), neon_webrtc_stop(). One session at a time.
- * @note    FreeRTOS tasks only (not ISR-safe). send_video() and the session task are serialized by a mutex.
- *          Bring-up limits: no TURN/STUN servers (host candidates on the LAN), no trickle ICE, plain HTTP for
- *          WHIP (no HTTPS), video only.
+ *          with NAL unit bounds already known), neon_webrtc_stop().
+ *          Peer mode: neon_webrtc_peer_create() gathers candidates (host, plus a server-reflexive one per STUN or
+ *          TURN server: libpeer patch 0011) and returns the full offer (no trickle ICE) for the application's
+ *          signaling (MQTT, WebSocket, ...); neon_webrtc_peer_set_answer() starts ICE and DTLS. With
+ *          config.datachannel the offer has an m=application section; once the SCTP association is up
+ *          (NEON_WEBRTC_EVENT_CHANNELS_READY) the application opens its channel (neon_webrtc_channel_open(): reliable,
+ *          ordered, odd stream IDs as the DTLS server) and exchanges text messages (NEON_WEBRTC_EVENT_CHANNEL_MESSAGE,
+ *          neon_webrtc_channel_send(); internal SCTP with retransmission, libpeer patch 0012). Up to
+ *          CONFIG_NEON_MDF_WEBRTC_MAX_SESSIONS sessions at once (one task each); every session encrypts its own SRTP.
+ * @note    FreeRTOS tasks only (not ISR-safe). send_video() and the session task are serialized by a recursive mutex;
+ *          event callbacks run in the session task with that mutex held: they may call neon_webrtc_channel_open/
+ *          _send on the same session, must not block, and must copy event data they keep.
+ *          Limits: relayed candidates of our own (TURN Allocate) are not used (a peer's relayed candidate is
+ *          reachable), no trickle ICE, plain HTTP for WHIP (no HTTPS), video only.
  */
 #ifndef __NEON_WEBRTC_H__
 #define __NEON_WEBRTC_H__
@@ -37,6 +48,8 @@ extern "C" {
 #define NEON_WEBRTC_DEFAULT_TIMEOUT_MS 10000U   /* WHIP HTTP exchange when timeout_ms is 0 */
 #define NEON_WEBRTC_DEFAULT_STACK_WORDS 4096U   /* session task (DTLS handshake, ECDHE) */
 #define NEON_WEBRTC_DEFAULT_PRIORITY 3U
+#define NEON_WEBRTC_ICE_SERVERS_MAX 5U         /* STUN/TURN servers of a peer session */
+#define NEON_WEBRTC_OFFER_MAX_BYTES 8192U      /* largest offer neon_webrtc_peer_create() writes (libpeer SDP buffer) */
 
 /*==================================================================================================
 *                                  STRUCTURES AND OTHER TYPEDEFS
@@ -79,7 +92,35 @@ typedef struct neon_webrtc_stats_s {
     uint32_t udp_send_us;        /* time spent sending them (raw path or lwIP sendto()), microseconds (wraps) */
     uint32_t udp_raw_sends;      /* of them straight to the Ethernet driver (config.net) */
     uint32_t udp_raw_fallbacks;  /* of them through lwIP although config.net was set (no ARP entry, ring full) */
+    uint32_t channel_received;   /* data channel messages received (peer mode) */
+    uint32_t channel_sent;       /* data channel messages sent */
+    uint32_t sctp_retransmissions; /* SCTP DATA chunks sent again */
+    uint32_t sctp_drops;         /* SCTP DATA chunks given up or not kept for retransmission */
 } neon_webrtc_stats_t;
+
+/** Events of a peer session (neon_webrtc_peer_config_t.on_event). */
+typedef enum {
+    NEON_WEBRTC_EVENT_STATE = 0,          /* event.state changed (CHECKING, CONNECTED, FAILED, CLOSED) */
+    NEON_WEBRTC_EVENT_CHANNELS_READY = 1, /* SCTP association up: neon_webrtc_channel_open() may be called */
+    NEON_WEBRTC_EVENT_CHANNEL_MESSAGE = 2,/* event.data / size_bytes on channel event.stream_id (not NUL-terminated) */
+    NEON_WEBRTC_EVENT_CHANNELS_CLOSED = 3,/* the peer closed the SCTP association */
+    NEON_WEBRTC_EVENT_KEYFRAME = 4,       /* PLI or FIR from the peer */
+} neon_webrtc_event_type_t;
+
+typedef struct neon_webrtc_event_s {
+    neon_webrtc_event_type_t type;
+    neon_webrtc_state_t state;
+    uint16_t stream_id;
+    const uint8_t *data;
+    uint32_t size_bytes;
+} neon_webrtc_event_t;
+
+/** One STUN or TURN server: "stun:host:port" or "turn:host:port" (TURN gives the server-reflexive address only). */
+typedef struct neon_webrtc_ice_server_s {
+    const char *url;
+    const char *username;   /* TURN, NULL otherwise */
+    const char *credential; /* TURN, NULL otherwise */
+} neon_webrtc_ice_server_t;
 
 /** One H.264 NAL unit for neon_webrtc_send_video_nalus(): header byte first, no start code, no trailing zeros. */
 typedef struct neon_webrtc_nalu_s {
@@ -88,6 +129,22 @@ typedef struct neon_webrtc_nalu_s {
 } neon_webrtc_nalu_t;
 
 typedef struct neon_webrtc_session_s neon_webrtc_t;
+
+/** Event callback of a peer session (session task, session mutex held). */
+typedef void (*neon_webrtc_event_fn)(neon_webrtc_t *session, void *context, const neon_webrtc_event_t *event);
+
+/** Peer-mode settings (the strings are copied). */
+typedef struct neon_webrtc_peer_config_s {
+    uint32_t video_fps;        /* RTP timestamp step 90000 / video_fps (1..120) when not stamped by the caller */
+    uint32_t datachannel;      /* 1: m=application + SCTP data channels (text messages) */
+    const neon_webrtc_ice_server_t *ice_servers;
+    uint32_t ice_server_count; /* 0..NEON_WEBRTC_ICE_SERVERS_MAX */
+    uint32_t task_priority;    /* session task; 0 = NEON_WEBRTC_DEFAULT_PRIORITY */
+    uint32_t task_stack_words; /* session task; 0 = NEON_WEBRTC_DEFAULT_STACK_WORDS */
+    struct neon_net_handle_s *net; /* raw UDP path, as neon_webrtc_config_t.net */
+    neon_webrtc_event_fn on_event;
+    void *context;
+} neon_webrtc_peer_config_t;
 
 /*==================================================================================================
 *                                       FUNCTION PROTOTYPES
@@ -101,6 +158,37 @@ typedef struct neon_webrtc_session_s neon_webrtc_t;
  *         HTTP status other than 201, no SDP answer: see neon_webrtc_get_stats()) or NEON_TIMEOUT.
  */
 neon_status_t neon_webrtc_whip_start(neon_webrtc_t **session, const neon_webrtc_config_t *config);
+
+/**
+ * @brief Peer mode: create a session, gather candidates and write the SDP offer (camera = offerer, ICE controlling,
+ *        DTLS server: a=setup:passive) for the application's signaling.
+ * @param[out] session Session handle.
+ * @param[in] config Settings.
+ * @param[out] offer Destination of the offer (NUL-terminated).
+ * @param[in] offer_bytes Its size (NEON_WEBRTC_OFFER_MAX_BYTES is always enough).
+ * @return NEON_OK, NEON_INVALID_PARAM, NEON_BUSY (CONFIG_NEON_MDF_WEBRTC_MAX_SESSIONS sessions exist),
+ *         NEON_NOT_SUPPORTED (datachannel without CONFIG_NEON_MDF_WEBRTC_DATACHANNEL) or NEON_ERROR.
+ * @note Blocks while STUN/TURN servers answer (about 1.2 s per server that does not).
+ */
+neon_status_t neon_webrtc_peer_create(neon_webrtc_t **session, const neon_webrtc_peer_config_t *config, char *offer,
+                                      uint32_t offer_bytes);
+/**
+ * @brief Peer mode: apply the peer's SDP answer (with its candidates); ICE and DTLS start in the session task.
+ * @return NEON_OK, NEON_INVALID_PARAM or NEON_BUSY (an answer was applied already).
+ */
+neon_status_t neon_webrtc_peer_set_answer(neon_webrtc_t *session, const char *answer);
+/**
+ * @brief Open a reliable ordered data channel (DCEP OPEN) after NEON_WEBRTC_EVENT_CHANNELS_READY.
+ * @param[out] stream_id Its SCTP stream ID (may be NULL).
+ * @return NEON_OK, NEON_INVALID_PARAM (label 1..31 bytes) or NEON_ERROR (association not up).
+ */
+neon_status_t neon_webrtc_channel_open(neon_webrtc_t *session, const char *label, uint16_t *stream_id);
+/**
+ * @brief Send one text message on a data channel (a channel the application opened or the peer opened).
+ * @return NEON_OK, NEON_INVALID_PARAM or NEON_ERROR (association not up).
+ */
+neon_status_t neon_webrtc_channel_send(neon_webrtc_t *session, uint16_t stream_id, const char *text,
+                                       uint32_t size_bytes);
 
 /**
  * @brief Wait until the media path is up (ICE + DTLS-SRTP) or failed.
@@ -158,7 +246,7 @@ uint32_t neon_webrtc_take_keyframe_request(neon_webrtc_t *session);
 void neon_webrtc_get_stats(const neon_webrtc_t *session, neon_webrtc_stats_t *stats);
 
 /**
- * @brief Close: DELETE the WHIP resource, stop the session task, free everything.
+ * @brief Close: DELETE the WHIP resource (WHIP sessions), stop the session task, free everything.
  * @param[in] session Session.
  * @return NEON_OK (also when the DELETE failed: the session is gone) or NEON_INVALID_PARAM.
  */

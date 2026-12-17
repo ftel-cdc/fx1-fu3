@@ -47,6 +47,7 @@ BLOCK_BYTES = 128
 APP_BASE = 0xC0000000      # monitor window, fx1_v2_fpga ec6f44d+ (scripts/eth/run_eth_bus_timing.sh)
 APP_MAX_BYTES = 200 * 1024  # APP_MAX of that monitor
 PASS_VERDICT = 0x5555
+TIME_REQUEST = b'FX1 TIME?'  # application asks for the time of day (answered with T<UNIX seconds>)
 LOADER_MAGIC = b'FX1L'
 LOADER_CHUNK_BYTES = 1024
 
@@ -122,6 +123,7 @@ class Console:
         self.echo = echo
         self.log = log
         self.text = b''
+        self.time_scan = 0
 
     def read(self, seconds, until=None):
         """Collect output for `seconds` or until a marker (a str or a tuple of str) appears."""
@@ -139,9 +141,18 @@ class Console:
             if self.log:
                 self.log.write(chunk)
                 self.log.flush()
+            self.answer_time()
             if any(marker.encode() in self.text[start_len:] for marker in markers):
                 break
         return self.text[start_len:]
+
+    def answer_time(self):
+        """An application without a time source (no route to SNTP) prints `FX1 TIME?`: answer `T<UNIX seconds>`."""
+        found = self.text.find(TIME_REQUEST, self.time_scan)
+        if found >= 0:
+            self.time_scan = found + len(TIME_REQUEST)
+            self.port.write(b'T%d\r' % int(time.time()))
+            self.port.flush()
 
     def command(self, line, seconds=1.5, until='eth> '):
         self.port.write(line.encode() + b'\r')

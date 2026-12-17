@@ -1,0 +1,8 @@
+config NEON_MDF_JSON
+    bool "Build Neon JSON (cJSON 1.7.19)"
+    default n
+    help
+        cJSON (git submodule, unmodified) with a port for the FX1 image:
+        FreeRTOS heap, number formatting/parsing without a C library,
+        nesting limited to 16 levels. The application adds it with
+        neon_mdf_add_json() and includes neon_json.h.

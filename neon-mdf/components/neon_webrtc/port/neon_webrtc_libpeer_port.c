@@ -2,8 +2,7 @@
  * @file    neon_webrtc_libpeer_port.c
  * @brief   C library and platform functions libpeer needs on FX1 (FreeRTOS + lwIP, no C library linked).
  * @details Heap: FreeRTOS. Formatting: the neon_net formatter. Time: fx1_mtime() (mcycle on the FPGA). Logs:
- *          libpeer's LOG_REDIRECT sink, one console line each. Data channels are not built (no SCTP) and
- *          mDNS candidates are not resolved: small stubs keep libpeer's references satisfied.
+ *          libpeer's LOG_REDIRECT sink, one console line each. mDNS candidates are not resolved (stub).
  */
 #include <ctype.h>
 #include <stdio.h>
@@ -289,9 +288,10 @@ int usleep(useconds_t microseconds) {
 
 static volatile uint32_t port_sends;
 static volatile uint64_t port_send_ticks;
+#define PORT_RAW_SOCKETS 4U /* one UDP socket per session */
 static neon_net_handle_t *port_raw_net;
-static int port_raw_fd = -1;
-static uint16_t port_raw_source_port; /* network order */
+static int port_raw_fd[PORT_RAW_SOCKETS] = {-1, -1, -1, -1};
+static uint16_t port_raw_source_port[PORT_RAW_SOCKETS]; /* network order */
 static uint16_t port_raw_ip_id;
 static volatile uint32_t port_raw_sends;
 static volatile uint32_t port_raw_fallbacks;
@@ -320,15 +320,31 @@ static int port_raw_send(int s, const void *data, size_t size, const struct sock
         to->sa_family != AF_INET || size > PORT_RAW_PAYLOAD_MAX) {
         return 0;
     }
-    if (s != port_raw_fd) {
+    /* Source port of this socket: cached per socket (sessions come and go; a closed descriptor may be reused by
+     * the next session's socket, whose port is then looked up again). */
+    uint16_t source_port = 0U;
+    taskENTER_CRITICAL();
+    for (uint32_t i = 0U; i < PORT_RAW_SOCKETS; ++i) {
+        if (port_raw_fd[i] == s) {
+            source_port = port_raw_source_port[i];
+            break;
+        }
+    }
+    taskEXIT_CRITICAL();
+    if (source_port == 0U) {
         struct sockaddr_in local;
         socklen_t length = sizeof(local);
         if (lwip_getsockname(s, (struct sockaddr *)&local, &length) != 0 || local.sin_family != AF_INET ||
             local.sin_port == 0U) {
             return 0;
         }
-        port_raw_fd = s;
-        port_raw_source_port = local.sin_port;
+        source_port = local.sin_port;
+        static uint32_t next_slot;
+        taskENTER_CRITICAL();
+        const uint32_t slot = next_slot++ % PORT_RAW_SOCKETS;
+        port_raw_fd[slot] = s;
+        port_raw_source_port[slot] = source_port;
+        taskEXIT_CRITICAL();
     }
     const struct sockaddr_in *peer = (const struct sockaddr_in *)to;
     uint32_t header_words[(PORT_RAW_HEADER_BYTES + 3U) / 4U];
@@ -366,7 +382,7 @@ static int port_raw_send(int s, const void *data, size_t size, const struct sock
             memcpy(ip + 16, &peer->sin_addr.s_addr, 4U);
             port_put16(ip + 10, port_ip_checksum(ip));
             uint8_t *udp = ip + PORT_RAW_IP_BYTES;
-            memcpy(udp, &port_raw_source_port, 2U);
+            memcpy(udp, &source_port, 2U);
             memcpy(udp + 2, &peer->sin_port, 2U);
             port_put16(udp + 4, udp_bytes);
             port_put16(udp + 6, 0U); /* no checksum (IPv4) */
@@ -397,7 +413,21 @@ int neon_webrtc_port_sendto(int s, const void *data, size_t size, int flags, con
 
 void neon_webrtc_port_set_raw(struct neon_net_handle_s *net) {
     port_raw_net = net;
-    port_raw_fd = -1;
+    for (uint32_t i = 0U; i < PORT_RAW_SOCKETS; ++i) {
+        port_raw_fd[i] = -1;
+    }
+}
+
+/* A socket is closed: forget its cached port (libpeer closes through close(), mapped here). */
+int neon_webrtc_port_close(int s) {
+    taskENTER_CRITICAL();
+    for (uint32_t i = 0U; i < PORT_RAW_SOCKETS; ++i) {
+        if (port_raw_fd[i] == s) {
+            port_raw_fd[i] = -1;
+        }
+    }
+    taskEXIT_CRITICAL();
+    return lwip_close(s);
 }
 
 void neon_webrtc_port_raw_counts(uint32_t *raw, uint32_t *fallbacks) {
@@ -427,42 +457,7 @@ void peer_log(char *level_tag, const char *file_name, int line_number, const cha
     fx1_puts("\r\n");
 }
 
-/* ---- no data channels (SCTP) and no mDNS candidates ------------------------------------------------------ */
-int sctp_create_association(Sctp *sctp, DtlsSrtp *dtls_srtp) {
-    (void)sctp, (void)dtls_srtp;
-    return -1;
-}
-
-void sctp_destroy_association(Sctp *sctp) {
-    (void)sctp;
-}
-
-int sctp_is_connected(Sctp *sctp) {
-    (void)sctp;
-    return 0;
-}
-
-void sctp_incoming_data(Sctp *sctp, char *buf, size_t len) {
-    (void)sctp, (void)buf, (void)len;
-}
-
-int sctp_outgoing_data(Sctp *sctp, char *buf, size_t len, SctpDataPpid ppid, uint16_t sid) {
-    (void)sctp, (void)buf, (void)len, (void)ppid, (void)sid;
-    return -1;
-}
-
-void sctp_onmessage(Sctp *sctp, void (*onmessage)(char *msg, size_t len, void *userdata, uint16_t sid)) {
-    (void)sctp, (void)onmessage;
-}
-
-void sctp_onopen(Sctp *sctp, void (*onopen)(void *userdata)) {
-    (void)sctp, (void)onopen;
-}
-
-void sctp_onclose(Sctp *sctp, void (*onclose)(void *userdata)) {
-    (void)sctp, (void)onclose;
-}
-
+/* ---- no mDNS candidates --------------------------------------------------------------------------------- */
 int mdns_resolve_addr(const char *hostname, Address *addr) {
     (void)hostname, (void)addr;
     return 0; /* not resolved: the .local candidate is skipped */

@@ -27,6 +27,9 @@ endif()
 if(CONFIG_NEON_MDF_NET_HTTPC)
   list(APPEND NEON_NET_LWIP_SOURCES apps/http/http_client.c)
 endif()
+if(CONFIG_NEON_MDF_NET_SNTP)
+  list(APPEND NEON_NET_LWIP_SOURCES apps/sntp/sntp.c)
+endif()
 list(TRANSFORM NEON_NET_LWIP_SOURCES PREPEND ${LWIP_DIR}/src/)
 
 if(CONFIG_NEON_MDF_NET_NO_SYS)
@@ -54,6 +57,7 @@ target_compile_options(neon_mdf_lwip PRIVATE -w)
 add_library(neon_mdf_net STATIC
   src/neon_net.c
   src/neon_net_netif.c
+  src/neon_net_time.c
   port/neon_net_port.c
 )
 add_library(neon_mdf::net ALIAS neon_mdf_net)

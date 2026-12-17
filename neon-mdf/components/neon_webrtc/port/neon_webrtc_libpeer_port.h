@@ -73,7 +73,8 @@ void neon_webrtc_port_raw_counts(uint32_t *raw, uint32_t *fallbacks);
 #define setsockopt(s, level, optname, optval, optlen) lwip_setsockopt(s, level, optname, optval, optlen)
 #define getsockname(s, name, namelen) lwip_getsockname(s, name, namelen)
 #define select(maxfdp1, readset, writeset, exceptset, timeout) lwip_select(maxfdp1, readset, writeset, exceptset, timeout)
-#define close(s) lwip_close(s)
+int neon_webrtc_port_close(int s);
+#define close(s) neon_webrtc_port_close(s)
 #define connect(s, name, namelen) lwip_connect(s, name, namelen)
 #define send(s, data, size, flags) lwip_send(s, data, size, flags)
 #define recv(s, mem, len, flags) lwip_recv(s, mem, len, flags)

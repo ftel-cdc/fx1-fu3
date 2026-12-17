@@ -1,15 +1,18 @@
 # Neon WebRTC (`neon_webrtc`)
 
-Publish one H.264 video track to a WHIP server (RFC 9725) such as MediaMTX, FreeRTOS on FX1.
+Publish one H.264 video track to a WHIP server (RFC 9725) such as MediaMTX, or to viewers that answer an offer carried
+by the application's own signaling (peer mode, optional data channels), FreeRTOS on FX1.
 
 ```text
 neon_webrtc/
-  neon_webrtc.h                     API: whip_start, wait_connected, send_video(_at|_nalus), take_keyframe_request, stats, stop
+  neon_webrtc.h                     API: whip_start / peer_create + peer_set_answer, channel_open/_send, wait_connected,
+                                    send_video(_at|_nalus), take_keyframe_request, stats, stop
   src/neon_webrtc.c                 WHIP over HTTP/1.1 (lwIP sockets), session task, mutex around libpeer
   third_party/libpeer/              git submodule github.com/sepfy/libpeer @ 5b849de (MIT), never modified
   patches/000N-*.patch              the Neon changes to libpeer, applied in the build tree at configure time
   port/neon_webrtc_libpeer_port.h   forced include for libpeer: lwIP socket names, IPv6 types, endianness
-  port/neon_webrtc_libpeer_port.c   C library pieces (heap, vsnprintf, sscanf, strtoul, time, logs), SCTP/mDNS stubs
+  port/neon_webrtc_libpeer_port.c   C library pieces (heap, vsnprintf, sscanf, strtoul, time, logs), mDNS stub, raw UDP
+  port/neon_webrtc_sctp_stubs.c     SCTP entry points without CONFIG_NEON_MDF_WEBRTC_DATACHANNEL
 ```
 
 ## Build
@@ -34,13 +37,43 @@ git -C neon_mdf submodule update --init neon-mdf/components/neon_webrtc/third_pa
 At configure time CMake copies `third_party/libpeer/src` into `<build>/neon-webrtc/libpeer` and applies
 `patches/*.patch` there in name order (`patch -p1`); a patch that no longer applies stops the configure.
 
+## Peer mode (signaling by the application)
+
+```c
+neon_webrtc_ice_server_t stun = {"stun:stun.example.com:3478", NULL, NULL};
+neon_webrtc_peer_config_t c = {0};
+c.video_fps = 15; c.datachannel = 1; c.ice_servers = &stun; c.ice_server_count = 1;
+c.net = net; c.on_event = on_event; c.context = viewer;
+static char offer[NEON_WEBRTC_OFFER_MAX_BYTES];
+neon_webrtc_peer_create(&s, &c, offer, sizeof(offer));   /* gathers host + server-reflexive candidates */
+/* ... offer to the viewer over MQTT/WebSocket/..., its answer back (full candidates, no trickle) ... */
+neon_webrtc_peer_set_answer(s, answer);                  /* ICE (controlling), DTLS 1.2 server, SRTP */
+/* on_event (session task): STATE (CONNECTED/FAILED/CLOSED), CHANNELS_READY -> neon_webrtc_channel_open(s, "control",
+ * &sid), CHANNEL_MESSAGE (text, not NUL-terminated) -> neon_webrtc_channel_send(s, sid, reply, n), KEYFRAME */
+neon_webrtc_send_video_nalus(s, units, count, ts);        /* per viewer: its own SRTP keys */
+neon_webrtc_stop(s);
+```
+
+- Up to `CONFIG_NEON_MDF_WEBRTC_MAX_SESSIONS` sessions (WHIP or peer) at once, one task each; the raw UDP path keeps
+  one source port per socket.
+- Events run in the session task with its (recursive) mutex held: the callback may open a channel or send on the same
+  session, must not block, and copies what it keeps (an application usually queues them to its own task).
+- `CONFIG_NEON_MDF_WEBRTC_DATACHANNEL` (default n) builds libpeer's internal SCTP (otherwise
+  `port/neon_webrtc_sctp_stubs.c` and `peer_create()` with `datachannel` returns `NEON_NOT_SUPPORTED`): about 5 KiB of
+  code; each PeerConnection carries the retransmission and reassembly buffers (about 11 KiB).
+- STUN/TURN servers: `stun:` gives the server-reflexive candidate; `turn:` too (the TURN server answers the binding
+  request), without an allocation: this agent has no CreatePermission/ChannelData path, so its own relayed candidate
+  would be useless. A viewer's relayed candidate works once its TURN server permits our public address, which the
+  server-reflexive candidate in the offer gives it.
+
 ## What runs where
 
 | Piece | From | Notes |
 |---|---|---|
 | WHIP signaling | `neon_webrtc.c` | `POST <path>` with the SDP offer (`application/sdp`), `201 Created` + answer + `Location`, `DELETE <Location>` at stop; optional `Authorization: Bearer`. HTTP only (no HTTPS yet). |
-| SDP offer | libpeer `sdp.c` | one `m=video` H.264 PT 96 (`packetization-mode=1;profile-level-id=42e01f`, patch 0002), session-level ICE credentials, `a=fingerprint:sha-256`, `a=setup:passive`, host candidate |
-| ICE | libpeer `agent.c`, `stun.c` | host candidates only, controlling agent (`USE-CANDIDATE`, `ICE-CONTROLLING`), answers the server's binding requests (consent); STUN HMAC-SHA1 in software |
+| SDP offer | libpeer `sdp.c` | one `m=video` H.264 PT 96 (`packetization-mode=1;profile-level-id=42e01f`, patch 0002), with a data channel an `m=application` (`a=group:BUNDLE 0 1`), session-level ICE credentials, `a=fingerprint:sha-256`, `a=setup:passive`, candidates |
+| ICE | libpeer `agent.c`, `stun.c` (patch 0011) | host + server-reflexive candidates, controlling agent (`USE-CANDIDATE` on every check, `ICE-CONTROLLING`), every pair checked at once (one request per 20 ms, round robin, 25 requests per pair), pairs from the host base ordered by remote priority, peer-reflexive candidates learnt from the viewer's checks, bounded parsing of STUN and SDP (patches 0011, 0013); STUN HMAC-SHA1 in software |
+| Data channels | libpeer `sctp.c` (patch 0012) | SCTP over DTLS without usrsctp: DCEP OPEN/ACK, reliable ordered messages (retransmission until a SACK, in-order delivery, reassembly up to 4 KiB, one SACK per packet), odd stream IDs as the DTLS server |
 | DTLS 1.2 | mbedTLS 3.6 (`neon_tls`, `CONFIG_NEON_MDF_TLS_DTLS_SRTP`) | server role (pion answers `active`), HelloVerify cookies, ECDSA P-256 self-signed certificate generated per session, peer certificate checked against the SDP fingerprint |
 | DTLS-SRTP | libpeer `dtls_srtp.c` (patch 0001) + `neon_tls_srtp.h` | only `SRTP_AEAD_AES_128_GCM` (0x0007, RFC 7714) is offered/accepted; keys exported with RFC 5764 `EXTRACTOR-dtls_srtp` |
 | SRTP/SRTCP | `neon_tls_srtp.c` | AEAD_AES_128_GCM; GCM on the FX1 AES-GCM engine with `CONFIG_NEON_MDF_TLS_HW_AES_GCM` (one engine call per RTP packet), software otherwise |
@@ -80,8 +113,15 @@ H264 track, i.e. pion decrypted the SRTP; the last 30 access units carry explici
 not catch differences of the board's formatter (`neon_net_port_vsnprintf`) or of `neon_tls_mbedtls_config.h`; the
 board run (`examples/NET_WEBRTC_WHIP`, PASS 2026-12-16) is the reference.
 
-Not built: data channels (SCTP; `peer_connection_*datachannel*` return errors), audio, mDNS candidates, TURN/STUN
-servers (works on a LAN with host candidates), trickle ICE, libpeer's MQTT/HTTP signaling client.
+Patches 0011..0013 (2026-12-18): 0011 ICE (above); 0012 reliable internal SCTP (above); 0013 SDP lines and the remote
+ICE ufrag/password copied within their buffers (the answer comes from the network).
+
+Not built: usrsctp, audio, mDNS candidates, relayed candidates of our own (TURN Allocate), trickle ICE, libpeer's
+MQTT/HTTP signaling client.
+
+Peer mode and data channels were checked on Linux against pion (the App simulator of an application outside this
+repository, HTTP signaling): connected in 5 ms on the loopback, SRTP `AEAD_AES_128_GCM`, the channel opened by the
+camera on stream 1, every request answered, H.264 from the next IDR, no RTP loss.
 
 ## Resources
 

@@ -1,0 +1,776 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Fri, 18 Dec 2026 00:06:43 +0700
+Subject: [PATCH] Neon: reliable internal SCTP for data channels
+ (retransmission, TSN-ordered delivery, reassembly, SACK per packet)
+
+The SCTP used without usrsctp sent every DATA chunk once and acknowledged whatever TSN came last: a lost DCEP OPEN
+or command left the channel or the command lost for good, a duplicate was delivered twice, a packet with several
+chunks lost all but its first one, a fragmented message came out in pieces. Now: every chunk of a packet is handled;
+received DATA is delivered only at the next TSN (duplicates and chunks after a gap are acknowledged at the cumulative
+TSN by one SACK per packet and dropped, the peer sends them again); fragments are reassembled (SCTP_REASM_BYTES); sent
+DATA packets are kept (SCTP_RTX_SLOTS) until a SACK covers them and sent again from sctp_tick() (peer_connection_loop
+calls it) after SCTP_RTX_TIMEOUT_MS, doubling, at most SCTP_RTX_MAX times; the INIT is repeated until an INIT ACK or
+COOKIE ECHO arrives. Messages go ordered with the stream's sequence number (DCEP shares it, RFC 8832 6); empty messages
+use the *_EMPTY PPIDs. DCEP OPEN of the peer registers the channel (label bounded, no variable-length array) and its
+ACK follows the SACK. INIT ACK parameters are walked within the chunk (the cookie search used the length in network
+order), SHUTDOWN is answered and closes, oversized HEARTBEAT and cookies are refused.
+---
+ src/peer_connection.c |   5 +
+ src/sctp.c            | 522 ++++++++++++++++++++++++++----------------
+ src/sctp.h            |  49 ++++
+ 3 files changed, 374 insertions(+), 202 deletions(-)
+
+diff --git a/src/peer_connection.c b/src/peer_connection.c
+index 5131604..9713aad 100644
+--- a/src/peer_connection.c
++++ b/src/peer_connection.c
+@@ -386,6 +386,11 @@ int peer_connection_loop(PeerConnection* pc) {
+         }
+       }
+ 
++      /* Neon: retransmissions of the internal SCTP (data channels) */
++      if (pc->config.datachannel) {
++        sctp_tick(&pc->sctp);
++      }
++
+ #if CONFIG_STUN_KEEPALIVE_INTERVAL > 0
+       {
+         uint32_t elapsed =
+diff --git a/src/sctp.c b/src/sctp.c
+index 3cb722d..b878255 100644
+--- a/src/sctp.c
++++ b/src/sctp.c
+@@ -2,6 +2,7 @@
+ #include <string.h>
+ 
+ #include "dtls_srtp.h"
++#include "ports.h"
+ #include "sctp.h"
+ #include "utils.h"
+ #if CONFIG_USE_USRSCTP
+@@ -114,6 +115,155 @@ static int sctp_next_stream_sequence(Sctp* sctp, uint16_t sid, uint16_t* sequenc
+   *sequence = 0;
+   return 0;
+ }
++
++/* Neon: reliability of the internal SCTP (sctp.h SCTP_RTX_SLOTS). */
++void sctp_add_stream_mapping(Sctp* sctp, const char* label, uint16_t sid);
++
++static void sctp_rtx_keep(Sctp* sctp, uint32_t tsn, const uint8_t* packet, size_t len) {
++  for (int i = 0; i < SCTP_RTX_SLOTS; i++) {
++    SctpRtxEntry* entry = &sctp->rtx[i];
++    if (!entry->used && len <= sizeof(entry->packet)) {
++      entry->used = 1;
++      entry->tsn = tsn;
++      entry->len = (uint16_t)len;
++      entry->tries = 0;
++      entry->sent_ms = ports_get_epoch_time();
++      memcpy(entry->packet, packet, len);
++      return;
++    }
++  }
++  sctp->rtx_drops++;
++  LOGW("SCTP: TSN %u not kept for retransmission", (unsigned)tsn);
++}
++
++static void sctp_rtx_ack(Sctp* sctp, uint32_t cumulative_tsn) {
++  for (int i = 0; i < SCTP_RTX_SLOTS; i++) {
++    if (sctp->rtx[i].used && (int32_t)(sctp->rtx[i].tsn - cumulative_tsn) <= 0) {
++      sctp->rtx[i].used = 0;
++    }
++  }
++}
++
++static void sctp_send_sack(Sctp* sctp) {
++  SctpPacket* out_packet = (SctpPacket*)sctp->buf;
++  SctpSackChunk* sack = (SctpSackChunk*)out_packet->chunks;
++  size_t length = sizeof(SctpHeader) + sizeof(SctpSackChunk);
++  memset(sctp->buf, 0, length);
++  out_packet->header.source_port = htons(sctp->local_port);
++  out_packet->header.destination_port = htons(sctp->remote_port);
++  out_packet->header.verification_tag = sctp->verification_tag;
++  sack->common.type = SCTP_SACK;
++  sack->common.flags = 0x00;
++  sack->common.length = htons(sizeof(SctpSackChunk));
++  sack->cumulative_tsn_ack = htonl(sctp->peer_tsn_ack);
++  sack->a_rwnd = htonl(0x20000);
++  out_packet->header.checksum = sctp_get_checksum(sctp, sctp->buf, length);
++  dtls_srtp_write(sctp->dtls_srtp, sctp->buf, length);
++}
++
++static void sctp_send_init(Sctp* sctp) {
++  SctpPacket* out_packet = (SctpPacket*)sctp->buf;
++  SctpHeader* header = &out_packet->header;
++  SctpInitChunk* init_chunk = (SctpInitChunk*)out_packet->chunks;
++  int length;
++  memset(sctp->buf, 0, sizeof(SctpHeader) + sizeof(SctpInitChunk));
++  header->source_port = htons(sctp->local_port);
++  header->destination_port = htons(sctp->remote_port);
++  header->verification_tag = 0x0;
++  init_chunk->common.type = SCTP_INIT;
++  init_chunk->common.flags = 0x00;
++  init_chunk->common.length = htons(20);
++  init_chunk->initiate_tag = htonl(0x12345678);
++  init_chunk->a_rwnd = htonl(0x100000);
++  init_chunk->number_of_outbound_streams = 0xffff;
++  init_chunk->number_of_inbound_streams = 0xffff;
++  init_chunk->initial_tsn = htonl(sctp->tsn);
++  length = ntohs(init_chunk->common.length) + sizeof(SctpHeader);
++  length = (4 * ((length + 3) / 4));
++  header->checksum = sctp_get_checksum(sctp, sctp->buf, length);
++  dtls_srtp_write(sctp->dtls_srtp, sctp->buf, length);
++  sctp->init_sent_ms = ports_get_epoch_time();
++  sctp->init_tries++;
++}
++
++/* One DATA chunk of the peer: delivered only when it is the next TSN (duplicates and chunks after a gap wait for
++ * the peer's retransmission); DCEP OPEN registers the channel and queues its ACK; user messages are reassembled. */
++static void sctp_receive_data(Sctp* sctp, SctpDataChunk* chunk, uint16_t chunk_len, uint16_t* dcep_sids,
++                              int* dcep_count) {
++  uint32_t tsn = ntohl(chunk->tsn);
++  size_t payload_len = chunk_len - sizeof(SctpDataChunk);
++  uint16_t sid = ntohs(chunk->sid);
++  uint32_t ppid = ntohl(chunk->ppid);
++  int begin = (chunk->iube & 0x02) != 0;
++  int end = (chunk->iube & 0x01) != 0;
++
++  if (!sctp->peer_tsn_valid) {
++    sctp->peer_tsn_ack = tsn - 1;
++    sctp->peer_tsn_valid = 1;
++  }
++  if ((int32_t)(tsn - (sctp->peer_tsn_ack + 1)) != 0) {
++    return;
++  }
++  sctp->peer_tsn_ack = tsn;
++
++  if (ppid == DATA_CHANNEL_PPID_CONTROL) {
++    if (begin && end && payload_len >= 12 && chunk->data[0] == DATA_CHANNEL_OPEN) {
++      uint16_t label_length = ntohs(*(uint16_t*)(chunk->data + 8));
++      char label[32];
++      if (label_length > sizeof(label) - 1) {
++        label_length = sizeof(label) - 1;
++      }
++      if (12 + label_length <= payload_len) {
++        memcpy(label, chunk->data + 12, label_length);
++        label[label_length] = '\0';
++        LOGI("DATA_CHANNEL_OPEN: label=%s sid=%d", label, sid);
++        sctp_add_stream_mapping(sctp, label, sid);
++        if (*dcep_count < SCTP_MAX_STREAMS) {
++          dcep_sids[(*dcep_count)++] = sid;
++        }
++      }
++    }
++    return; /* DATA_CHANNEL_ACK for our own OPEN: nothing to do */
++  }
++
++  if (begin) {
++    sctp->reasm_active = 1;
++    sctp->reasm_len = 0;
++    sctp->reasm_sid = sid;
++    sctp->reasm_ppid = ppid;
++  }
++  if (!sctp->reasm_active) {
++    return;
++  }
++  if (sctp->reasm_len + payload_len > sizeof(sctp->reasm)) {
++    LOGW("SCTP message larger than %d bytes dropped", (int)sizeof(sctp->reasm));
++    sctp->reasm_active = 0;
++    return;
++  }
++  memcpy(sctp->reasm + sctp->reasm_len, chunk->data, payload_len);
++  sctp->reasm_len += payload_len;
++  if (!end) {
++    return;
++  }
++  sctp->reasm_active = 0;
++  size_t message_len = sctp->reasm_len;
++  switch (sctp->reasm_ppid) {
++    case PPID_STRING_EMPTY:
++    case PPID_BINARY_EMPTY:
++      message_len = 0;
++      /* fall through */
++    case DATA_CHANNEL_PPID_DOMSTRING:
++    case DATA_CHANNEL_PPID_BINARY:
++    case DATA_CHANNEL_PPID_DOMSTRING_PARTIAL:
++    case DATA_CHANNEL_PPID_BINARY_PARTIAL:
++      if (sctp->onmessage) {
++        sctp->onmessage((char*)sctp->reasm, message_len, sctp->userdata, sctp->reasm_sid);
++      }
++      break;
++    default:
++      break;
++  }
++}
+ #endif
+ 
+ int sctp_outgoing_data(Sctp* sctp, char* buf, size_t len, SctpDataPpid ppid, uint16_t sid) {
+@@ -133,57 +283,53 @@ int sctp_outgoing_data(Sctp* sctp, char* buf, size_t len, SctpDataPpid ppid, uin
+   }
+   return res;
+ #else
+-  size_t padding_len = 0;
++  /* Neon: ordered DATA (U = 0) with the stream's sequence number for every message (DCEP and user data share it,
++   * RFC 8832 6), B on the first fragment and E on the last; every packet kept for retransmission (sctp_tick). An
++   * empty message is one zero byte with the *_EMPTY PPID (RFC 8831 6.6). */
+   size_t payload_max = SCTP_MTU - sizeof(SctpPacket) - sizeof(SctpDataChunk);
+   size_t pos = 0;
++  size_t total = len;
+   uint16_t stream_seq = 0;
++  char empty = 0;
++  int first = 1;
+ 
+-  if (ppid == PPID_CONTROL && sctp_next_stream_sequence(sctp, sid, &stream_seq) != 0) {
+-    return -1;
++  if (len == 0) {
++    ppid = ppid == PPID_BINARY ? PPID_BINARY_EMPTY : PPID_STRING_EMPTY;
++    buf = &empty;
++    len = 1;
+   }
+-
+-  SctpPacket* packet = (SctpPacket*)(sctp->buf);
+-  SctpDataChunk* chunk = (SctpDataChunk*)(packet->chunks);
+-
+-  packet->header.source_port = htons(sctp->local_port);
+-  packet->header.destination_port = htons(sctp->remote_port);
+-  packet->header.verification_tag = sctp->verification_tag;
+-
+-  chunk->type = SCTP_DATA;
+-  /* DCEP OPEN/ACK control messages must be sent reliably and in order. */
+-  chunk->iube = ppid == PPID_CONTROL ? 0x02 : 0x06;
+-  chunk->sid = htons(sid);
+-  chunk->sqn = htons(stream_seq);
+-  chunk->ppid = htonl(ppid);
+-
+-  while (len > payload_max) {
+-    chunk->length = htons(payload_max + sizeof(SctpDataChunk));
+-    chunk->tsn = htonl(sctp->tsn++);
+-    memcpy(chunk->data, buf + pos, payload_max);
+-    packet->header.checksum = 0;
+-
+-    packet->header.checksum = sctp_get_checksum(sctp, (const uint8_t*)sctp->buf, SCTP_MTU);
+-
+-    sctp_outgoing_data_cb(sctp, sctp->buf, SCTP_MTU, 0, 0);
+-    chunk->iube = ppid == PPID_CONTROL ? 0x00 : 0x04;
+-    len -= payload_max;
+-    pos += payload_max;
++  if (sctp_next_stream_sequence(sctp, sid, &stream_seq) != 0) {
++    return -1;
+   }
+ 
+-  if (len > 0) {
+-    chunk->length = htons(len + sizeof(SctpDataChunk));
+-    chunk->iube++;
+-    chunk->tsn = htonl(sctp->tsn++);
+-    memset(chunk->data, 0, payload_max);
+-    memcpy(chunk->data, buf + pos, len);
++  while (len > 0) {
++    size_t piece = len > payload_max ? payload_max : len;
++    size_t packet_len = 4 * ((sizeof(SctpPacket) + sizeof(SctpDataChunk) + piece + 3) / 4);
++    SctpPacket* packet = (SctpPacket*)(sctp->buf);
++    SctpDataChunk* chunk = (SctpDataChunk*)(packet->chunks);
++    uint32_t tsn = sctp->tsn++;
++
++    memset(sctp->buf, 0, packet_len);
++    packet->header.source_port = htons(sctp->local_port);
++    packet->header.destination_port = htons(sctp->remote_port);
++    packet->header.verification_tag = sctp->verification_tag;
++    chunk->type = SCTP_DATA;
++    chunk->iube = (first ? 0x02 : 0x00) | (piece == len ? 0x01 : 0x00);
++    chunk->length = htons(piece + sizeof(SctpDataChunk));
++    chunk->tsn = htonl(tsn);
++    chunk->sid = htons(sid);
++    chunk->sqn = htons(stream_seq);
++    chunk->ppid = htonl(ppid);
++    memcpy(chunk->data, buf + pos, piece);
+     packet->header.checksum = 0;
+-
+-    padding_len = 4 * ((len + sizeof(SctpDataChunk) + sizeof(SctpPacket) + 3) / 4);
+-
+-    packet->header.checksum = sctp_get_checksum(sctp, (const uint8_t*)sctp->buf, padding_len);
+-
+-    sctp_outgoing_data_cb(sctp, sctp->buf, padding_len, 0, 0);
++    packet->header.checksum = sctp_get_checksum(sctp, (const uint8_t*)sctp->buf, packet_len);
++    sctp_rtx_keep(sctp, tsn, sctp->buf, packet_len);
++    sctp_outgoing_data_cb(sctp, sctp->buf, packet_len, 0, 0);
++    pos += piece;
++    len -= piece;
++    first = 0;
+   }
++  len = total;
+ #endif
+   return len;
+ }
+@@ -248,99 +394,53 @@ void sctp_incoming_data(Sctp* sctp, char* buf, size_t len) {
+   sctp_handle_sctp_packet(sctp, buf, len);
+   usrsctp_conninput(sctp, buf, len, 0);
+ #else
+-  if (len < sizeof(SctpHeader))
++  /* Neon: every chunk of the packet is handled; DATA goes through sctp_receive_data (TSN order, reassembly) and is
++   * acknowledged by one SACK after the packet; DCEP ACKs for the peer's channels are sent after it. */
++  if (len < sizeof(SctpHeader)) {
+     return;
++  }
+ 
+-  size_t length = 0;
+   size_t pos = sizeof(SctpHeader);
+-  uint16_t chunk_len;
+-  SctpChunkCommon* chunk_common;
+   SctpPacket* in_packet = (SctpPacket*)buf;
+-  SctpPacket* out_packet = (SctpPacket*)sctp->buf;
++  int need_sack = 0;
++  uint16_t dcep_sids[SCTP_MAX_STREAMS];
++  int dcep_count = 0;
+ 
+-  // Header
+-#if 0
+-  LOGD("source_port %d", ntohs(in_packet->header.source_port));
+-  LOGD("destination_port %d", ntohs(in_packet->header.destination_port));
+-  LOGD("verification_tag %ld", ntohl(in_packet->header.verification_tag));
+-  LOGD("checksum %d", ntohs(in_packet->header.checksum));
+-#endif
+   uint32_t crc32c = in_packet->header.checksum;
+-
+   in_packet->header.checksum = 0;
+-
+   if (crc32c != sctp_get_checksum(sctp, (const uint8_t*)buf, len)) {
+     LOGE("checksum error");
+     return;
+   }
+ 
+-  // prepare outgoing packet
+-  memset(sctp->buf, 0, sizeof(sctp->buf));
+   while (pos + sizeof(SctpChunkCommon) <= len) {
+-    chunk_common = (SctpChunkCommon*)(buf + pos);
+-    chunk_len = ntohs(chunk_common->length);
++    SctpChunkCommon* chunk_common = (SctpChunkCommon*)(buf + pos);
++    uint16_t chunk_len = ntohs(chunk_common->length);
++    size_t length = 0;
++    SctpPacket* out_packet = (SctpPacket*)sctp->buf;
++
+     if (chunk_len < sizeof(SctpChunkCommon) || pos + chunk_len > len) {
+       LOGW("Invalid SCTP chunk length=%u", chunk_len);
+-      return;
++      break;
+     }
++    memset(sctp->buf, 0, sizeof(SctpPacket) + 32);
+ 
+     switch (chunk_common->type) {
+-      case SCTP_DATA: {
+-        SctpDataChunk* data_chunk = (SctpDataChunk*)(buf + pos);
+-        SctpSackChunk* sack_chunk = (SctpSackChunk*)out_packet->chunks;
+-        uint16_t payload_len;
+-        uint32_t ppid;
+-        uint16_t sid;
+-
+-        if (chunk_len < sizeof(SctpDataChunk)) {
+-          return;
++      case SCTP_DATA:
++        if (chunk_len > sizeof(SctpDataChunk)) {
++          sctp_receive_data(sctp, (SctpDataChunk*)chunk_common, chunk_len, dcep_sids, &dcep_count);
++          need_sack = 1;
+         }
+-        payload_len = chunk_len - sizeof(SctpDataChunk);
+-        ppid = ntohl(data_chunk->ppid);
+-        sid = ntohs(data_chunk->sid);
+-
+-        sack_chunk->common.type = SCTP_SACK;
+-        sack_chunk->common.flags = 0x00;
+-        sack_chunk->common.length = htons(16);
+-        sack_chunk->cumulative_tsn_ack = data_chunk->tsn;
+-        sack_chunk->a_rwnd = htonl((uint32_t)sizeof(sctp->buf));
+-        length = ntohs(sack_chunk->common.length) + sizeof(SctpHeader);
+-
+-        if (ppid == DATA_CHANNEL_PPID_CONTROL && payload_len > 0 &&
+-            data_chunk->data[0] == DATA_CHANNEL_OPEN) {
+-          uint16_t ack_sequence;
+-
+-          if (sctp_next_stream_sequence(sctp, sid, &ack_sequence) != 0) {
+-            return;
+-          }
+-          data_chunk = (SctpDataChunk*)sack_chunk->blocks;
+-          data_chunk->type = SCTP_DATA;
+-          data_chunk->iube = 0x03;
+-          data_chunk->tsn = htonl(sctp->tsn++);
+-          data_chunk->sid = htons(sid);
+-          data_chunk->sqn = htons(ack_sequence);
+-          data_chunk->ppid = htonl(DATA_CHANNEL_PPID_CONTROL);
+-          data_chunk->length = htons(1 + sizeof(SctpDataChunk));
+-          data_chunk->data[0] = DATA_CHANNEL_ACK;
+-          length += ntohs(data_chunk->length);
+-        } else if (ppid == DATA_CHANNEL_PPID_DOMSTRING ||
+-                   ppid == DATA_CHANNEL_PPID_BINARY) {
+-          if (sctp->onmessage) {
+-            sctp->onmessage((char*)data_chunk->data, payload_len,
+-                            sctp->userdata, sid);
+-          }
+-        }
+-        pos = len;  // Do not handle other msg
+-      } break;
++        break;
+       case SCTP_INIT: {
+         if (chunk_len < sizeof(SctpInitChunk)) {
+-          return;
++          break;
+         }
+         LOGD("SCTP_INIT");
+-
+-        SctpInitChunk* init_chunk;
+-        init_chunk = (SctpInitChunk*)in_packet->chunks;
++        SctpInitChunk* init_chunk = (SctpInitChunk*)chunk_common;
+         sctp->verification_tag = init_chunk->initiate_tag;
++        sctp->peer_tsn_ack = ntohl(init_chunk->initial_tsn) - 1;
++        sctp->peer_tsn_valid = 1;
+ 
+         SctpInitChunk* init_ack = (SctpInitChunk*)out_packet->chunks;
+         init_ack->common.type = SCTP_INIT_ACK;
+@@ -353,7 +453,6 @@ void sctp_incoming_data(Sctp* sctp, char* buf, size_t len) {
+         init_ack->initial_tsn = htonl(sctp->tsn);
+ 
+         SctpChunkParam* param = init_ack->param;
+-
+         param->type = htons(SCTP_PARAM_STATE_COOKIE);
+         param->length = htons(8);
+         *(uint32_t*)&param->value = htonl(0x02);
+@@ -361,75 +460,52 @@ void sctp_incoming_data(Sctp* sctp, char* buf, size_t len) {
+       } break;
+       case SCTP_INIT_ACK: {
+         if (chunk_len < sizeof(SctpInitChunk)) {
+-          return;
++          break;
+         }
+-        SctpInitChunk* init_ack = (SctpInitChunk*)in_packet->chunks;
++        SctpInitChunk* init_ack = (SctpInitChunk*)chunk_common;
+         SctpCookieEchoChunk* cookie_echo = (SctpCookieEchoChunk*)out_packet->chunks;
+-        SctpChunkParam* param = NULL;
+         sctp->verification_tag = init_ack->initiate_tag;
+-        int type;
+-        // find cookie
+-        uint8_t* cookie = NULL;
+-        cookie = (uint8_t*)&init_ack->param[0];
+-        for (int i = 0; i < init_ack->common.length - 20; i += 2) {
+-          type = ntohs(*(uint16_t*)&cookie[i]);
+-          // find cookie param
+-          if (type == 0x07) {
+-            param = (SctpChunkParam*)&cookie[i];
++        sctp->peer_tsn_ack = ntohl(init_ack->initial_tsn) - 1;
++        sctp->peer_tsn_valid = 1;
++        sctp->init_tries = 0; /* answered: no more INIT */
++        /* Neon: walk the parameters within the chunk (the old loop used the length in network order) */
++        size_t param_pos = sizeof(SctpInitChunk);
++        while (param_pos + sizeof(SctpChunkParam) <= chunk_len) {
++          SctpChunkParam* param = (SctpChunkParam*)((uint8_t*)init_ack + param_pos);
++          uint16_t param_len = ntohs(param->length);
++          if (param_len < sizeof(SctpChunkParam) || param_pos + param_len > chunk_len) {
+             break;
+           }
++          if (ntohs(param->type) == SCTP_PARAM_STATE_COOKIE) {
++            if (param_len - sizeof(SctpChunkParam) + sizeof(SctpCookieEchoChunk) + sizeof(SctpHeader) > CONFIG_MTU) {
++              LOGW("SCTP state cookie too large");
++              break;
++            }
++            cookie_echo->common.type = SCTP_COOKIE_ECHO;
++            cookie_echo->common.flags = 0x00;
++            // cookie echo: type + flag + length (4 bytes) + cookie
++            cookie_echo->common.length = htons(param_len);
++            memcpy(cookie_echo->cookie, param->value, param_len - sizeof(SctpChunkParam));
++            length = param_len + sizeof(SctpHeader);
++            break;
++          }
++          param_pos += 4 * ((param_len + 3) / 4);
+         }
+-
+-        cookie_echo->common.type = SCTP_COOKIE_ECHO;
+-        cookie_echo->common.flags = 0x00;
+-        // cookie echo: type + flag + length (4 bytes) + cookie
+-        cookie_echo->common.length = htons(ntohs(param->length));
+-        // param: type + length (4 bytes) + cookie
+-        memcpy(cookie_echo->cookie, param->value, ntohs(param->length) - 4);
+-        length = ntohs(cookie_echo->common.length) + sizeof(SctpHeader);
+       } break;
+       case SCTP_SACK:
+-        if (chunk_len < sizeof(SctpSackChunk)) {
+-          return;
++        if (chunk_len >= sizeof(SctpSackChunk)) {
++          SctpSackChunk* sack = (SctpSackChunk*)chunk_common;
++          sctp_rtx_ack(sctp, ntohl(sack->cumulative_tsn_ack));
+         }
+-#if 0
+-        LOGD("SCTP_SACK");
+-        sack = (SctpSackChunk*)in_packet->chunks;
+-        LOGD("cumulative_tsn_ack %d", ntohl(sack->cumulative_tsn_ack));
+-        LOGD("a_rwnd %d", ntohl(sack->a_rwnd));
+-        LOGD("number_of_gap_ack_blocks %d", sack->number_of_gap_ack_blocks);
+-        LOGD("number_of_dup_tsns %d", sack->number_of_dup_tsns);
+-#endif
+-// XXX: unordered sequence
+-#if 0
+-        if (sack->number_of_gap_ack_blocks > 0) {
+-
+-          int blocks = ntohs(sack->number_of_gap_ack_blocks);
+-          LOGW("cumulative_tsn_ack: %ld, number_of_gap_ack_blocks: %d",
+-           ntohl(sack->cumulative_tsn_ack), blocks);
+-
+-          for (int i = 0; i < blocks; i++) {
+-
+-            uint16_t *start = (uint16_t*)sack->blocks + i*2;
+-            uint16_t *end = (uint16_t*)sack->blocks + i*2 + 1;
+-            LOGW("start: %d, end: %d", ntohs(*start), ntohs(*end));
+-            sctp->tsn = ntohl(sack->cumulative_tsn_ack) + 1;// + (*start) - 1;
+-          }
+-        } else if (sack->number_of_dup_tsns > 0) {
+-
+-          LOGW("cumulative_tsn_ack: %ld, number_of_dup_tsns: %d",
+-           ntohl(sack->cumulative_tsn_ack),
+-           ntohs(sack->number_of_dup_tsns));
+-        }
+-#endif
+         break;
+       case SCTP_HEARTBEAT: {
++        if (chunk_len + sizeof(SctpHeader) > CONFIG_MTU) {
++          break;
++        }
+         SctpChunkCommon* heartbeat_ack = (SctpChunkCommon*)out_packet->chunks;
+-
+         memcpy(heartbeat_ack, chunk_common, chunk_len);
+         heartbeat_ack->type = SCTP_HEARTBEAT_ACK;
+-        length = chunk_len + sizeof(SctpHeader);
+-        pos = len;  // Echo the HEARTBEAT-INFO parameter unchanged.
++        length = chunk_len + sizeof(SctpHeader);  // Echo the HEARTBEAT-INFO parameter unchanged.
+       } break;
+       case SCTP_HEARTBEAT_ACK:
+         break;
+@@ -439,7 +515,7 @@ void sctp_incoming_data(Sctp* sctp, char* buf, size_t len) {
+         common->type = SCTP_COOKIE_ACK;
+         common->length = htons(4);
+         length = ntohs(common->length) + sizeof(SctpHeader);
+-        pos = len;  // Do not handle other msg
++        sctp->init_tries = 0;
+         if (!sctp->connected) {
+           sctp->connected = 1;
+           if (sctp->onopen) {
+@@ -448,6 +524,7 @@ void sctp_incoming_data(Sctp* sctp, char* buf, size_t len) {
+         }
+       } break;
+       case SCTP_COOKIE_ACK: {
++        sctp->init_tries = 0;
+         if (!sctp->connected) {
+           sctp->connected = 1;
+           if (sctp->onopen) {
+@@ -456,32 +533,48 @@ void sctp_incoming_data(Sctp* sctp, char* buf, size_t len) {
+         }
+         break;
+       }
++      case SCTP_SHUTDOWN: {
++        /* Neon: graceful close by the peer: SHUTDOWN ACK, then closed */
++        SctpChunkCommon* common = (SctpChunkCommon*)out_packet->chunks;
++        common->type = SCTP_SHUTDOWN_ACK;
++        common->length = htons(4);
++        length = ntohs(common->length) + sizeof(SctpHeader);
++      }
++        /* fall through */
+       case SCTP_ABORT:
+-        sctp->connected = 0;
+-        if (sctp->onclose) {
+-          sctp->onclose(sctp->userdata);
++      case SCTP_SHUTDOWN_COMPLETE:
++        if (sctp->connected) {
++          sctp->connected = 0;
++          if (sctp->onclose) {
++            sctp->onclose(sctp->userdata);
++          }
+         }
+         break;
+       default:
+-        LOGI("Unknown chunk type %d", chunk_common->type);
+-        length = 0;
++        LOGD("SCTP chunk type %d ignored", chunk_common->type);
+         break;
+     }
+ 
+-    out_packet->header.source_port = htons(sctp->local_port);
+-    out_packet->header.destination_port = htons(sctp->remote_port);
+-    out_packet->header.verification_tag = sctp->verification_tag;
+-    out_packet->header.checksum = 0x00;
+-
+     if (length > 0) {
++      out_packet->header.source_port = htons(sctp->local_port);
++      out_packet->header.destination_port = htons(sctp->remote_port);
++      out_packet->header.verification_tag = sctp->verification_tag;
++      out_packet->header.checksum = 0x00;
+       // padding 4
+       length = (4 * ((length + 3) / 4));
+       out_packet->header.checksum = sctp_get_checksum(sctp, sctp->buf, length);
+       dtls_srtp_write(sctp->dtls_srtp, sctp->buf, length);
+-      // sctp_outgoing_data_cb(sctp, sctp->buf, SCTP_MTU, 0, 0);
+     }
+     pos += 4 * ((chunk_len + 3) / 4);
+   }
++
++  if (need_sack) {
++    sctp_send_sack(sctp);
++  }
++  for (int i = 0; i < dcep_count; i++) {
++    char ack = DATA_CHANNEL_ACK;
++    sctp_outgoing_data(sctp, &ack, 1, PPID_CONTROL, dcep_sids[i]);
++  }
+ #endif
+ }
+ 
+@@ -678,29 +771,15 @@ int sctp_create_association(Sctp* sctp, DtlsSrtp* dtls_srtp) {
+ 
+   sctp->sock = sock;
+ #else
+-  // send SCTP_INIT
+-  int length = 0;
+-  SctpInitChunk* init_chunk;
+-  SctpHeader* header;
+-  SctpPacket* out_packet = (SctpPacket*)sctp->buf;
+-  header = &out_packet->header;
+-  init_chunk = (SctpInitChunk*)out_packet->chunks;
+-
+-  header->source_port = htons(sctp->local_port);
+-  header->destination_port = htons(sctp->remote_port);
+-  header->verification_tag = 0x0;
+-  init_chunk->common.type = SCTP_INIT;
+-  init_chunk->common.flags = 0x00;
+-  init_chunk->common.length = htons(20);
+-  init_chunk->initiate_tag = htonl(0x12345678);
+-  init_chunk->a_rwnd = htonl(0x100000);
+-  init_chunk->number_of_outbound_streams = 0xffff;
+-  init_chunk->number_of_inbound_streams = 0xffff;
+-  init_chunk->initial_tsn = htonl(sctp->tsn);
+-  length = ntohs(init_chunk->common.length) + sizeof(SctpHeader);
+-  length = (4 * ((length + 3) / 4));
+-  header->checksum = sctp_get_checksum(sctp, sctp->buf, length);
+-  dtls_srtp_write(sctp->dtls_srtp, sctp->buf, length);
++  /* Neon: state of the reliable internal SCTP, then the INIT (sent again by sctp_tick until an INIT ACK or
++   * COOKIE ECHO arrives; the peer usually initiates too, as WebRTC endpoints do). */
++  sctp->connected = 0;
++  sctp->peer_tsn_valid = 0;
++  sctp->init_tries = 0;
++  sctp->reasm_active = 0;
++  sctp->reasm_len = 0;
++  memset(sctp->rtx, 0, sizeof(sctp->rtx));
++  sctp_send_init(sctp);
+ #endif
+ 
+   return 0;
+@@ -731,3 +810,42 @@ void sctp_onopen(Sctp* sctp, void (*onopen)(void* userdata)) {
+ void sctp_onclose(Sctp* sctp, void (*onclose)(void* userdata)) {
+   sctp->onclose = onclose;
+ }
++
++void sctp_tick(Sctp* sctp) {
++#if !CONFIG_USE_USRSCTP
++  /* Neon: INIT until the association is up, then DATA not acknowledged in time (timeout doubles per retry). */
++  if (sctp == NULL || sctp->dtls_srtp == NULL) {
++    return;
++  }
++  uint32_t now = ports_get_epoch_time();
++  if (!sctp->connected) {
++    if (sctp->init_tries > 0 && sctp->init_tries < SCTP_INIT_TRIES &&
++        (uint32_t)(now - sctp->init_sent_ms) >= SCTP_RTX_TIMEOUT_MS) {
++      sctp_send_init(sctp);
++    }
++    return;
++  }
++  for (int i = 0; i < SCTP_RTX_SLOTS; i++) {
++    SctpRtxEntry* entry = &sctp->rtx[i];
++    if (!entry->used) {
++      continue;
++    }
++    uint32_t timeout = (uint32_t)SCTP_RTX_TIMEOUT_MS << (entry->tries < 3 ? entry->tries : 3);
++    if ((uint32_t)(now - entry->sent_ms) < timeout) {
++      continue;
++    }
++    if (entry->tries >= SCTP_RTX_MAX) {
++      LOGW("SCTP: TSN %u not acknowledged, given up", (unsigned)entry->tsn);
++      entry->used = 0;
++      sctp->rtx_drops++;
++      continue;
++    }
++    entry->tries++;
++    entry->sent_ms = now;
++    sctp->rtx_count++;
++    sctp_outgoing_data_cb(sctp, entry->packet, entry->len, 0, 0);
++  }
++#else
++  (void)sctp;
++#endif
++}
+diff --git a/src/sctp.h b/src/sctp.h
+index aa6c958..3f3d185 100644
+--- a/src/sctp.h
++++ b/src/sctp.h
+@@ -142,6 +142,37 @@ typedef enum SctpDataPpid {
+ 
+ #define SCTP_MAX_STREAMS 5
+ 
++#if !CONFIG_USE_USRSCTP
++/* Neon: reliability of the internal SCTP (data channels without usrsctp). DATA chunks sent are kept until a SACK
++ * covers them and sent again after SCTP_RTX_TIMEOUT_MS (doubling, at most SCTP_RTX_MAX times); received DATA is
++ * delivered in TSN order only (duplicates and chunks after a gap are acknowledged at the cumulative TSN and dropped:
++ * the peer sends them again), fragmented messages are reassembled up to SCTP_REASM_BYTES. */
++#ifndef SCTP_RTX_SLOTS
++#define SCTP_RTX_SLOTS 6
++#endif
++#ifndef SCTP_RTX_TIMEOUT_MS
++#define SCTP_RTX_TIMEOUT_MS 1000
++#endif
++#ifndef SCTP_RTX_MAX
++#define SCTP_RTX_MAX 8
++#endif
++#ifndef SCTP_REASM_BYTES
++#define SCTP_REASM_BYTES 4096
++#endif
++#ifndef SCTP_INIT_TRIES
++#define SCTP_INIT_TRIES 5
++#endif
++
++typedef struct SctpRtxEntry {
++  uint32_t tsn;
++  uint32_t sent_ms;
++  uint16_t len;
++  uint8_t tries;
++  uint8_t used;
++  uint8_t packet[SCTP_MTU];
++} SctpRtxEntry;
++#endif
++
+ typedef struct {
+   char label[32];  // Stream label
+   uint16_t sid;    // Stream ID
+@@ -173,6 +204,21 @@ typedef struct Sctp {
+ 
+   void* userdata;
+   uint8_t buf[CONFIG_MTU];
++#if !CONFIG_USE_USRSCTP
++  /* Neon: see SCTP_RTX_SLOTS */
++  uint32_t peer_tsn_ack; /* last peer TSN received in order */
++  int peer_tsn_valid;
++  SctpRtxEntry rtx[SCTP_RTX_SLOTS];
++  uint32_t init_sent_ms;
++  int init_tries;
++  uint16_t reasm_len;
++  uint16_t reasm_sid;
++  uint32_t reasm_ppid;
++  int reasm_active;
++  uint8_t reasm[SCTP_REASM_BYTES];
++  uint32_t rtx_count; /* DATA chunks sent again */
++  uint32_t rtx_drops; /* DATA chunks given up (not acknowledged after SCTP_RTX_MAX) or not kept (no free slot) */
++#endif
+ } Sctp;
+ 
+ int sctp_create_association(Sctp* sctp, DtlsSrtp* dtls_srtp);
+@@ -195,4 +241,7 @@ void sctp_onopen(Sctp* sctp, void (*onopen)(void* userdata));
+ 
+ void sctp_onclose(Sctp* sctp, void (*onclose)(void* userdata));
+ 
++/* Neon: retransmission timer of the internal SCTP; call often (every loop pass). */
++void sctp_tick(Sctp* sctp);
++
+ #endif  // SCTP_H_
+-- 
+2.52.0
+

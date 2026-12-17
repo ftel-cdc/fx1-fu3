@@ -1,0 +1,17 @@
+# MQTT component (components/neon_mqtt, coreMQTT v2.3.1 over neon_tls / lwIP). Call after neon_mdf_add_tls(); the
+# application then links neon_mdf::mqtt and includes neon_mqtt.h.
+#   include(${NEON_MDF_PATH}/cmake/neon_mqtt.cmake)
+#   neon_mdf_add_mqtt()
+function(neon_mdf_add_mqtt)
+  if(TARGET neon_mdf::mqtt)
+    return()
+  endif()
+  include(${CMAKE_BINARY_DIR}/config/sdkconfig.cmake)
+  if(NOT TARGET neon_mdf::tls)
+    message(FATAL_ERROR "Call neon_mdf_add_tls() before neon_mdf_add_mqtt()")
+  endif()
+  if(NOT CONFIG_NEON_MDF_MQTT)
+    message(FATAL_ERROR "neon_mdf_add_mqtt: enable CONFIG_NEON_MDF_MQTT (menuconfig or sdkconfig)")
+  endif()
+  add_subdirectory("${NEON_MDF_PATH}/components/neon_mqtt" "${CMAKE_CURRENT_BINARY_DIR}/neon-mqtt")
+endfunction()

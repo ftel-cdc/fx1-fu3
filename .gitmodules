@@ -9,3 +9,9 @@
 [submodule "neon-mdf/components/neon_webrtc/third_party/libpeer"]
 	path = neon-mdf/components/neon_webrtc/third_party/libpeer
 	url = https://github.com/sepfy/libpeer.git
+[submodule "neon-mdf/components/neon_json/third_party/cJSON"]
+	path = neon-mdf/components/neon_json/third_party/cJSON
+	url = https://github.com/DaveGamble/cJSON.git
+[submodule "neon-mdf/components/neon_mqtt/third_party/coreMQTT"]
+	path = neon-mdf/components/neon_mqtt/third_party/coreMQTT
+	url = https://github.com/FreeRTOS/coreMQTT.git

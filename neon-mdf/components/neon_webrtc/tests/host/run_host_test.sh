@@ -22,7 +22,7 @@ for f in "$M"/library/*.c; do
   gcc "${CF[@]}" -w -c "$f" -o "$WORK/obj/mbed_$(basename "$f" .c).o"
 done
 gcc "${CF[@]}" -Wall -Wextra -c "$TLS/src/neon_tls_srtp.c" -o "$WORK/obj/neon_tls_srtp.o"
-for f in address agent base64 dtls_srtp ice peer_connection ports rtcp rtp sdp socket stun utils; do
+for f in address agent base64 dtls_srtp ice peer_connection ports rtcp rtp sctp sdp socket stun utils; do
   gcc "${CF[@]}" -DCONFIG_USE_USRSCTP=0 -DCONFIG_DTLS_USE_ECDSA=1 -DDISABLE_PEER_SIGNALING=1 -DLOG_LEVEL=2 \
     -DCONFIG_MAX_NALU_SIZE=4096 -w -c "$LP/$f.c" -o "$WORK/obj/lp_$f.o"
 done

@@ -1,0 +1,11 @@
+config NEON_MDF_MQTT
+    bool "Build Neon MQTT (coreMQTT v2.3.1 over neon_tls / lwIP)"
+    default n
+    depends on NEON_MDF_TLS && !NEON_MDF_NET_NO_SYS
+    help
+        MQTT 3.1.1 client for FreeRTOS tasks: coreMQTT (git submodule,
+        unmodified) over a neon_tls session (MQTTS) or an lwIP TCP socket.
+        Wills of any size (lwIP's apps/mqtt client limits them to 255
+        bytes), QoS 0/1, one network buffer per client, one mutex so that
+        several tasks can publish. The application adds it with
+        neon_mdf_add_mqtt() after neon_mdf_add_tls().

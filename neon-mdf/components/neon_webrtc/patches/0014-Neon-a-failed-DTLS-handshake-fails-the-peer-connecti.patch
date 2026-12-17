@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Fri, 18 Dec 2026 00:43:00 +0700
+Subject: [PATCH] Neon: a failed DTLS handshake fails the peer connection
+
+peer_connection_loop() ignored the result of dtls_srtp_handshake(): after a TLS error (a viewer that offers no SRTP
+profile in common, a bad certificate, an alert) or a fingerprint mismatch, every loop pass started a new handshake
+that waited for a ClientHello which never came. A TLS error now moves the connection to FAILED (the application
+closes it); a handshake that saw nothing in time (-1) is tried 5 times.
+---
+ src/peer_connection.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/src/peer_connection.c b/src/peer_connection.c
+index 667449f..c547da5 100644
+--- a/src/peer_connection.c
++++ b/src/peer_connection.c
+@@ -46,6 +46,7 @@ struct PeerConnection {
+ 
+   uint32_t remote_assrc;
+   uint32_t remote_vssrc;
++  int dtls_attempts; /* Neon: DTLS handshakes that ended without data in time */
+ };
+ 
+ static void peer_connection_outgoing_rtp_packet(uint8_t* data, size_t size, void* user_data) {
+@@ -335,8 +336,16 @@ int peer_connection_loop(PeerConnection* pc) {
+     case PEER_CONNECTION_CHECKING:
+       if (pc->agent.selected_pair) {
+         // if ice candidate pass the connectivity check, then we can start DTLS-SRTP handshake
+-        dtls_srtp_handshake(&pc->dtls_srtp, NULL,
+-                            pc->remote_fingerprint);
++        int handshake = dtls_srtp_handshake(&pc->dtls_srtp, NULL,
++                                            pc->remote_fingerprint);
++        /* Neon: a TLS error (no common SRTP profile, bad certificate, alert) or the fingerprint check fails the
++         * connection instead of a new handshake on every pass; "nothing arrived in time" (-1) is tried 5 times. */
++        if (handshake != 0 && pc->dtls_srtp.state != DTLS_SRTP_STATE_CONNECTED &&
++            (handshake != -1 || ++pc->dtls_attempts >= 5)) {
++          LOGE("DTLS-SRTP handshake failed: -0x%.4x", (unsigned int)-handshake);
++          STATE_CHANGED(pc, PEER_CONNECTION_FAILED);
++          break;
++        }
+       } else {
+         agent_connectivity_check(&pc->agent);
+       }
+-- 
+2.52.0
+

@@ -38,6 +38,16 @@ Kconfig (menu "FTEL FX1 network stack"): tcpip priority/stack, lwIP heap,
 RX pbuf pool, TCP window, DHCP, DNS, link poll period, debug/statistics, and
 `NEON_MDF_NET_LOOPBACK` (see Testing).
 
+## Wall clock and SNTP (`neon_net_time.h`)
+
+`CONFIG_NEON_MDF_NET_SNTP` builds lwIP's `apps/sntp` (poll mode, `SNTP_MAX_SERVERS` 2, server names through DNS,
+responses checked against the request and corrected for the round trip). `neon_net_sntp_start(NULL, 0)` uses
+`CONFIG_NEON_MDF_NET_SNTP_SERVER0/1` (default `pool.ntp.org`, `time.cloudflare.com`), every
+`CONFIG_NEON_MDF_NET_SNTP_UPDATE_S`. The clock is an offset on `fx1_mtime()`: `neon_net_time_get()`,
+`neon_net_time_unix()` (0 until set), `neon_net_time_wait()`, `neon_net_time_set()` (another source, e.g. the
+console). Always built; only SNTP is optional. mbedTLS still does not check certificate dates
+(`MBEDTLS_HAVE_TIME_DATE` off).
+
 ## Lifecycle
 
 ```c

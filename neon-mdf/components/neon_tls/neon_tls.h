@@ -138,6 +138,19 @@ neon_status_t neon_tls_write(neon_tls_handle_t *handle, const uint8_t *data, uin
  */
 neon_status_t neon_tls_read(neon_tls_handle_t *handle, uint8_t *data, uint32_t size_bytes, uint32_t *read_bytes);
 /**
+ * @brief Receive application data as neon_tls_read(), waiting at most timeout_ms instead of the configured timeout
+ *        (a protocol loop that polls for input). Bytes of a record that arrived only in part stay buffered for the
+ *        next read; the configured timeouts apply again to later calls.
+ * @param[in,out] handle CONNECTED handle.
+ * @param[out] data Destination.
+ * @param[in] size_bytes Capacity.
+ * @param[out] read_bytes Bytes received; 0 with NEON_OK means the peer closed (state CLOSED).
+ * @param[in] timeout_ms Wait limit for this call (1 ms or more).
+ * @return NEON_OK, NEON_TIMEOUT (nothing arrived), NEON_ERROR, NEON_BUSY or NEON_INVALID_PARAM.
+ */
+neon_status_t neon_tls_read_timeout(neon_tls_handle_t *handle, uint8_t *data, uint32_t size_bytes,
+                                    uint32_t *read_bytes, uint32_t timeout_ms);
+/**
  * @brief Send close_notify if connected, close the socket, keep the configuration for reuse.
  * @param[in,out] handle Initialized handle.
  * @return NEON_OK or NEON_INVALID_PARAM.

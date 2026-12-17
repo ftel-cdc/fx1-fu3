@@ -259,6 +259,43 @@
 /* One-way TLS: a client must verify the server chain (lwIP's default is OPTIONAL). */
 #define ALTCP_MBEDTLS_AUTHMODE MBEDTLS_SSL_VERIFY_REQUIRED
 #endif
+#if defined(CONFIG_NEON_MDF_NET_SNTP)
+/* SNTP (neon_net_time.c): poll mode, names through DNS when built, answers checked against the request (server
+ * address/port and originate timestamp) and corrected for the round trip; the wall clock of neon_net_time.h. */
+#ifndef SNTP_SERVER_DNS
+#define SNTP_SERVER_DNS LWIP_DNS
+#endif
+#ifndef SNTP_MAX_SERVERS
+#define SNTP_MAX_SERVERS 2
+#endif
+#ifndef SNTP_CHECK_RESPONSE
+#define SNTP_CHECK_RESPONSE 2
+#endif
+#ifndef SNTP_COMP_ROUNDTRIP
+#define SNTP_COMP_ROUNDTRIP 1
+#endif
+#ifndef SNTP_STARTUP_DELAY
+#define SNTP_STARTUP_DELAY 0
+#endif
+#ifndef SNTP_RECV_TIMEOUT
+#define SNTP_RECV_TIMEOUT 5000
+#endif
+#ifndef SNTP_UPDATE_DELAY
+#define SNTP_UPDATE_DELAY (CONFIG_NEON_MDF_NET_SNTP_UPDATE_S * 1000UL)
+#endif
+#include <stdint.h>
+void neon_net_time_sntp_set(uint32_t unix_seconds, uint32_t microseconds);
+void neon_net_time_sntp_get(uint32_t *unix_seconds, uint32_t *microseconds);
+#define SNTP_SET_SYSTEM_TIME_US(sec, us) neon_net_time_sntp_set((uint32_t)(sec), (uint32_t)(us))
+#define SNTP_GET_SYSTEM_TIME(sec, us)                                                                                  \
+    do {                                                                                                               \
+        uint32_t neon_sntp_s_;                                                                                         \
+        uint32_t neon_sntp_us_;                                                                                        \
+        neon_net_time_sntp_get(&neon_sntp_s_, &neon_sntp_us_);                                                         \
+        (sec) = neon_sntp_s_;                                                                                          \
+        (us) = neon_sntp_us_;                                                                                          \
+    } while (0)
+#endif
 #ifndef MQTT_OUTPUT_RINGBUF_SIZE
 #define MQTT_OUTPUT_RINGBUF_SIZE 512
 #endif

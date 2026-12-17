@@ -29,4 +29,8 @@ rsource "components/neon_rtp/Kconfig"
 
 rsource "components/neon_webrtc/Kconfig"
 
+rsource "components/neon_json/Kconfig"
+
+rsource "components/neon_mqtt/Kconfig"
+
 endmenu

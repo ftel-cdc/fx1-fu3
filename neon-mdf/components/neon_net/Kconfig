@@ -87,6 +87,32 @@ config NEON_MDF_NET_LINK_POLL_MS
     default 500
     range 50 10000
 
+config NEON_MDF_NET_SNTP
+    bool "SNTP client and UNIX wall clock (lwIP apps/sntp)"
+    default n
+    help
+        lwIP's SNTP client in poll mode sets the wall clock of
+        neon_net_time.h (neon_net_sntp_start(), neon_net_time_get()). Needed
+        by protocols that check timestamps or certificate dates. Server
+        names need NEON_MDF_NET_DNS; without it give dotted IPv4 addresses.
+
+if NEON_MDF_NET_SNTP
+
+config NEON_MDF_NET_SNTP_SERVER0
+    string "SNTP server 1 (name or IPv4)"
+    default "pool.ntp.org"
+
+config NEON_MDF_NET_SNTP_SERVER1
+    string "SNTP server 2 (name or IPv4, empty: none)"
+    default "time.cloudflare.com"
+
+config NEON_MDF_NET_SNTP_UPDATE_S
+    int "Seconds between two synchronisations"
+    default 3600
+    range 15 86400
+
+endif
+
 config NEON_MDF_NET_MQTT
     bool "lwIP MQTT 3.1.1 client (apps/mqtt, raw API)"
     default n
