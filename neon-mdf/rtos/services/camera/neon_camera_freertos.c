@@ -346,6 +346,7 @@ static void execute(neon_camera_freertos_t *s, uint8_t index)
             neon_camera_session_apply(&s->session, &c->transaction, s->session.status.hardware.next_frame); break;
     case NEON_CAMERA_CMD_COLLECT_REQUEST: reply.result = neon_camera_session_collect_request(&s->session, &reply.request); break;
     case NEON_CAMERA_CMD_ACQUIRE: reply.result = neon_camera_session_acquire(&s->session, &reply.frame); break;
+    case NEON_CAMERA_CMD_ACQUIRE_LATEST_RGB: reply.result = neon_camera_session_acquire_latest_rgb(&s->session, &reply.frame); break;
     case NEON_CAMERA_CMD_RETURN: reply.result = neon_camera_session_return(&s->session, &c->frame); break;
     case NEON_CAMERA_CMD_RETURN_BATCH: reply.result = neon_camera_session_return_batch(&s->session, c->frames, c->count); break;
     case NEON_CAMERA_CMD_CAPTURE_EVIDENCE: {

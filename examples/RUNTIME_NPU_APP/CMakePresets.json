@@ -3,7 +3,7 @@
   "configurePresets": [
     {
       "name": "FX1_V3",
-      "displayName": "FX1 V3.0 NEON runtime with ELF-preloaded RGB",
+      "displayName": "FX1 V3.0 ISP producer and NEON runtime",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/FX1_V3_RUNTIME",
       "cacheVariables": {
@@ -11,11 +11,60 @@
         "NEON_MDF_TARGET": "FX1",
         "NEON_FX1_SAVE_FPU_CONTEXT": "ON",
         "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "RUNTIME_STOP_AFTER_FIRST_FRAGMENT": "OFF"
+      }
+    },
+    {
+      "name": "FX1_VP1902_ISRAM_48K",
+      "displayName": "Huins VP1902 NPU PDI bare-metal runtime probe",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/FX1_VP1902_ISRAM_48K",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/../../neon-mdf/cmake/toolchain/riscv-fx1-vp1902.cmake",
+        "NEON_MDF_TARGET": "FX1_VP1902",
+        "FX1_VP1902_PROFILE": "ISRAM_48K",
+        "VP1902_CH2_LAYOUT": "VP_MIRROR",
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "FX1_VP1902_BRAM_200K",
+      "displayName": "Huins VP1902 Camera PDI bare-metal ISP probe",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/FX1_VP1902_BRAM_200K",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/../../neon-mdf/cmake/toolchain/riscv-fx1-vp1902.cmake",
+        "NEON_MDF_TARGET": "FX1_VP1902",
+        "FX1_VP1902_PROFILE": "BRAM_200K",
+        "VP1902_CH2_LAYOUT": "VP_MIRROR",
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "FX1_VP1902_UNIFIED",
+      "displayName": "Huins VP1902 Unified ISP+NPU FPGA bare-metal runtime (BRAM_200K, VP_MIRROR)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/FX1_VP1902_UNIFIED",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/../../neon-mdf/cmake/toolchain/riscv-fx1-vp1902.cmake",
+        "NEON_MDF_TARGET": "FX1_VP1902",
+        "FX1_VP1902_PROFILE": "UNIFIED",
+        "FX1_VP1902_UNIFIED_PDI": "ON",
+        "FX1_VP1902_UNIFIED_PDI_FILE": "/home/shared/fx1_fpga/runs/isp_npu_1012/m_fpt_fx1_camera_board_top.pdi",
+        "FX1_VP1902_UNIFIED_EXEC_PROFILE": "BRAM_200K",
+        "VP1902_CH2_LAYOUT": "VP_MIRROR",
+        "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
       }
     }
   ],
   "buildPresets": [
-    { "name": "FX1_V3", "configurePreset": "FX1_V3" }
+    { "name": "FX1_V3", "configurePreset": "FX1_V3" },
+    { "name": "FX1_VP1902_ISRAM_48K", "configurePreset": "FX1_VP1902_ISRAM_48K" },
+    { "name": "FX1_VP1902_BRAM_200K", "configurePreset": "FX1_VP1902_BRAM_200K" },
+    { "name": "FX1_VP1902_UNIFIED", "configurePreset": "FX1_VP1902_UNIFIED" }
   ]
 }

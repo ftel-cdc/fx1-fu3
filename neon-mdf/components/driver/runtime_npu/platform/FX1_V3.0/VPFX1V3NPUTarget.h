@@ -58,9 +58,9 @@ inline NPUHWSpecs makeVPFX1V3Specs() {
 
 class VPFX1V3Target : public DeviceTarget {
 public:
-    const char* getName() const override { return "VP_FX1_V2.0"; }
+    const char* getName() const override { return "VP_FX1_V3.0"; }
     const char* getDescription() const override {
-        return "VP_FX1_V2.0 SAURIA NPU v4 Hardware Target";
+        return "VP_FX1_V3.0 SAURIA NPU v4.7 Hardware Target";
     }
 };
 

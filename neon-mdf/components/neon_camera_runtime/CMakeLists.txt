@@ -1,15 +1,27 @@
-if(CONFIG_NEON_MDF_CAMERA_RUNTIME)
-  add_library(neon_mdf_camera_runtime STATIC
+if(CONFIG_NEON_MDF_CAMERA_RUNTIME OR CONFIG_NEON_MDF_CAMERA_FX1_BACKEND)
+  add_library(neon_mdf_camera_session STATIC
     src/camera_runtime.c src/camera_config.c src/camera_events.c
     src/camera_scheduler.c src/camera_buffers.c src/camera_history.c
-    src/camera_jobs.c src/camera_recovery.c src/camera_controls.c src/camera_stats.c src/camera_profiles.c src/camera_feedback.c algorithms/isp_3a_adapter.c algorithms/isp_iq_adapter.c)
+    src/camera_recovery.c src/camera_profiles.c)
+  add_library(neon_mdf::camera_session ALIAS neon_mdf_camera_session)
+  target_include_directories(neon_mdf_camera_session
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(neon_mdf_camera_session PUBLIC neon_mdf_driver neon_mdf_kconfig)
+  target_compile_features(neon_mdf_camera_session PUBLIC c_std_11)
+endif()
+
+if(CONFIG_NEON_MDF_CAMERA_RUNTIME)
+  add_library(neon_mdf_camera_runtime STATIC
+    src/camera_jobs.c src/camera_controls.c src/camera_stats.c src/camera_feedback.c
+    algorithms/isp_3a_adapter.c algorithms/isp_iq_adapter.c)
   add_library(neon_mdf::camera_runtime ALIAS neon_mdf_camera_runtime)
   target_include_directories(neon_mdf_camera_runtime
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/algorithms
       ${CMAKE_CURRENT_SOURCE_DIR}/algorithms/isp_3a/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_link_libraries(neon_mdf_camera_runtime PUBLIC neon_mdf_driver neon_mdf_kconfig)
+  target_link_libraries(neon_mdf_camera_runtime PUBLIC neon_mdf_camera_session neon_mdf_driver neon_mdf_kconfig)
   target_compile_features(neon_mdf_camera_runtime PUBLIC c_std_11)
   # All inputs are handed off inside this component; never reach into a
   # producer checkout, even for headers or configure-time probes.

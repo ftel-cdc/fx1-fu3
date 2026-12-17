@@ -15,6 +15,7 @@ typedef struct {
     neon_isp_session_observation_t observation;
     neon_camera_result_t begin_result, submit_result, release_result, apply_result;
     unsigned polls, releases, submits, applies, stops;
+    uint32_t last_released_slots, released_slots_union;
     uint8_t slot;
     uint32_t tag;
     uint64_t serial;
@@ -35,7 +36,12 @@ static neon_camera_result_t poll(void *d, neon_isp_session_observation_t *o)
 static neon_camera_result_t submit(void *d, const neon_isp_session_request_t *request, size_t count)
 { CHECK_EQ(count,1); fake_t *f = d; ++f->submits; f->slot = request->input.slot; f->tag = request->input.tag; f->serial = request->serial; return f->submit_result; }
 static neon_camera_result_t release_outputs(void *d, uint32_t slot)
-{ (void)slot; return ((fake_t *)d)->release_result; }
+{
+    fake_t *f = d;
+    f->last_released_slots = slot;
+    f->released_slots_union |= slot;
+    return f->release_result;
+}
 static neon_camera_result_t apply(void *d, const neon_isp_session_transaction_t *t)
 { fake_t *f = d; (void)t; ++f->applies; return f->apply_result; }
 static neon_camera_result_t stop(void *d)
@@ -368,8 +374,125 @@ static void profile_history_survives_reuse_and_repeated_id(void)
     CHECK_EQ(metadata.profile_serial,current.profile_serial);
     CHECK_EQ(NEON_CAMERA_PROFILE_SLOTS,2);drain(&s,&f,NEON_CAMERA_OK);
 }
+static void acquire_latest_rgb_selects_newest_and_releases_stale(void)
+{
+    neon_camera_session_t s = {0}; fake_t f = {0};
+    neon_camera_session_config_t c = config(&f);
+    c.stream.width = 1920; c.stream.height = 1080; c.stream.raw_depth = 10;
+    c.stream.source = NEON_ISP_SOURCE_STREAM; c.stream.input_policy = NEON_ISP_INPUT_PAD;
+    c.stream.raw_stride = 0; c.stream.y_stride = 0; c.stream.uv_stride = 0;
+    c.stream.output_rgb888_640x640 = true;
+    memset(c.stream.inputs, 0, sizeof(c.stream.inputs));
+    memset(c.stream.outputs, 0, sizeof(c.stream.outputs));
+    CHECK_EQ(neon_camera_session_validate(&c), NEON_CAMERA_OK);
+    c.stream.outputs[0].y.bytes = 16;
+    CHECK_EQ(neon_camera_session_validate(&c), NEON_CAMERA_INVALID);
+    c.stream.outputs[0].y.bytes = 0;
+    CHECK_EQ(neon_camera_session_init(&s, &c), NEON_CAMERA_OK);
+    CHECK_EQ(neon_camera_session_start(&s), NEON_CAMERA_PENDING);
+    activate(&s, &f, 7, 0xFFFFFFFDu);
+
+    /* Publish 3 RGB frames across uint32 wraparound: 0xFFFFFFFE, 0xFFFFFFFF, 0x00000001. */
+    const uint32_t frames[3] = {0xFFFFFFFEu, 0xFFFFFFFFu, 0x00000001u};
+    const uint32_t addrs[3] = {0x81000000u, 0x8112C000u, 0x81258000u};
+    f.observation = (neon_isp_session_observation_t){.flags = NEON_ISP_OBS_OUTPUT, .output_count = 3};
+    for (unsigned i = 0; i < 3; ++i) {
+        f.observation.outputs[i].slot = (uint8_t)i;
+        f.observation.outputs[i].input_slot = NEON_ISP_NO_INPUT_SLOT;
+        f.observation.outputs[i].identity = (neon_isp_frame_identity_t){
+            .valid = NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE,
+            .ingress_frame = frames[i], .profile_id = 7};
+        f.observation.outputs[i].rgb = (neon_isp_rgb_output_t){
+            .valid = true, .address = addrs[i], .bytes = 0x0012C000u,
+            .width = 640, .height = 640, .stride = 1920, .format = NEON_ISP_RGB_FORMAT_RGB888};
+    }
+    CHECK_EQ(neon_camera_session_poll(&s), NEON_CAMERA_OK);
+    CHECK_EQ(s.status.ready, 3);
+
+    neon_camera_frame_t latest = {0};
+    CHECK_EQ(neon_camera_session_acquire_latest_rgb(&s, &latest), NEON_CAMERA_OK);
+    CHECK_EQ(latest.slot, 2);
+    CHECK_EQ(latest.identity.ingress_frame, 0x00000001u);
+    CHECK(latest.rgb.valid); CHECK_EQ(latest.rgb.address, 0x81258000u);
+    CHECK_EQ(f.last_released_slots, 3u); /* slots 0 and 1 released immediately */
+    CHECK_EQ(s.status.ready, 0); CHECK_EQ(s.status.consumer_held, 1);
+    CHECK_EQ(neon_camera_session_acquire_latest_rgb(&s, &latest), NEON_CAMERA_NO_DATA);
+
+    CHECK_EQ(neon_camera_session_return(&s, &latest), NEON_CAMERA_OK);
+    CHECK_EQ(f.last_released_slots, 4u); /* slot 2 released after consumer finishes */
+    CHECK_EQ(s.status.consumer_held, 0);
+    drain(&s, &f, NEON_CAMERA_OK);
+}
+static void recycle_stale_rgb_preserves_newest_and_consumer_across_wrap(void)
+{
+    neon_camera_session_t s = {0}; fake_t f = {0};
+    neon_camera_session_config_t c = config(&f);
+    c.stream.width = 1920; c.stream.height = 1080; c.stream.raw_depth = 10;
+    c.stream.source = NEON_ISP_SOURCE_STREAM; c.stream.input_policy = NEON_ISP_INPUT_PAD;
+    c.stream.raw_stride = 0; c.stream.y_stride = 0; c.stream.uv_stride = 0;
+    c.stream.output_rgb888_640x640 = true;
+    memset(c.stream.inputs, 0, sizeof(c.stream.inputs));
+    memset(c.stream.outputs, 0, sizeof(c.stream.outputs));
+    CHECK_EQ(neon_camera_session_init(&s, &c), NEON_CAMERA_OK);
+    CHECK_EQ(neon_camera_session_start(&s), NEON_CAMERA_PENDING);
+    activate(&s, &f, 7, 0xFFFFFFFDu);
+
+    const uint32_t addrs[4] = {0x81000000u, 0x8112C000u, 0x81258000u, 0x81384000u};
+    f.observation = (neon_isp_session_observation_t){.flags = NEON_ISP_OBS_OUTPUT, .output_count = 2};
+    for (unsigned i = 0; i < 2; ++i) {
+        f.observation.outputs[i].slot = (uint8_t)i;
+        f.observation.outputs[i].input_slot = NEON_ISP_NO_INPUT_SLOT;
+        f.observation.outputs[i].identity = (neon_isp_frame_identity_t){
+            .valid = NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE,
+            .ingress_frame = 0xFFFFFFFEu + i, .profile_id = 7};
+        f.observation.outputs[i].rgb = (neon_isp_rgb_output_t){
+            .valid = true, .address = addrs[i], .bytes = 0x0012C000u,
+            .width = 640, .height = 640, .stride = 1920,
+            .format = NEON_ISP_RGB_FORMAT_RGB888};
+    }
+    CHECK_EQ(neon_camera_session_poll(&s), NEON_CAMERA_OK);
+
+    neon_camera_frame_t consumer = {0}, newest = {0};
+    CHECK_EQ(neon_camera_session_acquire_latest_rgb(&s, &consumer), NEON_CAMERA_OK);
+    CHECK_EQ(consumer.slot, 1);
+    CHECK_EQ(s.buffers[consumer.slot], NEON_CAMERA_BUFFER_CONSUMER);
+    CHECK_EQ(f.last_released_slots, 1u);
+
+    f.observation = (neon_isp_session_observation_t){.flags = NEON_ISP_OBS_OUTPUT, .output_count = 2};
+    for (unsigned i = 0; i < 2; ++i) {
+        const unsigned slot = i + 2u;
+        f.observation.outputs[i].slot = (uint8_t)slot;
+        f.observation.outputs[i].input_slot = NEON_ISP_NO_INPUT_SLOT;
+        f.observation.outputs[i].identity = (neon_isp_frame_identity_t){
+            .valid = NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE,
+            .ingress_frame = i, .profile_id = 7};
+        f.observation.outputs[i].rgb = (neon_isp_rgb_output_t){
+            .valid = true, .address = addrs[slot], .bytes = 0x0012C000u,
+            .width = 640, .height = 640, .stride = 1920,
+            .format = NEON_ISP_RGB_FORMAT_RGB888};
+    }
+    CHECK_EQ(neon_camera_session_poll(&s), NEON_CAMERA_OK);
+    CHECK_EQ(s.status.ready, 2);
+    CHECK_EQ(neon_camera_session_recycle_stale_rgb(&s), NEON_CAMERA_OK);
+    CHECK_EQ(f.last_released_slots, 1u << 2);
+    CHECK_EQ(s.status.ready, 1);
+    CHECK_EQ(s.status.consumer_held, 1);
+    CHECK_EQ(s.buffers[1], NEON_CAMERA_BUFFER_CONSUMER);
+    CHECK_EQ(s.buffers[2], NEON_CAMERA_BUFFER_ARMED);
+    CHECK_EQ(s.buffers[3], NEON_CAMERA_BUFFER_READY);
+
+    CHECK_EQ(neon_camera_session_acquire_latest_rgb(&s, &newest), NEON_CAMERA_OK);
+    CHECK_EQ(newest.slot, 3);
+    CHECK_EQ(newest.identity.ingress_frame, 1);
+    CHECK_EQ(neon_camera_session_return(&s, &consumer), NEON_CAMERA_OK);
+    CHECK_EQ(neon_camera_session_return(&s, &newest), NEON_CAMERA_OK);
+    CHECK_EQ(s.status.consumer_held, 0);
+    drain(&s, &f, NEON_CAMERA_OK);
+}
 int main(void)
 {
+    RUN(acquire_latest_rgb_selects_newest_and_releases_stale);
+    RUN(recycle_stale_rgb_preserves_newest_and_consumer_across_wrap);
     RUN(profile_history_survives_reuse_and_repeated_id); RUN(request_outcomes_backpressure_and_payload_timeout); RUN(validation); RUN(claim_and_baseline); RUN(leases_and_history);
     RUN(pending_and_timeout); RUN(unsupported_and_bad_identity);
     RUN(ready_stop_and_failed_return); RUN(missed_exact_and_failed_begin);

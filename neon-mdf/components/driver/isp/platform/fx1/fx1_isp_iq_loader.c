@@ -100,10 +100,15 @@ neon_camera_result_t fx1_isp_iq_load(fx1_isp_backend_t *b)
     const fx1_isp_iq_payload_t *q=&p->iq;
     if(!fx1_isp_iq_geometry(p,&b->config)) return NEON_CAMERA_UNSUPPORTED;
     /* Three residents; bank ownership includes sealed inactive banks. The
-     * target bank was unsealed before this call. Never infer free from idle. */
+     * target bank was unsealed before this call. Never infer free from idle.
+     * On VP_FX1_V3.0 (MAS Table 31), LSC LOAD_BEGIN also rejects active_profile
+     * even when active_valid is 0 (reset active_profile=0). */
+    unsigned hw_active = (rd(b, R(LSC_PROFILE_STATUS)) &
+                          FX1_ISP_LSC_PROFILE_STATUS_ACTIVE_PROFILE_MASK) >>
+                         FX1_ISP_LSC_PROFILE_STATUS_ACTIVE_PROFILE_SHIFT;
     unsigned resident;
     for(resident=0;resident<3;++resident) {
-        bool pinned=false;
+        bool pinned=b->vp_direct_ingress && q->lsc.enabled && resident==hw_active;
         for(unsigned bank=0;bank<2;++bank)
             if(b->bank_resident_valid[bank] && b->bank_resident[bank]==resident) pinned=true;
         if(!pinned) break;

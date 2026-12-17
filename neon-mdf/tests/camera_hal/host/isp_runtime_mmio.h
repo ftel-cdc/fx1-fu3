@@ -120,14 +120,16 @@ static void mmio_write(void *user, uint32_t offset, uint32_t value)
     if (offset == R(ODMA_BUF_DONE)) ++m->done_writes;
     if (offset == R(ODMA_BUF_FREE)) ++m->free_writes;
     bool w1c = offset == R(INPUT_STREAM_ERR) || offset == R(DMA_ERR) || offset == R(COMMON_IRQ_STATUS) || offset == R(DMA_IRQ_STAT) || offset == R(OUTPUT_IRQ_STATUS) ||
-        offset == R(ODMA_BUF_DONE) || offset == R(TUNE_ERROR) || offset == R(COMMON_RECOVERY_STATUS) ||
+        offset == R(ODMA_BUF_DONE) || offset == R(CH1_ODMA_BUF_DONE) || offset == R(CH2_ODMA_BUF_DONE) ||
+        offset == R(TUNE_ERROR) || offset == R(COMMON_RECOVERY_STATUS) ||
         offset == R(AEC_STATUS) || offset == R(AWB_STATUS) || offset == R(AF_STATUS) || offset == R(LSC_ERROR);
     if (offset == R(COMMON_IRQ_STATUS)) m->ack_common = value;
     if (offset == R(DMA_IRQ_STAT)) m->ack_dma = value;
     if (offset == R(OUTPUT_IRQ_STATUS)) m->ack_output = value;
     if(offset==R(EE_STATUS))m->reg[offset/4]&=~(value&FX1_ISP_EE_STATUS_W1C_MASK);
     else if (w1c) m->reg[offset / 4] &= ~value;
-    else if (offset == R(IDMA_BUF_VALID) || offset == R(ODMA_BUF_FREE)) m->reg[offset / 4] |= value;
+    else if (offset == R(IDMA_BUF_VALID) || offset == R(ODMA_BUF_FREE) ||
+             offset == R(CH1_ODMA_BUF_FREE) || offset == R(CH2_ODMA_BUF_FREE)) m->reg[offset / 4] |= value;
     else m->reg[offset / 4] = value;
     if (offset == m->set_offset || (m->stuck_irq && offset == R(OUTPUT_IRQ_STATUS)))
         m->reg[offset / 4] |= m->set_bits;

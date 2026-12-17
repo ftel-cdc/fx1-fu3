@@ -22,8 +22,9 @@ neon_camera_result_t neon_camera_session_validate(const neon_camera_session_conf
     if (v->stats_capture_mask & ~7u) return NEON_CAMERA_INVALID;
     if (v->stats_capture_mask && !b->read_stats) return NEON_CAMERA_UNSUPPORTED;
     if (v->raw_depth != 12u && v->raw_depth != 10u) return NEON_CAMERA_UNSUPPORTED;
-    if (v->y_stride < width || v->uv_stride < width ||
-        v->y_stride % v->dma_alignment || v->uv_stride % v->dma_alignment)
+    bool ch2_only = v->output_rgb888_640x640 && !v->y_stride && !v->uv_stride;
+    if (!ch2_only && (v->y_stride < width || v->uv_stride < width ||
+        v->y_stride % v->dma_alignment || v->uv_stride % v->dma_alignment))
         return NEON_CAMERA_INVALID;
     if (v->source == NEON_ISP_SOURCE_DDR &&
         ((uint64_t)v->raw_stride < (uint64_t)v->width * 2u ||
@@ -31,14 +32,18 @@ neon_camera_result_t neon_camera_session_validate(const neon_camera_session_conf
     if (v->source == NEON_ISP_SOURCE_STREAM && v->raw_stride) return NEON_CAMERA_INVALID;
     for (unsigned i = 0; i < NEON_ISP_SESSION_SLOTS; ++i) {
         const neon_isp_session_buffer_t *p = &v->outputs[i];
-        if ((uint64_t)p->y.bytes < (uint64_t)v->y_stride * height ||
-            (uint64_t)p->uv.bytes < (uint64_t)v->uv_stride * (height / 2u)) return NEON_CAMERA_INVALID;
+        if (ch2_only) {
+            if (p->y.address || p->y.bytes || p->uv.address || p->uv.bytes) return NEON_CAMERA_INVALID;
+        } else if ((uint64_t)p->y.bytes < (uint64_t)v->y_stride * height ||
+                   (uint64_t)p->uv.bytes < (uint64_t)v->uv_stride * (height / 2u)) {
+            return NEON_CAMERA_INVALID;
+        }
         if (v->source == NEON_ISP_SOURCE_DDR) {
             if ((uint64_t)v->inputs[i].bytes < (uint64_t)v->raw_stride * v->height)
                 return NEON_CAMERA_INVALID;
             spans[span_count++] = v->inputs[i];
         } else if (v->inputs[i].address || v->inputs[i].bytes) return NEON_CAMERA_INVALID;
-        spans[span_count++] = p->y; spans[span_count++] = p->uv;
+        if (!ch2_only) { spans[span_count++] = p->y; spans[span_count++] = p->uv; }
     }
     for (unsigned i = 0; i < span_count; ++i) {
         uint64_t end = (uint64_t)spans[i].address + spans[i].bytes;

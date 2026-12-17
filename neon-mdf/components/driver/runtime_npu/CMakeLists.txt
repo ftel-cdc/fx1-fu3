@@ -1,5 +1,12 @@
 # FX1 V3.0 VP NPU adapter. This component is explicit: only the runtime app
 # links it, and it uses the SDK FX1 map plus the V3 VP wrapper ABI.
+if(NEON_MDF_TARGET STREQUAL "FX1_VP1902")
+  if(NOT CMAKE_CXX_COMPILER_LOADED OR NOT CMAKE_C_COMPILER_LOADED)
+    message(FATAL_ERROR "FX1_VP1902 runtime_npu requires C and C++ compilers")
+  endif()
+  add_subdirectory(platform/FX1_VP1902)
+  return()
+endif()
 if(NOT NEON_MDF_TARGET STREQUAL "FX1" AND NOT NEON_MDF_TARGET STREQUAL "FX1_VP")
   message(FATAL_ERROR "runtime_npu platform/FX1_V3.0 requires an FX1 target")
 endif()

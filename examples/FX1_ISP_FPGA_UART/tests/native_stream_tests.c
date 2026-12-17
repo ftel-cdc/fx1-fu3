@@ -92,25 +92,62 @@ static neon_camera_result_t poll_fake(void *u,neon_isp_session_observation_t *o)
   regs[(R(TUNE_CH1_BUF0_FRAME)+12)/4]=100;regs[(R(TUNE_CH1_BUF0_PROFILE)+12)/4]=wrong_profile?2:1;
  }
  else if(stream_rgb) {
-  /* Keep retiring other CH2 slots while a snapshot owns one DMA slot. */
-  for(unsigned i=0;i<4;++i)if(!(rgb_held&(1u<<i))) {
-   regs[R(CH2_ODMA_BUF_DONE)/4]|=1u<<i;
-   regs[(R(TUNE_CH2_BUF0_FRAME)+4u*i)/4]=1000u+polls;
-   regs[(R(TUNE_CH2_BUF0_PROFILE)+4u*i)/4]=1;
+  /* Keep retiring other CH1/CH2 slots while a snapshot owns one DMA slot. */
+  for(unsigned i=0;i<4;++i)if(!(held&(1u<<i)) && !(work.backend.published&(1u<<i))) {
+   unsigned r=(i+3u)%4u;
+   if(work.backend.rgb_published&(1u<<r))continue;
+   regs[R(CH1_ODMA_BUF_DONE)/4]|=1u<<i;
+   regs[R(CH2_ODMA_BUF_DONE)/4]|=1u<<r;
+   regs[(R(TUNE_CH1_BUF0_FRAME)+4u*i)/4]=1000u+polls*4u+i;
+   regs[(R(TUNE_CH1_BUF0_PROFILE)+4u*i)/4]=1;
+   regs[(R(TUNE_CH2_BUF0_FRAME)+4u*r)/4]=1000u+polls*4u+i;
+   regs[(R(TUNE_CH2_BUF0_PROFILE)+4u*r)/4]=1;
   }
  }
  uint32_t unseen=regs[R(CH1_ODMA_BUF_DONE)/4]&~work.backend.published;
+ uint32_t rgb_unseen=regs[R(CH2_ODMA_BUF_DONE)/4]&~work.backend.rgb_published;
  for(unsigned i=0;i<4;++i)if(unseen&(1u<<i)) {
+  uint32_t f=regs[(R(TUNE_CH1_BUF0_FRAME)+4u*i)/4];
+  uint32_t p=regs[(R(TUNE_CH1_BUF0_PROFILE)+4u*i)/4];
+  unsigned rgb_slot=4u;
+  for(unsigned j=0;j<4;++j)if((rgb_unseen&(1u<<j)) &&
+     regs[(R(TUNE_CH2_BUF0_FRAME)+4u*j)/4]==f &&
+     regs[(R(TUNE_CH2_BUF0_PROFILE)+4u*j)/4]==p) {rgb_slot=j;break;}
+  if(rgb_slot==4u) {
+   unsigned k=o->output_count++;o->outputs[k].slot=i;
+   o->outputs[k].identity=(neon_isp_frame_identity_t){.valid=NEON_ISP_ID_FRAME|NEON_ISP_ID_PROFILE,
+    .ingress_frame=f,.profile_id=p};
+   work.backend.rgb_slot[i]=4u;work.backend.published|=1u<<i;
+   continue;
+  }
   unsigned k=o->output_count++;o->outputs[k].slot=i;
   o->outputs[k].identity=(neon_isp_frame_identity_t){.valid=NEON_ISP_ID_FRAME|NEON_ISP_ID_PROFILE,
-   .ingress_frame=regs[(R(TUNE_CH1_BUF0_FRAME)+4u*i)/4],
-   .profile_id=regs[(R(TUNE_CH1_BUF0_PROFILE)+4u*i)/4]};
-  work.backend.published|=1u<<i;
+   .ingress_frame=f,.profile_id=p};
+  o->outputs[k].rgb=(neon_isp_rgb_output_t){.valid=true,
+   .address=RGB_OUTPUT_BASE+rgb_slot*RGB_SLOT_STRIDE,.bytes=RGB_BYTES,
+   .width=RGB_WIDTH,.height=RGB_HEIGHT,.stride=RGB_STRIDE,.format=NEON_ISP_RGB_FORMAT_RGB888};
+  work.backend.rgb_slot[i]=(uint8_t)rgb_slot;
+  work.backend.published|=1u<<i;work.backend.rgb_published|=1u<<rgb_slot;
+  rgb_unseen&=~(1u<<rgb_slot);
  }
  return NEON_CAMERA_OK;
 }
 static neon_camera_result_t release_fake(void *u,uint32_t slots)
-{(void)u;released_ch1|=slots;work.backend.published&=~slots;regs[R(CH1_ODMA_BUF_DONE)/4]&=~slots;return NEON_CAMERA_OK;}
+{
+ (void)u;
+ uint32_t rgb_slots=0;
+ for(unsigned i=0;i<4;++i)if((slots&(1u<<i)) && work.backend.rgb_slot[i]<4u)
+  rgb_slots|=1u<<work.backend.rgb_slot[i];
+ regs[R(CH1_ODMA_BUF_DONE)/4]&=~slots;
+ if(rgb_slots) {
+  reg_write(R(CH2_ODMA_BUF_DONE),rgb_slots);
+  if(regs[R(CH2_ODMA_BUF_DONE)/4]&rgb_slots)return NEON_CAMERA_BUSY;
+  if(!work.backend.stopping && !work.backend.faulted) reg_write(R(CH2_ODMA_BUF_FREE),rgb_slots);
+ }
+ released_ch1|=slots;work.backend.published&=~slots;work.backend.rgb_published&=~rgb_slots;
+ for(unsigned i=0;i<4;++i)if(slots&(1u<<i))work.backend.rgb_slot[i]=4u;
+ return NEON_CAMERA_OK;
+}
 neon_camera_result_t fx1_isp_backend_read_stats_selected(fx1_isp_backend_t *b,unsigned e,
  neon_isp_stats_sample_t *s,fx1_isp_stats_select_fn select,void *user)
 {
@@ -134,12 +171,13 @@ static void setup(void)
  sample();
  work.config=test_geometry(&work.profile);
  work.backend.outputs_armed=true;work.backend.ch1_only=true;
+ for(unsigned i=0;i<4;++i)work.backend.rgb_slot[i]=4u;
  regs[R(OUTPUT_ENABLE)/4]=6;
  native.sensor=(sensor_state_t){.have_commit=true,.eligible_frame=100,
   .committed={.exposure_lines=1000,.analog_gain_q8=512,.shr=8231,.pgc=1024,.digital_code=0}};
  static const neon_isp_session_backend_t fake={.poll=poll_fake,.release_outputs=release_fake,.apply=apply_fake};ops=&fake;
- started=true;returning=false;fault=0;held=0;
- want_snapshot=snapshot_found=archive_valid=rgb_snapshot_found=false;rgb_held=0;
+ started=true;returning=false;fault=0;held=0;rgb_snapshot_address=0;
+ want_snapshot=snapshot_found=archive_valid=false;
  fake_ticks=0;polls=stats_seen=released_ch1=submissions=0;;
  wrong_rgb_profile=missing_rgb=stuck_rgb_done=stream_rgb=false;rgb_frees=rgb_clears=0;
  produce=true;wrong_profile=wrong_stats=inject_poll_fault=inject_stats_error=false;wire_used=0;frames=0;test_stats_frame=100;
@@ -211,16 +249,21 @@ static void check_startup_fault_preserved(void)
 static void check_rgb_release(void)
 {
  setup();produce=false;
- regs[R(CH2_ODMA_BUF_DONE)/4]=15;
+ regs[R(CH1_ODMA_BUF_DONE)/4]=15;regs[R(CH2_ODMA_BUF_DONE)/4]=15;
+ for(unsigned i=0;i<4;++i) {
+  regs[(R(TUNE_CH1_BUF0_FRAME)+4u*i)/4]=50u+i;regs[(R(TUNE_CH1_BUF0_PROFILE)+4u*i)/4]=1;
+  regs[(R(TUNE_CH2_BUF0_FRAME)+4u*i)/4]=50u+i;regs[(R(TUNE_CH2_BUF0_PROFILE)+4u*i)/4]=1;
+ }
  pump();assert(!regs[R(CH2_ODMA_BUF_DONE)/4] && regs[R(CH2_ODMA_BUF_FREE)/4]==15);
  assert(rgb_frees==1 && rgb_clears==1);
  /* A failed DONE readback must never grant FREE. A later pump retries. */
- regs[R(CH2_ODMA_BUF_DONE)/4]=15;regs[R(CH2_ODMA_BUF_FREE)/4]=0;stuck_rgb_done=true;
- pump();assert(rgb_frees==1 && regs[R(CH2_ODMA_BUF_DONE)/4]==15);
- stuck_rgb_done=false;pump();assert(rgb_frees==2 && !regs[R(CH2_ODMA_BUF_DONE)/4]);
+ regs[R(CH1_ODMA_BUF_DONE)/4]=15;regs[R(CH2_ODMA_BUF_DONE)/4]=15;regs[R(CH2_ODMA_BUF_FREE)/4]=0;stuck_rgb_done=true;
+ pump();assert(rgb_frees==1 && regs[R(CH2_ODMA_BUF_DONE)/4]==15 && work.backend.published==15);
+ stuck_rgb_done=false;pump();assert(rgb_frees==2 && !regs[R(CH2_ODMA_BUF_DONE)/4] && !work.backend.published);
  work.backend.stopping=true;
- regs[R(CH2_ODMA_BUF_DONE)/4]=15;regs[R(CH2_ODMA_BUF_FREE)/4]=0;
- pump();assert(rgb_frees==2 && !regs[R(CH2_ODMA_BUF_DONE)/4] && !regs[R(CH2_ODMA_BUF_FREE)/4]);
+ regs[R(CH1_ODMA_BUF_DONE)/4]=15;regs[R(CH2_ODMA_BUF_DONE)/4]=15;regs[R(CH2_ODMA_BUF_FREE)/4]=0;
+ pump();assert(ops->release_outputs(&work.backend,work.backend.published)==NEON_CAMERA_OK);
+ assert(rgb_frees==2 && !regs[R(CH2_ODMA_BUF_DONE)/4] && !regs[R(CH2_ODMA_BUF_FREE)/4]);
  puts("PASS CH2 release: all slots, DONE W1C/readback before FREE, retry on stuck DONE, no rearm while stopping");
 }
 int main(void)
@@ -231,10 +274,14 @@ int main(void)
  void *memory=mmap((void *)(uintptr_t)OUTPUT_BASE,0x01e00000u,PROT_READ|PROT_WRITE,
   MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
  assert(memory==(void *)(uintptr_t)OUTPUT_BASE);
+ size_t rgb_pool_bytes=FX1_ISP_CH2_RGB_SLOT_COUNT*RGB_SLOT_STRIDE;
+ void *rgb_memory=mmap((void *)(uintptr_t)RGB_OUTPUT_BASE,rgb_pool_bytes,PROT_READ|PROT_WRITE,
+  MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+ assert(rgb_memory==(void *)(uintptr_t)RGB_OUTPUT_BASE);
  setup();
  run_record_t history_record={.stats_frame=80,.stats_profile=1};
  for(unsigned i=0;i<8;++i)run_history_append(&history_record);
- memset((void *)(uintptr_t)(RGB_OUTPUT_BASE+2u*RGB_SLOT_BYTES),0x68,RGB_BYTES);
+ memset((void *)(uintptr_t)(RGB_OUTPUT_BASE+2u*RGB_SLOT_STRIDE),0x68,RGB_BYTES);
  memset((void *)(uintptr_t)(OUTPUT_BASE+SLOT_BYTES),0x5a,FRAME_BYTES);
  memset((void *)(uintptr_t)(OUTPUT_BASE+3u*SLOT_BYTES),0x37,FRAME_BYTES);
  stream_rgb=true;
@@ -242,8 +289,8 @@ int main(void)
  assert(capture_meta.run_count==8);
  for(unsigned i=0;i<20;++i)run_history_append(&history_record);
  assert(run_history.count==15);
- assert(snapshot_slot==3 && released_ch1==9u);
- assert(frames==2 && last_frame==100 && last_profile==1 && native.retired_head==2u);
+ assert(snapshot_slot==3 && (released_ch1&9u)==9u);
+ assert(frames>=2 && archive_frame==100 && archive_profile==1 && native.retired_head>=2u);
  assert(!held && polls>=HEIGHT+HEIGHT/2u+RGB_HEIGHT);
  assert(rgb_frees>=HEIGHT+HEIGHT/2u+RGB_HEIGHT && !regs[R(CH2_ODMA_BUF_DONE)/4]);
 
@@ -262,16 +309,16 @@ int main(void)
  wire_used=0;dump(true);wire[wire_used]=0;
  size_t rgb_header=strlen(RGB_HEADER);
  assert(!memcmp(wire,RGB_HEADER,rgb_header));
- assert(rgb_snapshot_slot==2 && !rgb_held && !regs[R(CH2_ODMA_BUF_DONE)/4]);
- assert(!memcmp((void *)(uintptr_t)RGB_ARCHIVE_BASE,(void *)(uintptr_t)(RGB_OUTPUT_BASE+2u*RGB_SLOT_BYTES),RGB_BYTES));
+ assert(!held && !work.backend.rgb_published && !regs[R(CH2_ODMA_BUF_DONE)/4]);
+ assert(!memcmp((void *)(uintptr_t)RGB_ARCHIVE_BASE,(void *)(uintptr_t)(RGB_OUTPUT_BASE+2u*RGB_SLOT_STRIDE),RGB_BYTES));
  assert(!memcmp(wire+rgb_header,(void *)(uintptr_t)RGB_ARCHIVE_BASE,RGB_BYTES));
  uint32_t rgb_crc=0xffffffffu;for(unsigned i=0;i<RGB_BYTES;++i)rgb_crc=crc_byte(rgb_crc,0x68);
  snprintf(footer,sizeof(footer),"\r\nRGB CRC32 0x%08x\r\n",~rgb_crc);
  assert(wire_used==rgb_header+RGB_BYTES+strlen(footer));
  assert(!memcmp(wire+rgb_header+RGB_BYTES,footer,strlen(footer)) && !native.dumping);
- setup();wrong_rgb_profile=true;assert(!snapshot() && !archive_valid && !held && !rgb_held);
- assert(released_ch1==9u && !regs[R(CH2_ODMA_BUF_DONE)/4]);
- setup();missing_rgb=true;assert(!snapshot() && !archive_valid && !held && !rgb_held);
+ setup();wrong_rgb_profile=true;assert(!snapshot() && !archive_valid && !held);
+ assert(released_ch1==9u && !(regs[R(CH2_ODMA_BUF_DONE)/4]&2u));
+ setup();missing_rgb=true;assert(!snapshot() && !archive_valid && !held);
  assert(released_ch1==9u);
  setup();wrong_profile=true;assert(!snapshot() && !archive_valid && !held);
  assert(released_ch1==9u); /* failed pairing returns all slots */
@@ -305,6 +352,7 @@ int main(void)
  puts("PASS first 15 live AEC+AWB runs: 20 closed-loop evaluations, frozen prefix, no startup/snapshot records");
  check_status_snapshot();
  assert(munmap(memory,0x01e00000u)==0);
+ assert(munmap(rgb_memory,rgb_pool_bytes)==0);
  puts("PASS actual pump/snap/dump: CH1+CH2 retirement + closed-loop AEC, NV12 archive from CH1, per-row service, failed-pair/stats cleanup, NV12/RGB byte count/header/footer/CRC, continuous CH2 return while copying/dumping, silent 128-byte service");
  return 0;
 }

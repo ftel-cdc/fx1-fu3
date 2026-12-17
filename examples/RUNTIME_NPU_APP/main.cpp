@@ -2,6 +2,9 @@
 #include "core/NPU_ISA.h"
 #include "runtime/capi/NeonPlatform.h"
 #include "RuntimePreprocess.h"
+#include "RuntimeInputProvider.h"
+#include "RuntimeDetectionOutput.h"
+#include "RuntimeIspProducer.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -27,8 +30,6 @@ extern "C" {
 extern "C" {
 extern const uint8_t runtime_model_blob_start[];
 extern const uint8_t runtime_model_blob_end[];
-extern const uint8_t runtime_input_rgb_start[];
-extern const uint8_t runtime_input_rgb_end[];
 }
 
 namespace {
@@ -36,18 +37,25 @@ constexpr uintptr_t kModelBlobBase = FX1_BLOB_BASE;
 constexpr size_t kModelBlobBytes = FX1_BLOB_SIZE;
 constexpr uintptr_t kOutputBase = FX1_CDC_ISP_OUT0_BASE;
 constexpr size_t kOutputRegionBytes = FX1_CDC_ISP_OUT0_SIZE;
+constexpr uintptr_t kDetectionRingBase = kOutputBase + RUNTIME_DETECTION_RING_OFFSET;
+constexpr uintptr_t kDetectionRingEnd = kDetectionRingBase + RUNTIME_DETECTION_RING_BYTES;
+constexpr uintptr_t kOutputUsedEnd = kOutputBase + RUNTIME_CDC_ISP_OUT0_USED_BYTES;
 constexpr uintptr_t kScratchBase = FX1_CDC_NPU_WORK0_BASE;
 constexpr size_t kScratchBytes = FX1_CDC_NPU_WORK0_SIZE - FX1_HAS_WIN_SIZE;
 constexpr uintptr_t kArenaBase = FX1_ARENA_BASE;
 constexpr size_t kArenaBytes = FX1_ARENA_SIZE;
-constexpr size_t kRgbFrameBytes = 640u * 640u * 3u;
-constexpr uint32_t kRgbStrideBytes = 640u * 3u;
 constexpr uint32_t kMaxGraphIo = NEON_GRAPH_MAX_FRAG_INPUTS;
+constexpr uint32_t kInferenceRepeatCount = RUNTIME_INFERENCE_COUNT;
+#if !defined(RUNTIME_CONTINUOUS_STREAM)
+#define RUNTIME_CONTINUOUS_STREAM 0
+#endif
+static_assert(RUNTIME_CDC_ISP_OUT0_USED_BYTES <= kOutputRegionBytes,
+              "raw output staging and detection ring exceed CDC_ISP_OUT0");
+static_assert(kDetectionRingEnd == kOutputUsedEnd,
+              "CDC_ISP_OUT0 output layout end calculation is inconsistent");
 
 constexpr uintptr_t kRuntimeHeapBase = 0x9F000000u;
 constexpr size_t kRuntimeHeapBytes = 16u * 1024u * 1024u;
-static_assert(kRgbFrameBytes <= FX1_CDC_RAW_IN0_SIZE / 2u,
-              "embedded RGB frame exceeds the CDC_RAW_IN0 source window");
 static_assert(kRuntimeHeapBase + kRuntimeHeapBytes <= FX1_DDR_END,
               "runtime heap exceeds FX1 V3 DDR");
 size_t g_runtime_heap_used;
@@ -172,6 +180,7 @@ DLTensor makeTensor(void *data, int32_t ndim, int64_t *shape, uint8_t dtype_code
 void fragmentProgress(void *, uint32_t frag_idx, int32_t phase, int32_t status,
                       const uint8_t *, size_t out_bytes)
 {
+    runtime_input_service_poll();
     if (phase == 0) {
         uart_put_u32("[NEON_RT_NPU_E2E] FRAGMENT_BEGIN index=", frag_idx, "\r\n");
         return;
@@ -179,6 +188,13 @@ void fragmentProgress(void *, uint32_t frag_idx, int32_t phase, int32_t status,
     uart_put_u32("[NEON_RT_NPU_E2E] FRAGMENT_END index=", frag_idx, "");
     uart_put_u32(" status=", static_cast<uint32_t>(status), "");
     uart_put_u32(" bytes=", static_cast<uint32_t>(out_bytes), "\r\n");
+#if defined(RUNTIME_STOP_AFTER_FIRST_FRAGMENT) && RUNTIME_STOP_AFTER_FIRST_FRAGMENT
+    if (frag_idx == 0 && status == 0) {
+        (void)runtime_input_request_producer_stop();
+        uart_puts("[NEON_RT_NPU_E2E] FIRST_FRAGMENT_PASS index=0\r\n");
+        fx1_pass();
+    }
+#endif
 }
 
 void inferenceTask(void *)
@@ -253,27 +269,62 @@ void inferenceTask(void *)
     DLTensor output_tensors[NEON_GRAPH_MAX_FRAG_INPUTS]{};
     DLTensor *outputs[NEON_GRAPH_MAX_FRAG_INPUTS]{};
     int64_t output_shapes[NEON_GRAPH_MAX_FRAG_INPUTS]{};
-    uint8_t *output_data[NEON_GRAPH_MAX_FRAG_INPUTS]{};
-    size_t output_sizes[NEON_GRAPH_MAX_FRAG_INPUTS]{};
+    NeonGraphOutputMetadata output_metadata[NEON_GRAPH_MAX_FRAG_INPUTS]{};
     size_t output_offset = 0;
     for (int32_t i = 0; i < info.num_outputs; ++i) {
-        if (NeonGraphGetIOBytes(graph, 1, i, &output_sizes[i]) != 0 ||
-            output_sizes[i] == 0 || output_offset > kOutputRegionBytes ||
-            output_sizes[i] > kOutputRegionBytes - output_offset) {
+        NeonGraphOutputMetadata &metadata = output_metadata[i];
+        metadata.struct_size = sizeof(metadata);
+        metadata.output_index = static_cast<uint32_t>(i);
+        metadata.dtype = DLDataType{};
+        metadata.layout = NEON_GRAPH_OUTPUT_LAYOUT_UNKNOWN;
+        if (NeonGraphGetIOBytes(graph, 1, i, &metadata.data_bytes) != 0 ||
+            metadata.data_bytes == 0 || output_offset > kOutputRegionBytes ||
+            metadata.data_bytes > kOutputRegionBytes - output_offset) {
             fail("graph output exceeds ISP_OUT0 DDR region");
             return;
         }
-        output_data[i] = reinterpret_cast<uint8_t *>(kOutputBase + output_offset);
-        output_shapes[i] = static_cast<int64_t>(output_sizes[i]);
-        output_tensors[i] = makeTensor(output_data[i], 1, &output_shapes[i], kDLInt);
+        metadata.address = kOutputBase + output_offset;
+        metadata.data = reinterpret_cast<void *>(metadata.address);
+        metadata.capacity_bytes = metadata.data_bytes;
+        metadata.valid_fields = NEON_GRAPH_OUTPUT_META_BUFFER;
+        output_shapes[i] = static_cast<int64_t>(metadata.data_bytes);
+        output_tensors[i] = makeTensor(metadata.data, 1, &output_shapes[i], kDLInt);
         outputs[i] = &output_tensors[i];
-        const size_t aligned_size = (output_sizes[i] + 63u) & ~size_t(63u);
+        const size_t aligned_size = (metadata.data_bytes + 63u) & ~size_t(63u);
         if (aligned_size > kOutputRegionBytes - output_offset) {
             fail("aligned graph outputs exceed ISP_OUT0 DDR region");
             return;
         }
         output_offset += aligned_size;
     }
+    const bool outputs_match_order =
+        output_metadata[0].data_bytes == RUNTIME_YOLO_OUTPUT0_BYTES &&
+        output_metadata[1].data_bytes == RUNTIME_YOLO_OUTPUT1_BYTES;
+    const bool outputs_match_swapped =
+        output_metadata[0].data_bytes == RUNTIME_YOLO_OUTPUT1_BYTES &&
+        output_metadata[1].data_bytes == RUNTIME_YOLO_OUTPUT0_BYTES;
+    if (info.num_outputs != RUNTIME_DETECTION_MAX_TENSORS ||
+        (!outputs_match_order && !outputs_match_swapped) ||
+        output_offset != RUNTIME_YOLO_RAW_STAGE_BYTES) {
+        fail("YOLO raw output sizes do not match the configured INT8 output contract");
+        return;
+    }
+    uart_put_u32("[NEON_RT_NPU_E2E] RAW_OUTPUT_BYTES output0=",
+                 static_cast<uint32_t>(output_metadata[0].data_bytes), "");
+    uart_put_u32(" output1=", static_cast<uint32_t>(output_metadata[1].data_bytes), "");
+    uart_put_u32(" total=", static_cast<uint32_t>(output_metadata[0].data_bytes +
+                                                   output_metadata[1].data_bytes), "");
+    uart_put_u32(" aligned_stage=", static_cast<uint32_t>(RUNTIME_YOLO_RAW_STAGE_BYTES), "\r\n");
+    uart_put_u32("[NEON_RT_NPU_E2E] DETECTION_RING base=",
+                 static_cast<uint32_t>(kDetectionRingBase), "");
+    uart_put_u32(" max_per_frame=", RUNTIME_DETECTION_MAX_COUNT, "");
+    uart_put_u32(" record_bytes=", static_cast<uint32_t>(sizeof(runtime_detection_result_t)), "");
+    uart_put_u32(" slot_bytes=", static_cast<uint32_t>(RUNTIME_DETECTION_SLOT_BYTES), "");
+    uart_put_u32(" slots=", RUNTIME_DETECTION_RING_SLOT_COUNT, "");
+    uart_put_u32(" total_bytes=", static_cast<uint32_t>(RUNTIME_DETECTION_RING_BYTES), "");
+    uart_put_u32(" ring_end=", static_cast<uint32_t>(kDetectionRingEnd), "");
+    uart_put_u32(" CDC_ISP_OUT0_used=", static_cast<uint32_t>(RUNTIME_CDC_ISP_OUT0_USED_BYTES), "");
+    uart_put_u32(" used_end=", static_cast<uint32_t>(kOutputUsedEnd), "\r\n");
 
     NeonGraphMemory mem{};
     mem.struct_size = sizeof(mem);
@@ -292,70 +343,107 @@ void inferenceTask(void *)
         fail("NeonGraphPrepare");
         return;
     }
-    const uintptr_t rgb_start = reinterpret_cast<uintptr_t>(runtime_input_rgb_start);
-    const uintptr_t rgb_end = reinterpret_cast<uintptr_t>(runtime_input_rgb_end);
-    if (rgb_start != FX1_CDC_RAW_IN0_BASE || rgb_end <= rgb_start ||
-        rgb_end - rgb_start != kRgbFrameBytes) {
-        fail("ELF RGB input segment is not 640x640x3 at CDC_RAW_IN0");
-        return;
-    }
-    runtime_input_metadata_t input_metadata{};
-    input_metadata.data = const_cast<uint8_t *>(runtime_input_rgb_start);
-    input_metadata.buffer_bytes = FX1_CDC_RAW_IN0_SIZE / 2u;
-    input_metadata.data_bytes = static_cast<uint32_t>(kRgbFrameBytes);
-    input_metadata.shape[0] = 1u;
-    input_metadata.shape[1] = 640u;
-    input_metadata.shape[2] = 640u;
-    input_metadata.shape[3] = 3u;
-    input_metadata.row_stride_bytes = kRgbStrideBytes;
-    input_metadata.dtype = RUNTIME_INPUT_UINT8;
-    input_metadata.layout = RUNTIME_INPUT_NHWC;
-    input_metadata.channel_order = RUNTIME_INPUT_RGB;
-    input_metadata.quant_scale = 1.0f;
-    input_metadata.zero_point = 0;
-    void *model_input_data = nullptr;
-    size_t model_input_bytes = 0;
-    size_t source_span = 0;
-    const int preprocess_status = runtime_preprocess_isp_rgb888_to_nchw(
-        &input_metadata, input_encoding, &model_input_data, &model_input_bytes, &source_span);
-    if (preprocess_status != 0) {
-        fail("embedded RGB input does not match the 640x640 contract or preprocessing failed");
-        return;
-    }
-    uart_put_u32("[NEON_RT_NPU_E2E] INPUT_READY source=ELF PT_LOAD RGB addr=",
-                 static_cast<uint32_t>(reinterpret_cast<uintptr_t>(input_metadata.data)), "");
-    uart_put_u32(" bytes=", static_cast<uint32_t>(source_span), "");
-    uart_put_u32(" model_tensor_addr=", static_cast<uint32_t>(reinterpret_cast<uintptr_t>(model_input_data)), "");
-    uart_put_u32(" tensor_bytes=", static_cast<uint32_t>(model_input_bytes), "\r\n");
+    for (uint32_t iteration = 0;
+         RUNTIME_CONTINUOUS_STREAM || iteration < kInferenceRepeatCount;
+         ++iteration) {
+        runtime_input_metadata_t input_metadata{};
+        if (runtime_input_acquire_latest(portMAX_DELAY, &input_metadata) != RUNTIME_INPUT_OK) {
+            fail("acquiring newest ISP CH2 RGB888 frame");
+            return;
+        }
+        const uint32_t input_address = static_cast<uint32_t>(
+            reinterpret_cast<uintptr_t>(input_metadata.data));
+        const uint32_t input_slot = input_metadata.slot;
+        const uint32_t input_frame_id = input_metadata.frame_id;
 
-    int64_t input_shape[] = {
-        RUNTIME_MODEL_INPUT_BATCH,
-        RUNTIME_MODEL_INPUT_CHANNELS,
-        RUNTIME_MODEL_INPUT_HEIGHT,
-        RUNTIME_MODEL_INPUT_WIDTH,
-    };
-    const uint8_t input_dtype = input_encoding == RUNTIME_MODEL_INPUT_UINT8_RGB ? kDLUInt : kDLInt;
-    DLTensor in = makeTensor(model_input_data, 4, input_shape, input_dtype);
-    const DLTensor *inputs[] = {&in};
+        void *model_input_data = nullptr;
+        size_t model_input_bytes = 0;
+        size_t source_span = 0;
+        runtime_preprocess_report_t preprocess_report{};
+        const int preprocess_status = runtime_preprocess_isp_rgb888_to_nchw(
+            &input_metadata, input_encoding, &model_input_data,
+            &model_input_bytes, &source_span, &preprocess_report);
+        if (preprocess_status != 0) {
+            (void)runtime_input_release();
+            (void)runtime_input_request_producer_stop();
+            fail("ISP CH2 RGB888 input does not match 640x640 contract or preprocessing failed");
+            return;
+        }
+        uart_puts2("[NEON_RT_NPU_E2E] PREPROCESS_OK backend=",
+                   runtime_preprocess_backend_name(preprocess_report.backend));
+        uart_put_hex(" vp_feature=", preprocess_report.npu_vp_feature, "");
+        uart_put_u32(" dma_tensor=", preprocess_report.dma_tensor_supported, "");
+        uart_put_u32(" slot=", input_slot, "");
+        uart_put_u32(" frame_id=", input_frame_id, "");
+        uart_put_u32(" profile_id=", input_metadata.profile_id, "");
+        uart_put_u32(" tag=", input_metadata.frame_tag, "");
+        uart_put_u32(" sof=", input_metadata.output_sof, "");
+        uart_put_u32(" eof=", input_metadata.output_eof, "");
+        uart_put_hex(" src_addr=", input_address, "");
+        uart_put_hex(" dst_addr=", static_cast<uint32_t>(reinterpret_cast<uintptr_t>(model_input_data)), "");
+        uart_put_u32(" bytes=", static_cast<uint32_t>(model_input_bytes), "\r\n");
 
-    uart_puts("[NEON_RT_NPU_E2E] prepared; running graph fragments\r\n");
-    if (NeonGraphRun(graph, inputs, info.num_inputs, outputs, info.num_outputs) != 0) {
-        fail("NeonGraphRun");
-        return;
-    }
+        if (runtime_input_release() != RUNTIME_INPUT_OK) {
+            (void)runtime_input_request_producer_stop();
+            fail("releasing ISP CH2 frame after preprocessing");
+            return;
+        }
+        uart_put_u32("[NEON_RT_NPU_E2E] FRAME_RELEASED slot=", input_slot, "");
+        uart_put_u32(" frame_id=", input_frame_id, "\r\n");
 
-    size_t result_offset = 0;
-    for (int32_t i = 0; i < info.num_outputs; ++i) {
-        uart_put_u32("[NEON_RT_NPU_E2E] OUTPUT_OK index=", (uint32_t)i, "");
-        uart_put_u32(" addr=", (uint32_t)(kOutputBase + result_offset), "");
-        uart_put_u32(" bytes=", (uint32_t)output_sizes[i], "");
-        uart_put_u32(" hash=", fnv1a(output_data[i], output_sizes[i]), "\r\n");
-        result_offset += (output_sizes[i] + 63u) & ~size_t(63u);
+        uart_put_u32("[NEON_RT_NPU_E2E] INFERENCE_BEGIN index=", iteration, "");
+        uart_puts("\r\n");
+        uart_put_u32("[NEON_RT_NPU_E2E] INPUT_READY source=MIPI_ISP_CH2 slot=", input_slot, "");
+        uart_put_u32(" frame_id=", input_frame_id, "");
+        uart_put_hex(" addr=", input_address, "");
+        uart_put_u32(" bytes=", static_cast<uint32_t>(source_span), "");
+        uart_put_hex(" model_tensor_addr=", static_cast<uint32_t>(reinterpret_cast<uintptr_t>(model_input_data)), "");
+        uart_put_u32(" tensor_bytes=", static_cast<uint32_t>(model_input_bytes), "\r\n");
+
+        int64_t input_shape[] = {
+            RUNTIME_MODEL_INPUT_BATCH,
+            RUNTIME_MODEL_INPUT_CHANNELS,
+            RUNTIME_MODEL_INPUT_HEIGHT,
+            RUNTIME_MODEL_INPUT_WIDTH,
+        };
+        const uint8_t input_dtype = input_encoding == RUNTIME_MODEL_INPUT_UINT8_RGB ? kDLUInt : kDLInt;
+        DLTensor in = makeTensor(model_input_data, 4, input_shape, input_dtype);
+        const DLTensor *inputs[] = {&in};
+
+        uart_puts("[NEON_RT_NPU_E2E] prepared; running graph fragments\r\n");
+        const int graph_status = NeonGraphRun(graph, inputs, info.num_inputs,
+                                              outputs, info.num_outputs);
+
+        const bool final_iteration = !RUNTIME_CONTINUOUS_STREAM &&
+            kInferenceRepeatCount != 0u && iteration + 1u == kInferenceRepeatCount;
+        if (final_iteration || graph_status != 0) {
+            (void)runtime_input_request_producer_stop();
+        }
+        if (graph_status != 0) {
+            fail("NeonGraphRun");
+            return;
+        }
+
+        for (int32_t i = 0; i < info.num_outputs; ++i) {
+            uart_put_u32("[NEON_RT_NPU_E2E] OUTPUT_OK iteration=", iteration, "");
+            uart_put_u32(" index=", output_metadata[i].output_index, "");
+            uart_put_u32(" input_frame_id=", input_frame_id, "");
+            uart_put_u32(" input_profile_id=", input_metadata.profile_id, "");
+            uart_put_u32(" input_tag=", input_metadata.frame_tag, "");
+            uart_put_u32(" input_sof=", input_metadata.output_sof, "");
+            uart_put_u32(" input_eof=", input_metadata.output_eof, "");
+            uart_put_u32(" addr=", static_cast<uint32_t>(output_metadata[i].address), "");
+            uart_put_u32(" bytes=", static_cast<uint32_t>(output_metadata[i].data_bytes), "");
+            uart_put_u32(" hash=", fnv1a(static_cast<const uint8_t *>(output_metadata[i].data),
+                                          output_metadata[i].data_bytes), "\r\n");
+        }
+        uart_put_u32("[NEON_RT_NPU_E2E] INFERENCE_DONE index=", iteration, "");
+        uart_puts("\r\n");
     }
 
     NeonGraphFree(graph);
     npu.close();
-    uart_puts("[NEON_RT_NPU_E2E] PASS (all graph fragments completed with embedded ISP RGB input)\r\n");
+    uart_puts("[NEON_RT_NPU_E2E] PASS (all configured ISP frame inferences completed)\r\n");
     stopFirmware();
 }
 } // namespace
@@ -399,8 +487,21 @@ extern "C" int main(void)
 {
     NEON_FX1_FreeRTOS_Init();
     uart_puts("[NEON_RT_NPU_E2E] MDF runtime firmware booted\r\n");
-    uart_puts("[NEON_RT_NPU_E2E] input source: embedded ISP RGB frame at CDC_RAW_IN0\r\n");
-    if (xTaskCreate(inferenceTask, "neon_graph", 8192, nullptr, 2, nullptr) != pdPASS) {
+    uart_puts("[NEON_RT_NPU_E2E] input source: ISP CH2 RGB888 4-slot pool base=");
+    uart_put_hex("0x", RUNTIME_INPUT_ISP_BASE, "");
+    uart_puts(" preprocess=");
+    uart_put_hex("0x", RUNTIME_INPUT_PREPROCESS_BASE, "\r\n");
+    if (runtime_detection_output_queue_init(kDetectionRingBase, 1u) !=
+        RUNTIME_DETECTION_QUEUE_OK) {
+        uart_puts("[NEON_RT_NPU_E2E] FAIL initializing detection output pointer queue\r\n");
+        fx1_fail(0x4E53u);
+    }
+    uart_put_u32("[NEON_RT_NPU_E2E] detection pointer queue ready slots=",
+                 RUNTIME_DETECTION_RING_SLOT_COUNT, "\r\n");
+    if (xTaskCreate(inferenceTask, "neon_graph", 8192, nullptr, 2,
+                    nullptr) != pdPASS ||
+        xTaskCreate(runtime_isp_producer_task, "isp_producer", 4096,
+                    nullptr, 3, nullptr) != pdPASS) {
         fx1_fail(0x4E51u);
     }
     vTaskStartScheduler();

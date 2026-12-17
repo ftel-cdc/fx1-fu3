@@ -10,6 +10,7 @@ static isp_mmio_t mmio;
 static fx1_isp_backend_t backend;
 static fx1_isp_profile_t baseline_profile;
 static uint32_t ch1_done_writes,ch1_free_writes,last_ch1_done;
+static uint32_t ch2_done_writes,ch2_free_writes,last_ch2_done;
 static unsigned mask_writes,rejected_mask_writes;
 static void assert_output_setup(const isp_mmio_t *m)
 {
@@ -25,7 +26,7 @@ static void assert_output_setup(const isp_mmio_t *m)
  assert(m->reg[R(CH2_CROP_ORIGIN)/4]==420u && m->reg[R(CH2_CROP_SIZE)/4]==((1080u<<16)|1080u));
  assert(m->reg[R(CH2_ODMA_Y_STRIDE)/4]==1920);
  for(unsigned i=0;i<4;++i) {
-  assert(m->reg[(R(CH2_ODMA_Y_ADDR_L0)+16u*i)/4]==0xd3400000u+0x200000u*i);
+  assert(m->reg[(R(CH2_ODMA_Y_ADDR_L0)+16u*i)/4]==FX1_ISP_CH2_RGB_BASE+FX1_ISP_CH2_RGB_SLOT_STRIDE*i);
   assert(!m->reg[(R(CH2_ODMA_Y_ADDR_H0)+16u*i)/4]);
  }
  assert(m->reg[R(OFMT_CTRL)/4]==0u);
@@ -67,7 +68,13 @@ static void ch1_write(void *u,uint32_t offset,uint32_t value)
   assert(!(m->reg[R(DMA_CTRL)/4]&3u));
  }
  assert(offset!=R(ODMA_BUF_FREE));
- if(offset==R(CH2_ODMA_BUF_FREE)) {m->reg[offset/4]|=value;return;}
+ if(offset==R(CH2_ODMA_BUF_DONE)) {
+  ++ch2_done_writes;last_ch2_done=value;m->reg[offset/4]&=~value;return;
+ }
+ if(offset==R(CH2_ODMA_BUF_FREE)) {
+  if(ch2_free_writes)assert(last_ch2_done==value && !(m->reg[R(CH2_ODMA_BUF_DONE)/4]&value));
+  ++ch2_free_writes;m->reg[offset/4]|=value;return;
+ }
  if(offset==R(CH1_ODMA_BUF_DONE)) {
   ++ch1_done_writes;last_ch1_done=value;m->reg[offset/4]&=~value;return;
  }
@@ -121,20 +128,33 @@ static void arm_and_apply(const neon_isp_session_backend_t *ops,unsigned profile
   mmio.reg[R(CH2_RESIZER_STATUS)/4]=M(CH2_RESIZER_STATUS_BUSY);
   (void)ops->poll(&backend,&o);assert(!backend.outputs_armed && !ch1_free_writes && !mmio.reg[R(CH2_ODMA_BUF_FREE)/4]);
   mmio.reg[R(CH2_RESIZER_STATUS)/4]=0;
-  (void)ops->poll(&backend,&o);assert(backend.outputs_armed && ch1_free_writes==1);
+  (void)ops->poll(&backend,&o);assert(backend.outputs_armed && ch1_free_writes==1 && ch2_free_writes==1);
   assert(mmio.reg[R(OUTPUT_ENABLE)/4]==6u);
   assert(mmio.reg[R(DMA_CTRL)/4]==((63u<<8)|3u));
   assert(!mmio.free_writes && mmio.reg[R(ODMA_BUF_FREE)/4]==0u);
+  /* Verify cross-slot CH1/CH2 frame pairing and DONE W1C -> FREE W1S on both channels. */
   mmio.reg[R(CH1_ODMA_BUF_DONE)/4]=15u;mmio.reg[R(CH1_ODMA_BUF_FREE)/4]=0;
+  mmio.reg[R(CH2_ODMA_BUF_DONE)/4]=15u;mmio.reg[R(CH2_ODMA_BUF_FREE)/4]=0;
   for(unsigned i=0;i<4;++i) {
+   unsigned rgb_slot=(i+1u)%4u;
    mmio.reg[(R(TUNE_CH1_BUF0_FRAME)+4u*i)/4]=10u+i;
    mmio.reg[(R(TUNE_CH1_BUF0_PROFILE)+4u*i)/4]=1u;
+   mmio.reg[(R(TUNE_CH2_BUF0_FRAME)+4u*rgb_slot)/4]=10u+i;
+   mmio.reg[(R(TUNE_CH2_BUF0_PROFILE)+4u*rgb_slot)/4]=1u;
   }
-  (void)ops->poll(&backend,&o);assert(o.output_count==4 && backend.published==15u);
-  for(unsigned i=0;i<4;++i)assert(o.outputs[i].identity.ingress_frame==10u+i && o.outputs[i].identity.profile_id==1u);
+  (void)ops->poll(&backend,&o);assert(o.output_count==4 && backend.published==15u && backend.rgb_published==15u);
+  for(unsigned i=0;i<4;++i) {
+   unsigned rgb_slot=(o.outputs[i].slot+1u)%4u;
+   assert(o.outputs[i].identity.ingress_frame==10u+o.outputs[i].slot && o.outputs[i].identity.profile_id==1u);
+   assert(o.outputs[i].rgb.valid && o.outputs[i].rgb.address==FX1_ISP_CH2_RGB_BASE+FX1_ISP_CH2_RGB_SLOT_STRIDE*rgb_slot);
+   assert(o.outputs[i].rgb.bytes==FX1_ISP_CH2_RGB_SLOT_BYTES && o.outputs[i].rgb.stride==FX1_ISP_CH2_RGB_STRIDE);
+  }
   assert(ops->release_outputs(&backend,16)==NEON_CAMERA_STALE);
   for(unsigned i=0;i<4;++i)assert(ops->release_outputs(&backend,1u<<i)==NEON_CAMERA_OK);
   assert(ch1_done_writes==4 && ch1_free_writes==5);
+  assert(ch2_done_writes==4 && ch2_free_writes==5);
+  assert(!mmio.reg[R(CH1_ODMA_BUF_DONE)/4] && !mmio.reg[R(CH2_ODMA_BUF_DONE)/4]);
+  assert(mmio.reg[R(CH1_ODMA_BUF_FREE)/4]==15u && mmio.reg[R(CH2_ODMA_BUF_FREE)/4]==15u);
  }
  mmio_admit(&mmio);
  assert(ops->poll(&backend,&o)==NEON_CAMERA_OK);
@@ -195,9 +215,14 @@ int main(void)
  assert((mmio.reg[R(TUNE_STATUS)/4]&1u)==1u);
  assert(mmio.reg[R(LSC_PROFILE_SEL)/4]==backend.bank_resident[1]);
  assert(mmio.reg[R(LSC_PROFILE_STATUS)/4]&(1u<<backend.bank_resident[1]));
- for(unsigned i=0;i<4;++i)mmio.reg[(R(TUNE_CH1_BUF0_FRAME)+4u*i)/4]=100u+i;
- mmio.reg[R(CH1_ODMA_BUF_DONE)/4]=15u;
- unsigned frees=ch1_free_writes;
+ for(unsigned i=0;i<4;++i) {
+  mmio.reg[(R(TUNE_CH1_BUF0_FRAME)+4u*i)/4]=100u+i;
+  mmio.reg[(R(TUNE_CH1_BUF0_PROFILE)+4u*i)/4]=4u;
+  mmio.reg[(R(TUNE_CH2_BUF0_FRAME)+4u*i)/4]=100u+i;
+  mmio.reg[(R(TUNE_CH2_BUF0_PROFILE)+4u*i)/4]=4u;
+ }
+ mmio.reg[R(CH1_ODMA_BUF_DONE)/4]=15u;mmio.reg[R(CH2_ODMA_BUF_DONE)/4]=15u;
+ unsigned frees=ch1_free_writes,ch2_frees=ch2_free_writes;
  assert(ops->stop(&backend)==NEON_CAMERA_PENDING);
  neon_isp_session_observation_t o;
  for(unsigned i=0;i<8;++i) {
@@ -205,7 +230,7 @@ int main(void)
   if(i==0) {
    assert(!(o.flags&NEON_ISP_OBS_DRAINED));
    assert(ops->release_outputs(&backend,15u)==NEON_CAMERA_OK);
-   assert(ch1_free_writes==frees); /* stop drains DONE, never grants FREE */
+   assert(ch1_free_writes==frees && ch2_free_writes==ch2_frees); /* stop drains DONE, never grants FREE */
   }
  }
  assert(o.flags&NEON_ISP_OBS_DRAINED);ops->release(&backend,&backend);
@@ -218,6 +243,7 @@ int main(void)
  mmio.reg[R(TUNE_ACTIVE_ID)/4]=0x220;mmio.reg[R(CH1_ODMA_FRAME_COUNT)/4]=0x24ef;
  mmio.lsc_restart_mode=true;mmio.mesh_prepare_reads=32;
  ch1_free_writes=ch1_done_writes=last_ch1_done=0;
+ ch2_free_writes=ch2_done_writes=last_ch2_done=0;
  /* Defer output arming until arm_and_apply supplies the geometry completion. */
  mmio.reg[R(CH1_GEOMETRY_STATUS)/4]=M(CH1_GEOMETRY_STATUS_BUSY);
  p=baseline_profile;

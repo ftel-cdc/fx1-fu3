@@ -56,7 +56,7 @@ bool conv2DCPUFallback(const RuntimeOp& op, const NPUModel& model) {
 
     // conv2D_Func()'s own contract has no dilation and assumes batch=1
     // (NPUModel::TensorDesc.dims[]/strides[] are never populated anywhere
-    // in this repo today — see CLAUDE.md's Known Issues — so batch isn't
+    // in this repo today, so batch isn't
     // even readable from the tensor descriptor; batch=1 matches every
     // other real usage in this repo).
     const int32_t batch  = 1;

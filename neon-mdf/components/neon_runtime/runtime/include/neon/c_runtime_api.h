@@ -35,6 +35,37 @@ typedef struct {
   size_t arena_bytes, scratch_bytes;
 } NeonGraphInfo;
 
+#define NEON_GRAPH_OUTPUT_MAX_DIMS 8u
+
+typedef enum {
+  NEON_GRAPH_OUTPUT_LAYOUT_UNKNOWN = 0,
+  NEON_GRAPH_OUTPUT_LAYOUT_NHWC = 1,
+  NEON_GRAPH_OUTPUT_LAYOUT_NCHW = 2,
+  NEON_GRAPH_OUTPUT_LAYOUT_FLAT = 3
+} NeonGraphOutputLayout;
+
+typedef enum {
+  NEON_GRAPH_OUTPUT_META_BUFFER = 1u << 0,
+  NEON_GRAPH_OUTPUT_META_TENSOR = 1u << 1,
+  NEON_GRAPH_OUTPUT_META_QUANTIZATION = 1u << 2
+} NeonGraphOutputMetadataFlags;
+
+typedef struct {
+  uint32_t struct_size;
+  uint32_t output_index;
+  void *data;                           /* output buffer pointer */
+  uintptr_t address;                    /* target-visible address of data */
+  size_t capacity_bytes;
+  size_t data_bytes;
+  uint32_t valid_fields;                /* NeonGraphOutputMetadataFlags bitmask */
+  int32_t ndim;
+  int64_t shape[NEON_GRAPH_OUTPUT_MAX_DIMS]; /* valid when META_TENSOR is set */
+  DLDataType dtype;
+  NeonGraphOutputLayout layout;
+  float quant_scale;                    /* valid when META_QUANTIZATION is set */
+  int32_t zero_point;
+} NeonGraphOutputMetadata;
+
 /* Payload release (ABI 2). The model buffer is split into blocks; each block is handed back to
  * the platform once, right after the last fragment that reads it. kind: */
 #define NEON_PAYLOAD_META    0u           /* header + tables, copied at load: released before fragment 0 */

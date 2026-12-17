@@ -1,169 +1,162 @@
-"""Translate the application-owned tuning profile into Neon configuration structures.
+#!/usr/bin/env python3
+"""Generate a baseline fx1_isp_profile_t initializer header from profile.csrw.
 
-No Reference driver or register writes are compiled into the application.
-Reject new/unmapped registers so tuning changes cannot be silently dropped.
+Matches the 1920x1080 RAW10 RGGB tuning schema used by FX1_ISP_FPGA_UART while
+leaving statistics engines disabled (0) for CH2-only RGB888 NPU streaming.
 """
-from pathlib import Path
-import hashlib
 import argparse
+import hashlib
+from pathlib import Path
 
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
 
-root = Path(__file__).resolve().parents[1]
-parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--profile', type=Path, default=root / 'profile/profile.csrw')
-parser.add_argument('--output', type=Path, default=root / 'profile/profile.h')
-args = parser.parse_args()
-source = args.profile
+def parse_csrw(source: Path):
+    values = {}
+    for line_no, raw_line in enumerate(source.read_text().splitlines(), 1):
+        fields = raw_line.split("#", 1)[0].split()
+        if not fields:
+            continue
+        if len(fields) != 2:
+            raise ValueError(f"{source}:{line_no}: malformed line")
+        values.setdefault(fields[0], []).append(int(fields[1], 0))
+    return values
 
-pairs = []
-pairs_by_name = {}
-for line_number, line in enumerate(source.read_text().splitlines(), 1):
-    fields = line.split('#', 1)[0].split()
-    if not fields:
-        continue
-    location = f'{source}:{line_number}'
-    require(len(fields) == 2,
-            f'{location}: expected register and value (2 fields), got {len(fields)}')
-    name, value = fields
-    try:
-        number = int(value, 0)
-    except ValueError:
-        raise ValueError(f'{location}: {name}: invalid integer {value!r}') from None
-    require(0 <= number <= 0xffffffff,
-            f'{location}: {name}: expected uint32 value, got {value}')
-    pairs.append((name, number))
-    pairs_by_name.setdefault(name, []).append(number)
-values = dict(pairs)
-used = set()
-lines = []
-field_masks = {}
 
-def get(name):
-    require(name in values, f'{source}: required register not found: {name}')
-    used.add(name)
-    return values[name]
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
 
-def put(field, value):
-    lines.append(f'    cfg->{field} = {value};')
+    v = parse_csrw(args.profile)
 
-def scalar(field, name, shift=0, mask=0xffffffff):
-    field_masks[name] = field_masks.get(name, 0) | (mask << shift)
-    put(field, (get(name) >> shift) & mask)
+    def one(name: str) -> int:
+        if name not in v:
+            raise ValueError(f"{args.profile}: missing register {name}")
+        return v[name][-1]
 
-def array(name, field, count):
-    used.add(name)
-    data = pairs_by_name.get(name, [])
-    require(len(data) == count,
-            f'{name}: expected {count} entries, got {len(data)}')
-    lines.append(f'    static const uint32_t {field}[{count}] = {{\n        ' +
-                 ', '.join(f'0x{v:x}u' for v in data) + '\n    };')
-    return data
+    def array(name: str, count: int) -> str:
+        items = v.get(name, [])
+        if len(items) != count:
+            raise ValueError(f"{name}: expected {count} entries, got {len(items)}")
+        return ",".join(f"{x}u" for x in items)
 
-bayer = get('COMMON_BAYER')
-require(bayer in range(4), f'COMMON_BAYER: unsupported Bayer pattern {bayer}')
-put('ifmt.bayer', f'(bayer_pattern_t){bayer}')
-if 'COMMON_INPUT_FORMAT' in values:
-    scalar('ifmt.depth', 'COMMON_INPUT_FORMAT', mask=3)
-    scalar('ifmt.crop', 'COMMON_INPUT_FORMAT', 2, 1)
-else:
-    # FX1 V3 profiles default to RAW12 with crop disabled when the register
-    # is omitted; keep this behavior local to the runtime application adapter.
-    put('ifmt.depth', 'INPUT_DEPTH_RAW12')
-    put('ifmt.crop', 'false')
-put('ifmt.source', 'IFMT_SOURCE_DDR')
-put('ifmt.drop', 'false')
-scalar('blc.enable', 'BLC_CTRL', mask=1)
-require(get('BLC_GAIN_SEL') & 7 == 0, 'Profile schema configures BLC gain group 0 only')
-scalar('blc.gain_level', 'BLC_GAIN_SEL', mask=7)
-scalar('blc.range_scale_en', 'BLC_GAIN_SEL', 8, 1)
-scalar('blc.profile[0].dft', 'BLC_OFS_G0_DFT')
-put('blc.profile[0].per_channel_scale', 'true')
-for channel, name in enumerate(['R', 'GR', 'GB', 'B']):
-    scalar(f'blc.profile[0].channel_scale[{channel}]', 'BLC_SCALE_G0_' + name, mask=0x3ffff)
-for block in ['wb', 'dg', 'bpc', 'ccm', 'gamma', 'gtm', 'nr', 'ee', 'cnf', 'aec', 'awb', 'af']:
-    scalar(f'{block}.enable', 'NR_2D_CTRL' if block == 'nr' else block.upper() + '_CTRL', mask=1)
-for channel in ['r', 'g', 'b']:
-    scalar('wb.gain_' + channel, 'WB_GAIN_' + channel.upper())
-scalar('dg.gain', 'DG_GAIN')
-scalar('lsc.mesh.nx', 'LSC_MESH_NODES', mask=255)
-scalar('lsc.mesh.ny', 'LSC_MESH_NODES', 8, 255)
-scalar('lsc.mesh.strength', 'LSC_STRENGTH')
-scalar('lsc.enable', 'LSC_CTRL', mask=1)
-scalar('lsc.profile', 'LSC_PROFILE_SEL')
-require(get('LSC_PROFILE_SEL') in (1, 2), 'Cold-init LSC supports resident 1 or 2 on this VP')
-require(pairs_by_name.get('LSC_LOAD_CTRL', []) == [0x100 | values['LSC_PROFILE_SEL'], 0x200 | values['LSC_PROFILE_SEL']], 'LSC_LOAD_CTRL must BEGIN/VALIDATE the selected resident')
-used.add('LSC_LOAD_CTRL')
-count = 4 * (values['LSC_MESH_NODES'] & 255) * (values['LSC_MESH_NODES'] >> 8)
-lsc_data = array('LSC_COEF_DATA', 'full_lsc', count)
-require(all(1 <= v <= 0x1fffff for v in lsc_data), 'LSC requires nonzero UQ3.18, less than 8x')
-for i in range(3):
-    put(f'lsc.coefficients[{i}]', 'full_lsc' if i == values['LSC_PROFILE_SEL'] else 'NULL')
-    put(f'lsc.coefficient_count[{i}]', count if i == values['LSC_PROFILE_SEL'] else 0)
-require(get('BPC_MODE') == 0, 'Neon API supports spatial BPC only')
-scalar('bpc.thresh_k', 'BPC_THRESH', 16, 65535)
-scalar('bpc.thresh_floor', 'BPC_THRESH', mask=65535)
-for i, name in enumerate(['CRR','CRG','CRB','CGR','CGG','CGB','CBR','CBG','CBB']):
-    v = get('CCM_' + name) & 4095
-    put(f'ccm.matrix[{i}]', v - 4096 if v & 2048 else v)
-require(get('CCM_CTRL') & ~5 == 0, 'Unsupported CCM_CTRL bits')
-array('GAMMA_LUT_DATA', 'full_gamma', 256)
-require(get('GAMMA_LUT_ADDR') == 0, "GAMMA_LUT_ADDR must be 0: loading from a non-zero LUT address is unsupported")
-require(pairs_by_name.get('GAMMA_CTRL', []) == [0x100, values['GAMMA_CTRL'] & 1], 'Gamma requires confirm then final enable/disable')
-lines.append('    for (unsigned i = 0; i < 256; ++i) cfg->gamma.lut[i] = full_gamma[i];')
-scalar('csc.standard', 'CSC_CTRL')
-require(get('GTM_CTRL') & ~1 == 0, 'Manual GTM needs an explicit LUT schema; currently auto only')
-scalar('gtm.manual', 'GTM_CTRL', 1, 1)
-scalar('gtm.key', 'GTM_KEY')
-scalar('gtm.white', 'GTM_LWHITE')
-scalar('gtm.roi_log2', 'GTM_ROI_LOG2')
-require(get('EE_CTRL') & ~1 == 0, 'Only EE resident 0 is supported by this profile schema')
-scalar('ee.profile', 'EE_CTRL', 2, 3)
-array('EE_LUT_WDATA', 'full_ee', 192)
-require(pairs_by_name.get('EE_LUT_CTRL', []) == [0, 2, 4, 6, 0x100], "EE_LUT_CTRL must select banks 0, 1, 2, 3 in order, then confirm (0x100)")
-require(pairs_by_name.get('EE_LUT_ADDR', []) == [0]*4, "EE_LUT_ADDR must contain exactly four zero addresses, one for each LUT bank")
-used.update(['EE_LUT_CTRL', 'EE_LUT_ADDR'])
-scalar('ee.resident[0].alpha', 'EE_ALPHA')
-scalar('ee.resident[0].beta', 'EE_BETA')
-scalar('ee.resident[0].clamp_positive', 'EE_CLAMP', mask=255)
-scalar('ee.resident[0].clamp_negative', 'EE_CLAMP', 8, 255)
-lines += ['    for (unsigned i = 0; i < 64; ++i) {',
-          '        cfg->ee.resident[0].luma[i] = full_ee[i];',
-          '        cfg->ee.resident[0].activity[i] = full_ee[64+i];', '    }',
-          '    for (unsigned i = 0; i < 32; ++i) {',
-          '        cfg->ee.resident[0].contrast_positive[i] = full_ee[128+i];',
-          '        cfg->ee.resident[0].contrast_negative[i] = full_ee[160+i];', '    }']
-scalar('cnf.gf_eps', 'CNF_GF_EPS', mask=0xffff)
-require(get('CNF_CTRL') & ~5 == 0, 'Unsupported CNF_CTRL bits')
-scalar('output.channel[0].resizer.enable', 'RESIZER_CTRL', mask=1)
-scalar('output.channel[0].resizer.preset', 'RESIZER_CTRL', 3, 31)
-scalar('aec.zones.num_zone_x', 'AEC_ZONE_CFG', mask=63)
-scalar('aec.zones.num_zone_y', 'AEC_ZONE_CFG', 8, 31)
-scalar('aec.zones.zone_width', 'AEC_ZONE_SIZE', mask=4095)
-scalar('aec.zones.zone_height', 'AEC_ZONE_SIZE', 16, 4095)
-scalar('aec.sample_min_clip', 'AEC_SAMPLE_CLIP', mask=4095)
-scalar('aec.sample_max_clip', 'AEC_SAMPLE_CLIP', 16, 4095)
-scalar('aec.thresh_ue', 'AEC_THRESH', mask=4095)
-scalar('aec.thresh_oe', 'AEC_THRESH', 16, 4095)
-scalar('awb.num_zone_x', 'AWB_CTRL', 1, 127)
-scalar('awb.num_zone_y', 'AWB_CTRL', 8, 63)
-scalar('awb.underexposed_limit', 'AWB_UNDEREXPOSED_LIMIT')
-scalar('awb.saturation_limit', 'AWB_SATURATION_LIMIT')
-for b in ['aec', 'awb', 'af']:
-    scalar(b + '.context_id', b.upper() + '_CONTEXT_ID')
-# Reject bits the structure mapping would otherwise silently discard.
-field_masks.update(CCM_CTRL=5, CNF_CTRL=5, GAMMA_CTRL=0x101,
-                   AEC_CTRL=3, RESIZER_CTRL=0xfd)
-for name, mask in field_masks.items():
-    for value in pairs_by_name.get(name, []):
-        require(value & ~mask == 0, f'{name}: unsupported bits 0x{value & ~mask:x}')
-require(used == set(values), 'Unmapped registers: ' + str(set(values) - used))
-header = ('/* Generated by tools/generate_profile.py. Source SHA256: ' +
-          hashlib.sha256(source.read_bytes()).hexdigest() + ' */\n'
-          'static void apply_profile(isp_config_t *cfg)\n{\n' +
-          '\n'.join(lines) + '\n}\n')
-args.output.parent.mkdir(parents=True, exist_ok=True)
-args.output.write_text(header)
-print(f'Mapped {len(pairs)} writes, {len(used)} register names to Neon config')
+    mesh = one("LSC_MESH_NODES")
+    nx = mesh & 0xFF
+    ny = (mesh >> 8) & 0xFF
+    if nx < 2 or ny < 2:
+        raise ValueError(f"Invalid LSC mesh {nx}x{ny}")
+
+    ccm = []
+    for name in ("CRR", "CRG", "CRB", "CGR", "CGG", "CGB", "CBR", "CBG", "CBB"):
+        val = one("CCM_" + name) & 0xFFF
+        ccm.append(str(val - 4096 if (val & 0x800) else val))
+
+    sha = hashlib.sha256(args.profile.read_bytes()).hexdigest()
+    lsc_arr = array("LSC_COEF_DATA", nx * ny * 4)
+    gamma_arr = array("GAMMA_LUT_DATA", 256)
+    ee_arr = array("EE_LUT_WDATA", 192)
+    cnf_eps = one("CNF_GF_EPS") if "CNF_GF_EPS" in v else 0xC8
+
+    header = f"""/* Generated from {args.profile.name} (SHA256 {sha}). */
+#ifndef RUNTIME_ISP_PROFILE_DATA_H
+#define RUNTIME_ISP_PROFILE_DATA_H
+
+#include <stdint.h>
+#include <string.h>
+#include "isp/platform/fx1/fx1_isp_profile.h"
+#include "fx1_isp/fx1_isp_csr.h"
+
+#define RUNTIME_ISP_PROFILE_SHA "{sha}"
+#define RUNTIME_ISP_SENSOR_WIDTH 1920u
+#define RUNTIME_ISP_SENSOR_HEIGHT 1080u
+
+static const uint32_t runtime_isp_lsc_table[{nx * ny * 4}] = {{{lsc_arr}}};
+static const uint16_t runtime_isp_gamma_table[256] = {{{gamma_arr}}};
+static const uint16_t runtime_isp_ee_table[192] = {{{ee_arr}}};
+static const int16_t runtime_isp_ccm_table[9] = {{{",".join(ccm)}}};
+
+static inline void runtime_isp_build_baseline_profile(fx1_isp_profile_t *p)
+{{
+    memset(p, 0, sizeof(*p));
+    p->abi = FX1_ISP_PROFILE_ABI;
+    fx1_isp_iq_payload_t *q = &p->iq;
+    q->input.width = RUNTIME_ISP_SENSOR_WIDTH;
+    q->input.height = RUNTIME_ISP_SENSOR_HEIGHT;
+    q->blc.enabled = {one("BLC_CTRL") & 1}u;
+    q->blc.range_scale_enabled = {(one("BLC_GAIN_SEL") >> 8) & 1}u;
+    q->blc.pedestal = {one("BLC_OFS_G0_DFT")}u;
+    q->blc.scale_q16[0] = {one("BLC_SCALE_G0_R")}u;
+    q->blc.scale_q16[1] = {one("BLC_SCALE_G0_GR")}u;
+    q->blc.scale_q16[2] = {one("BLC_SCALE_G0_GB")}u;
+    q->blc.scale_q16[3] = {one("BLC_SCALE_G0_B")}u;
+    q->lsc.enabled = {one("LSC_CTRL") & 1}u;
+    q->lsc.nx = {nx}u;
+    q->lsc.ny = {ny}u;
+    q->lsc.strength_q16 = {one("LSC_STRENGTH")}u;
+    memcpy(q->lsc.gain_q18, runtime_isp_lsc_table, sizeof(runtime_isp_lsc_table));
+    q->bpc.enabled = {one("BPC_CTRL") & 1}u;
+    q->bpc.threshold[0] = {(one("BPC_THRESH") >> 16) & 0xFFFF}u;
+    q->bpc.threshold[1] = {one("BPC_THRESH") & 0xFFFF}u;
+    q->wb.enabled = {one("WB_CTRL") & 1}u;
+    q->wb.gain_q8[0] = {one("WB_GAIN_R")}u;
+    q->wb.gain_q8[1] = {one("WB_GAIN_G")}u;
+    q->wb.gain_q8[2] = {one("WB_GAIN_B")}u;
+    q->dg.enabled = {one("DG_CTRL") & 1}u;
+    q->dg.gain_q8 = {one("DG_GAIN")}u;
+    q->demosaic.width = RUNTIME_ISP_SENSOR_WIDTH;
+    q->demosaic.height = RUNTIME_ISP_SENSOR_HEIGHT;
+    q->ccm.enabled = {one("CCM_CTRL") & 1}u;
+    q->ccm.updated = {(one("CCM_CTRL") >> 2) & 1}u;
+    memcpy(q->ccm.matrix_q3_9, runtime_isp_ccm_table, sizeof(runtime_isp_ccm_table));
+    q->gamma.enabled = {one("GAMMA_CTRL") & 1}u;
+    memcpy(q->gamma.curve, runtime_isp_gamma_table, sizeof(runtime_isp_gamma_table));
+    q->csc.standard = {one("CSC_CTRL")}u;
+    q->csc.contrast_q8 = 256u;
+    q->csc.chroma_matrix_q14[0] = 16384;
+    q->csc.chroma_matrix_q14[3] = 16384;
+    q->gtm.enabled = {one("GTM_CTRL") & 1}u;
+    q->gtm.key_q8 = {one("GTM_KEY")}u;
+    q->gtm.lwhite_q8 = {one("GTM_LWHITE")}u;
+    q->gtm.roi_log2 = {one("GTM_ROI_LOG2")}u;
+    q->cnf.enabled = {one("CNF_CTRL") & 1}u;
+    q->cnf.updated = {(one("CNF_CTRL") >> 2) & 1}u;
+    q->cnf.mas_valid = 1u;
+    q->cnf.gf_eps = {cnf_eps}u;
+    q->noise.enabled = {one("NR_2D_CTRL") & 1}u;
+    q->noise.mode = FX1_ISP_TUNE_NR_CTRL_MODE_RESET;
+    q->noise.median_enabled = FX1_ISP_TUNE_NR_CTRL_MEDIAN_EN_RESET;
+    q->noise.variance_scale_q8 = FX1_ISP_TUNE_NR_SCALE_RESET;
+    q->noise.variance_max = FX1_ISP_TUNE_NR_LIMITS_MAX_RESET;
+    q->noise.blend_q8 = FX1_ISP_TUNE_NR_BLEND_RESET;
+    q->noise.seed_variance = FX1_ISP_TUNE_NR_SEED_RESET;
+    for (unsigned i = 0; i < 4u; ++i) q->noise.subband_scale_q8[i] = 256u;
+    q->ee.enabled = {one("EE_CTRL") & 1}u;
+    q->ee.alpha_q15 = {one("EE_ALPHA")}u;
+    q->ee.beta_q15 = {one("EE_BETA")}u;
+    q->ee.clamp_pos = {one("EE_CLAMP") & 0xFF}u;
+    q->ee.clamp_neg = {(one("EE_CLAMP") >> 8) & 0xFF}u;
+    memcpy(q->ee.luma_q15, runtime_isp_ee_table, 64u * sizeof(uint16_t));
+    memcpy(q->ee.activity_q15, runtime_isp_ee_table + 64u, 64u * sizeof(uint16_t));
+    memcpy(q->ee.contrast_pos_q15, runtime_isp_ee_table + 128u, 32u * sizeof(uint16_t));
+    memcpy(q->ee.contrast_neg_q15, runtime_isp_ee_table + 160u, 32u * sizeof(uint16_t));
+    q->resizer.input_width = RUNTIME_ISP_SENSOR_WIDTH;
+    q->resizer.input_height = RUNTIME_ISP_SENSOR_HEIGHT;
+    q->output.width = RUNTIME_ISP_SENSOR_WIDTH;
+    q->output.height = RUNTIME_ISP_SENSOR_HEIGHT;
+    /* Zero NV12 output strides for CH2-only RGB888 640x640 mode. */
+    q->output.y_stride_bytes = 0u;
+    q->output.uv_stride_bytes = 0u;
+    p->statistics.engines = 0u;
+    p->statistics.context = 0u;
+}}
+
+#endif
+"""
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(header)
+    print(f"Generated {args.output} from {args.profile} (LSC {nx}x{ny}, SHA256={sha[:12]})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

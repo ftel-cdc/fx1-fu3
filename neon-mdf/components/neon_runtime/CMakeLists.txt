@@ -24,6 +24,7 @@ add_library(neon_mdf_neon_runtime STATIC
   runtime/graph/GraphLoader.cpp
   runtime/graph/ArenaPlanner.cpp
   runtime/graph/GraphRunner.cpp
+  runtime/graph/PayloadPlan.cpp
   runtime/binder/OperandBinder.cpp
   runtime/capi/NeonCAPI.cpp
   analyse/StaticAnalyzer.cpp

@@ -24,8 +24,7 @@ static struct {
 static const neon_isp_session_backend_t *ops;
 static uint32_t frames, last_frame, last_profile, last_errors, last_drops;
 static uint32_t af_reads, fault, archive_frame, archive_profile, archive_stream_errors;
-static uint32_t held, snapshot_slot, rgb_held, rgb_snapshot_slot;
-static bool rgb_snapshot_found;
+static uint32_t held, snapshot_slot, rgb_snapshot_address;
 static bool started, want_snapshot, snapshot_found, archive_valid, returning;
 static uint32_t return_sequence;
 /* Preserve the first failure, including a poll fault during startup wait. */
@@ -66,15 +65,6 @@ static void sensor_mmio_write(void *u,uint32_t o,uint32_t v) {(void)u;*(volatile
 static uint32_t sensor_cycles(void *u) {(void)u;return cycles();}
 static uint32_t sensor_frame(void *u) {(void)u;return reg_read(R(TUNE_NEXT_FRAME));}
 static void sensor_service(void *u) {(void)u;pump();}
-static void rgb_release(uint32_t slots)
-{
- if(!slots)return;
- reg_write(R(CH2_ODMA_BUF_DONE),slots);barrier();
- if(reg_read(R(CH2_ODMA_BUF_DONE))&slots)return;
- if(!work.backend.stopping && !work.backend.faulted) {
-  barrier();reg_write(R(CH2_ODMA_BUF_FREE),slots);barrier();
- }
-}
 static void pump(void)
 {
  if(!started || returning) return;
@@ -106,9 +96,11 @@ static void pump(void)
    * already performed MAS framing repair; metadata and fatal-fault checks stay.
    * stream_errors is cumulative history, not proof this particular frame failed. */
   bool capture_ready=(id->valid&(NEON_ISP_ID_FRAME|NEON_ISP_ID_PROFILE))==(NEON_ISP_ID_FRAME|NEON_ISP_ID_PROFILE) && !fault;
-  capture_ready=capture_ready && sensor_feedback(&native.sensor,id->ingress_frame,0);
+  capture_ready=capture_ready && o->outputs[i].rgb.valid && o->outputs[i].rgb.bytes>=RGB_BYTES &&
+   sensor_feedback(&native.sensor,id->ingress_frame,0);
   if(want_snapshot && !snapshot_found && capture_ready) {
-   snapshot_slot=slot;snapshot_found=true;held|=1u<<slot;
+   snapshot_slot=slot;rgb_snapshot_address=o->outputs[i].rgb.address;
+   snapshot_found=true;held|=1u<<slot;
    archive_frame=id->ingress_frame;archive_profile=id->profile_id;
    archive_stream_errors=id->stream_errors;
    archive_identity_valid=id->valid;
@@ -119,18 +111,6 @@ static void pump(void)
   r=ops->release_outputs(&work.backend,release);
   if(r!=NEON_CAMERA_OK && r!=NEON_CAMERA_BUSY) record_fault(0xF400u+(uint32_t)r);
  }
- /* Retirement metadata is published with DONE for all enabled channels. Keep
-  * only the matching RGB slot; all other CH2 slots remain available to DMA. */
- uint32_t rgb_done=reg_read(R(CH2_ODMA_BUF_DONE))&15u;
- for(unsigned i=0;i<4;++i)if((rgb_done&~rgb_held)&(1u<<i)) {
-  uint32_t frame=reg_read(R(TUNE_CH2_BUF0_FRAME)+4u*i);
-  uint32_t profile=reg_read(R(TUNE_CH2_BUF0_PROFILE)+4u*i);
-  if(snapshot_found && !rgb_snapshot_found && (want_snapshot || held) &&
-     frame==archive_frame && profile==archive_profile && !fault) {
-   rgb_snapshot_slot=i;rgb_snapshot_found=true;rgb_held=1u<<i;
-  }
- }
- rgb_release(rgb_done&~rgb_held);
  if(capture_meta.collecting)capture_drain();
  capture_match();
  if(!capture_meta.collecting)native_drain();
@@ -251,7 +231,7 @@ static bool finish_return(void)
  reg_write(R(COMMON_RECOVERY_STATUS),M(COMMON_RECOVERY_STATUS_DONE));
  reg_write(R(TUNE_MODE),0);reg_write(R(DMA_CTRL),0);reg_write(R(COMMON_CTRL),0);
  if(started) ops->release(&work.backend,&work);
- started=false;held=rgb_held=0;returning=false;uart_service=0;return true;
+ started=false;held=0;rgb_snapshot_address=0;returning=false;uart_service=0;return true;
 }
 static bool stop(void)
 {
@@ -266,7 +246,6 @@ static bool stop(void)
  uint32_t t=cycles();
  do {
   (void)ops->poll(&work.backend,&work.observation);
-  rgb_held=0;rgb_release(reg_read(R(CH2_ODMA_BUF_DONE))&15u);
   uint32_t p=work.backend.published;
   if(p) (void)ops->release_outputs(&work.backend,p);
   if((work.observation.flags&NEON_ISP_OBS_DRAINED) && !work.backend.published &&
@@ -282,7 +261,7 @@ static bool stop(void)
 static bool snapshot(void)
 {
  if(fault || !started || work.backend.stopping) return false;
- archive_valid=false;snapshot_found=false;rgb_snapshot_found=false;rgb_held=0;want_snapshot=true;
+ archive_valid=false;snapshot_found=false;rgb_snapshot_address=0;want_snapshot=true;
  /* Release any previous failed capture before asking for another. */
  held=0;
  memset(capture_meta.recent,0,sizeof(capture_meta.recent));
@@ -291,7 +270,7 @@ static bool snapshot(void)
  archive_context=work.profile.statistics.context;
  native_dump_begin(); /* serialize capture stats independently of the cadence/pending profile */
  uint32_t t=cycles();
- while((!snapshot_found || !rgb_snapshot_found) && !fault && cycles()-t<2u*CPU_HZ) pump();
+ while(!snapshot_found && !fault && cycles()-t<2u*CPU_HZ) pump();
  want_snapshot=false;
  if(snapshot_found && !fault && (work.config.stats_capture_mask&2u)) {
   uint32_t stats_start=cycles();
@@ -299,10 +278,10 @@ static bool snapshot(void)
  }
  capture_meta.collecting=false;
  native_dump_end();
- if(!snapshot_found || !rgb_snapshot_found || !capture_meta.matched || !capture_meta.aec_matched || fault) {
-  held=0;rgb_held=0;pump();return false;
+ if(!snapshot_found || !capture_meta.matched || !capture_meta.aec_matched || fault) {
+  held=0;rgb_snapshot_address=0;pump();return false;
  }
- if(!capture_native_metadata()) {held=0;rgb_held=0;pump();return false;}
+ if(!capture_native_metadata()) {held=0;rgb_snapshot_address=0;pump();return false;}
  capture_meta.run_count=run_history.count;
  uint32_t src=OUTPUT_BASE+snapshot_slot*SLOT_BYTES;
  volatile uint32_t *dst=(volatile uint32_t *)(uintptr_t)ARCHIVE_BASE;
@@ -313,10 +292,10 @@ static bool snapshot(void)
  copy_active_plane(dst,yp,HEIGHT,pump);
  copy_active_plane(dst+Y_BYTES/4u,uv,HEIGHT/2u,pump);
  copy_rgb((volatile uint32_t *)(uintptr_t)RGB_ARCHIVE_BASE,
-  (const volatile uint32_t *)(uintptr_t)(RGB_OUTPUT_BASE+rgb_snapshot_slot*RGB_SLOT_BYTES),pump);
+  (const volatile uint32_t *)(uintptr_t)rgb_snapshot_address,pump);
  barrier();
- rgb_held=0;
  held&=~(1u<<snapshot_slot);
+ rgb_snapshot_address=0;
  pump();
  if(fault) return false;
  archive_valid=true;
@@ -377,6 +356,7 @@ int main(void)
  work.config=(neon_isp_session_config_t){.width=WIDTH,.height=HEIGHT,
   .y_stride=DMA_STRIDE,.uv_stride=DMA_STRIDE,.dma_alignment=16,.raw_depth=10,.bayer_pattern=0,
   .source=NEON_ISP_SOURCE_STREAM,.input_policy=NEON_ISP_INPUT_PAD,.stream_drop=true,
+  .output_rgb888_640x640=true,
   .stats_capture_mask=work.profile.statistics.engines};
  for(unsigned i=0;i<4;++i) {
   work.config.outputs[i].y=(neon_isp_session_span_t){OUTPUT_BASE+i*SLOT_BYTES,Y_DMA_BYTES};
@@ -392,7 +372,7 @@ int main(void)
  ops=fx1_isp_backend_ops();
  fx1_isp_backend_port_t port={.io={0,rd,wr,fence},.prepare=prepare,.complete=complete,.attach=attach,.detach=detach};
  if(fx1_isp_backend_init(&work.backend,&port)!=NEON_CAMERA_OK) record_fault(0xF600u);
- work.backend.ch1_only=true;work.backend.ch2_rgb=true;
+ work.backend.ch1_only=true;
  if(took && !fault) {
   neon_camera_result_t r=ops->claim(&work.backend,&work);
   if(r==NEON_CAMERA_OK) {

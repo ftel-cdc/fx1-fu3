@@ -15,8 +15,9 @@ chung không đổi. Host metadata ghi đúng timing_mode=0.
 Backend có cờ `ch2_rgb` cho native companion; đường mặc định của consumer khác
 giữ nguyên. Trong FX1_SETUP_REST, trước TUNE_MODE/ISP_EN, ghi mask 0x6,
 CH2_CROP_CTRL/ORIGIN/SIZE=0, CH2_RESIZER_CTRL=0x85, stride=1920 và bốn địa chỉ
-low/high (high=0). Bốn slot RGB 2 MiB tại D3400000/D3600000/D3800000/D3A00000;
-archive D3C00000. CH1 giữ D2000000–D2FFFFFF và archive D3000000–D33FFFFF.
+low/high (high=0). Bốn slot RGB do backend cấp tại D3400000, D3600000,
+D3800000, D3A00000 (2 MiB stride, 1.2 MiB payload/slot); archive D3C00000.
+CH1 giữ D2000000–D2FFFFFF và archive D3000000–D33FFFFF.
 Arm chờ cả hai geometry VALID, BUSY=ERROR=0, đúng W/H, resizer BUSY=0;
 chỉ sau đó FREE=0x0F cho CH1/CH2 rồi DMA_CTRL=0x3F03, không cấp FREE CH0.
 

@@ -7,8 +7,8 @@
 //
 // Device-agnostic by design, same reasoning as MeasuredProfiler.h: this
 // class never touches NPUDriver or any device-specific timing mechanism —
-// analyse/ may only depend on core/ (see CLAUDE.md's dependency layers;
-// runtime/ already depends on analyse/, so the reverse would be circular).
+// analyse/ may only depend on core/ (runtime/ already depends on analyse/,
+// so the reverse would be circular).
 // It has zero knowledge of QEMU, TLM, FPGA, or any other target.
 //
 // Two independent, separately-reported cycle sources — a real device may

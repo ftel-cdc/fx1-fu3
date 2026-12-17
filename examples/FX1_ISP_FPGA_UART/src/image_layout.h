@@ -1,6 +1,7 @@
 #ifndef FPGA_IMAGE_LAYOUT_H
 #define FPGA_IMAGE_LAYOUT_H
 #include <stdint.h>
+#include "isp/platform/fx1/fx1_isp_backend.h"
 #define WIDTH 1920u
 #define HEIGHT 1080u
 #define DMA_STRIDE ((WIDTH+15u)&~15u)
@@ -24,18 +25,20 @@ static inline void copy_active_plane(volatile uint32_t *dst,
   if(service) service();
  }
 }
-#define RGB_WIDTH 640u
-#define RGB_HEIGHT 640u
-#define RGB_STRIDE (RGB_WIDTH*3u)
+#define RGB_WIDTH FX1_ISP_CH2_RGB_WIDTH
+#define RGB_HEIGHT FX1_ISP_CH2_RGB_HEIGHT
+#define RGB_STRIDE FX1_ISP_CH2_RGB_STRIDE
 #define RGB_BYTES (RGB_STRIDE*RGB_HEIGHT)
-#define RGB_OUTPUT_BASE 0xD3400000u
-#define RGB_SLOT_BYTES 0x00200000u
+#define RGB_OUTPUT_BASE FX1_ISP_CH2_RGB_BASE
+#define RGB_SLOT_BYTES FX1_ISP_CH2_RGB_SLOT_BYTES
+#define RGB_SLOT_STRIDE FX1_ISP_CH2_RGB_SLOT_STRIDE
 #define RGB_ARCHIVE_BASE 0xD3C00000u
 #define RGB_HEADER "RGB 640 640 1920 1228800\r\n"
 _Static_assert(RGB_BYTES==1228800u && !(RGB_STRIDE&15u),"RGB wire geometry");
 _Static_assert(RGB_BYTES<=RGB_SLOT_BYTES,"RGB slot overflow");
-_Static_assert(0xD3000000u+FRAME_BYTES<=RGB_OUTPUT_BASE,"NV12 archive overlap");
-_Static_assert(RGB_OUTPUT_BASE+4u*RGB_SLOT_BYTES<=RGB_ARCHIVE_BASE,"RGB archive overlap");
+_Static_assert(0xD3000000u+FRAME_BYTES<=RGB_ARCHIVE_BASE,"NV12/RGB archive overlap");
+_Static_assert(RGB_OUTPUT_BASE+FX1_ISP_CH2_RGB_SLOT_COUNT*RGB_SLOT_STRIDE==
+               FX1_ISP_CH2_RGB_END_EXCLUSIVE,"RGB DMA pool geometry");
 static inline void copy_rgb(volatile uint32_t *dst,const volatile uint32_t *src,void (*service)(void))
 {
  for(uint32_t y=0;y<RGB_HEIGHT;++y) {

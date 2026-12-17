@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /* Single-owner MAS profile/streaming contract; no legacy orchestration adapter. */
-#define NEON_ISP_SESSION_ABI 4u
+#define NEON_ISP_SESSION_ABI 5u
 #define NEON_ISP_SESSION_SLOTS 4u
 #define NEON_ISP_CAP_PROFILE (1u << 0)
 #define NEON_ISP_CAP_OUTPUT_IDENTITY (1u << 1)
@@ -31,6 +31,7 @@ typedef struct {
     neon_isp_source_t source;
     neon_isp_input_policy_t input_policy;
     bool stream_drop; /* Explicit live-source admission policy; does not eliminate post-admission stalls. */
+    bool output_rgb888_640x640; /* Request packed RGB888 companion output on the FX1 CH2 route. */
     uint32_t stats_capture_mask; /* AEC/AWB/AF bits 0..2; owner must drain with read_stats. */
     neon_isp_session_span_t inputs[NEON_ISP_SESSION_SLOTS];
     neon_isp_session_buffer_t outputs[NEON_ISP_SESSION_SLOTS];
@@ -77,6 +78,17 @@ typedef struct {
     uint32_t stream_errors;
 } neon_isp_frame_identity_t;
 
+/* Optional packed RGB output associated with a retired frame. The descriptor
+ * is valid only while the frame lease is held by the consumer. */
+#define NEON_ISP_RGB_FORMAT_NONE 0u
+#define NEON_ISP_RGB_FORMAT_RGB888 1u
+typedef struct {
+    bool valid;
+    uint32_t address, bytes;
+    uint16_t width, height;
+    uint32_t stride, format;
+} neon_isp_rgb_output_t;
+
 #define NEON_ISP_DIAG_COMMON (1u << 0)
 #define NEON_ISP_DIAG_DMA (1u << 1)
 #define NEON_ISP_DIAG_OUTPUT (1u << 2)
@@ -115,6 +127,7 @@ typedef struct {
         uint8_t slot, input_slot;
         uint64_t request_serial;
         neon_isp_frame_identity_t identity;
+        neon_isp_rgb_output_t rgb;
     } outputs[NEON_ISP_SESSION_SLOTS];
     neon_isp_hw_snapshot_t hardware;
 } neon_isp_session_observation_t;
@@ -134,7 +147,8 @@ typedef struct {
  * DRAINED proves all AXI, contexts, builders, stats leases, pending APPLY and
  * recovery reconciled; it does not invalidate a consumer-held output.
  * release_outputs: relinquish exactly the retired slot mask; DONE W1C before
- * cache preparation and FREE W1S. Re-arm only while streaming and safe.
+ * cache preparation and FREE W1S. When CH2 RGB is enabled, its DONE/FREE pair
+ * is retired/re-armed with the companion output, so a held frame stays locked.
  * Direct stream: inputs/raw_stride are zero, SUBMIT returns UNSUPPORTED. Output
  * input_slot=NO_INPUT_SLOT and request_serial=0; tag is stream admission sequence.
  * ADMISSION_TIME identifies the ISP clock at admission, not sensor capture time.
