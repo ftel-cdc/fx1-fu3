@@ -41,6 +41,13 @@ int main(int argc, char **argv) {
     PeerConnection *pc = peer_connection_create(&cfg);
     peer_connection_oniceconnectionstatechange(pc, on_state);
     peer_connection_set_video_frame_rate(pc, 15);
+    /* Patch 0010: packets built and SRTP-protected in an external buffer (the FX1 AES DMA window on the board). */
+    static uint8_t packet_buffer[CONFIG_MTU + 128];
+    if (peer_connection_set_video_packet_buffer(pc, packet_buffer, sizeof(packet_buffer) - 1U) != -1 ||
+        peer_connection_set_video_packet_buffer(pc, packet_buffer, sizeof(packet_buffer)) != 0) {
+        printf("FAIL external video packet buffer\n");
+        return 1;
+    }
     const char *offer = peer_connection_create_offer(pc);
     printf("[host] offer:\n%s\n", offer);
     static char resp[16384];

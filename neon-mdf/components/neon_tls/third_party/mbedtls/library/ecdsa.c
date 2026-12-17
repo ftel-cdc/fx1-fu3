@@ -372,6 +372,16 @@ int mbedtls_ecdsa_sign_restartable(mbedtls_ecp_group *grp,
         return MBEDTLS_ERR_ECP_BAD_INPUT_DATA;
     }
 
+#if defined(NEON_TLS_HW_ECDSA)
+    /* Neon: P-256 signature of a 32-byte digest on the FX1 signature engine (deterministic nonce). */
+    if (rs_ctx == NULL) {
+        ret = neon_tls_hw_ecdsa_sign(grp, r, s, d, buf, blen);
+        if (ret != NEON_TLS_HW_NOT_HANDLED) {
+            return ret;
+        }
+    }
+#endif
+
     /* Make sure d is in range 1..n-1 */
     if (mbedtls_mpi_cmp_int(d, 1) < 0 || mbedtls_mpi_cmp_mpi(d, &grp->N) >= 0) {
         return MBEDTLS_ERR_ECP_INVALID_KEY;

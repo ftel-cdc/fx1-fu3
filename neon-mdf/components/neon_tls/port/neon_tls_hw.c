@@ -23,6 +23,7 @@
 #include "mbedtls/error.h"
 #include "mbedtls/ecp.h"
 #include "mbedtls/gcm.h"
+#include "mbedtls/platform_util.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/ssl_ciphersuites.h"
 #if !defined(CONFIG_NEON_MDF_NET_NO_SYS)
@@ -84,6 +85,12 @@ static const int hw_suites_chacha20[] = {MBEDTLS_TLS_ECDHE_ECDSA_WITH_CHACHA20_P
 static neon_aes_gcm_handle_t hw_gcm;
 static hw_engine_t hw_gcm_engine;
 static uint8_t hw_gcm_key[16];     /* key loaded in the engine (valid while hw_gcm.key_loaded) */
+#if defined(CONFIG_NEON_MDF_TLS_HW_GCM_DMA) /* nested: kconfig writes an empty value for an unmet dependency */
+#if CONFIG_NEON_MDF_TLS_HW_GCM_DMA_STAGE_BYTES > 0
+/* Staging buffer the AES DMA reaches (DDR4 window .aes_dma): records and packets outside the window go through it. */
+static uint8_t hw_gcm_stage[(CONFIG_NEON_MDF_TLS_HW_GCM_DMA_STAGE_BYTES + 3) & ~3] NEON_AES_GCM_DMA_BUFFER;
+#endif
+#endif
 #endif
 #if defined(CONFIG_NEON_MDF_TLS_HW_CHACHA20)
 static neon_chacha20_handle_t hw_chacha;
@@ -107,6 +114,9 @@ static int hw_lock(void) __attribute__((unused));
 static void hw_unlock(void) __attribute__((unused));
 static int hw_overlap(const void *a, const void *b, size_t size_bytes) __attribute__((unused));
 static int hw_below(size_t size_bytes, uint32_t minimum) __attribute__((unused));
+#if defined(CONFIG_NEON_MDF_TLS_HW_AES_GCM)
+static void hw_gcm_open(void);
+#endif
 
 /*==================================================================================================
 *                                         GLOBAL FUNCTIONS
@@ -116,6 +126,13 @@ static int hw_below(size_t size_bytes, uint32_t minimum) __attribute__((unused))
 void neon_tls_hw_get_stats(neon_tls_hw_stats_t *stats) {
     if (stats != NULL) {
         *stats = hw_stats;
+#if defined(CONFIG_NEON_MDF_TLS_HW_AES_GCM)
+        if (hw_gcm_engine == HW_ENGINE_READY) {
+            stats->gcm_dma_in_place = hw_gcm.dma_in_place;
+            stats->gcm_dma_staged = hw_gcm.dma_staged;
+            stats->gcm_dma_bypassed = hw_gcm.dma_bypassed;
+        }
+#endif
     }
 }
 
@@ -164,9 +181,7 @@ int neon_tls_hw_gcm_encrypt(const unsigned char key[16], size_t length, const un
     }
     const uint32_t start = hw_cycles();
     neon_status_t status = NEON_OK;
-    if (hw_gcm_engine == HW_ENGINE_UNKNOWN) {
-        hw_gcm_engine = neon_aes_gcm_init(&hw_gcm, NEON_AES_GCM_0) == NEON_OK ? HW_ENGINE_READY : HW_ENGINE_ABSENT;
-    }
+    hw_gcm_open();
     if (hw_gcm_engine != HW_ENGINE_READY) {
         status = NEON_NOT_SUPPORTED;
     } else if (hw_gcm.key_loaded == 0U || memcmp(hw_gcm_key, key, sizeof(hw_gcm_key)) != 0) {
@@ -214,9 +229,7 @@ int neon_tls_hw_gcm_decrypt(const unsigned char key[16], size_t length, const un
     }
     const uint32_t start = hw_cycles();
     neon_status_t status = NEON_OK;
-    if (hw_gcm_engine == HW_ENGINE_UNKNOWN) {
-        hw_gcm_engine = neon_aes_gcm_init(&hw_gcm, NEON_AES_GCM_0) == NEON_OK ? HW_ENGINE_READY : HW_ENGINE_ABSENT;
-    }
+    hw_gcm_open();
     if (hw_gcm_engine != HW_ENGINE_READY) {
         status = NEON_NOT_SUPPORTED;
     } else if (hw_gcm.key_loaded == 0U || memcmp(hw_gcm_key, key, sizeof(hw_gcm_key)) != 0) {
@@ -416,6 +429,59 @@ int neon_tls_hw_ecdsa_verify(const struct mbedtls_ecp_group *grp, const unsigned
 #endif
 }
 
+/** @copydoc neon_tls_hw_ecdsa_sign */
+int neon_tls_hw_ecdsa_sign(const struct mbedtls_ecp_group *grp, struct mbedtls_mpi *r, struct mbedtls_mpi *s,
+                           const struct mbedtls_mpi *d, const unsigned char *buf, size_t blen) {
+#if defined(CONFIG_NEON_MDF_TLS_HW_ECDSA)
+    if (grp == NULL || grp->id != MBEDTLS_ECP_DP_SECP256R1 || blen != NEON_ECDSA_P256_INPUT_BYTES ||
+        neon_ecdsa_get_input_kind(NULL) != NEON_ECDSA_INPUT_DIGEST || hw_ecdsa_engine == HW_ENGINE_ABSENT) {
+        ++hw_stats.ecdsa_sign_sw;
+        return NEON_TLS_HW_NOT_HANDLED;
+    }
+    uint8_t key[NEON_ECDSA_P256_BYTES];
+    uint8_t signature[NEON_ECDSA_P256_SIGNATURE_BYTES];
+    if (mbedtls_mpi_cmp_int(d, 1) < 0 || mbedtls_mpi_cmp_mpi(d, &grp->N) >= 0 ||
+        mbedtls_mpi_write_binary(d, key, sizeof(key)) != 0) {
+        ++hw_stats.ecdsa_sign_sw; /* out of range: software reports the error */
+        return NEON_TLS_HW_NOT_HANDLED;
+    }
+    if (!hw_lock()) {
+        mbedtls_platform_zeroize(key, sizeof(key));
+        ++hw_stats.ecdsa_sign_sw;
+        return NEON_TLS_HW_NOT_HANDLED;
+    }
+    const uint32_t start = hw_cycles();
+    neon_status_t status = NEON_OK;
+    if (hw_ecdsa_engine == HW_ENGINE_UNKNOWN) {
+        hw_ecdsa_engine = neon_ecdsa_init(&hw_ecdsa, NEON_ECDSA_0) == NEON_OK ? HW_ENGINE_READY : HW_ENGINE_ABSENT;
+    }
+    if (hw_ecdsa_engine != HW_ENGINE_READY) {
+        status = NEON_NOT_SUPPORTED;
+    } else {
+        status = neon_ecdsa_sign(&hw_ecdsa, NEON_ECDSA_CURVE_P256, key, buf, signature);
+    }
+    mbedtls_platform_zeroize(key, sizeof(key));
+    hw_stats.hw_cycles += hw_cycles() - start;
+    hw_unlock();
+    if (status == NEON_OK) {
+        int ret = mbedtls_mpi_read_binary(r, signature, NEON_ECDSA_P256_BYTES);
+        if (ret == 0) {
+            ret = mbedtls_mpi_read_binary(s, &signature[NEON_ECDSA_P256_BYTES], NEON_ECDSA_P256_BYTES);
+        }
+        ++hw_stats.ecdsa_sign_hw;
+        return ret;
+    }
+    if (status != NEON_NOT_SUPPORTED) {
+        ++hw_stats.hw_errors;
+    }
+    ++hw_stats.ecdsa_sign_sw;
+    return NEON_TLS_HW_NOT_HANDLED;
+#else
+    (void)grp, (void)r, (void)s, (void)d, (void)buf, (void)blen;
+    return NEON_TLS_HW_NOT_HANDLED;
+#endif
+}
+
 /*==================================================================================================
 *                                        PRIVATE FUNCTIONS
 ==================================================================================================*/
@@ -465,3 +531,26 @@ static int hw_overlap(const void *a, const void *b, size_t size_bytes) {
 static int hw_below(size_t size_bytes, uint32_t minimum) {
     return size_bytes < (size_t)minimum;
 }
+
+#if defined(CONFIG_NEON_MDF_TLS_HW_AES_GCM)
+/* First use (lock held): open the engine. With CONFIG_NEON_MDF_TLS_HW_GCM_DMA the payload goes by DMA (in place when
+ * the record or packet lies in the DMA window, else through hw_gcm_stage); when the controller does not answer the
+ * engine keeps the AXI window path. */
+static void hw_gcm_open(void) {
+    if (hw_gcm_engine != HW_ENGINE_UNKNOWN) {
+        return;
+    }
+    hw_gcm_engine = neon_aes_gcm_init(&hw_gcm, NEON_AES_GCM_0) == NEON_OK ? HW_ENGINE_READY : HW_ENGINE_ABSENT;
+#if defined(CONFIG_NEON_MDF_TLS_HW_GCM_DMA)
+    if (hw_gcm_engine == HW_ENGINE_READY) {
+        neon_aes_gcm_config_t config = {.data_path = NEON_AES_GCM_DATA_DMA,
+                                        .dma_min_bytes = CONFIG_NEON_MDF_TLS_HW_GCM_DMA_MIN_BYTES};
+#if CONFIG_NEON_MDF_TLS_HW_GCM_DMA_STAGE_BYTES > 0
+        config.dma_buffer = hw_gcm_stage;
+        config.dma_buffer_bytes = sizeof(hw_gcm_stage);
+#endif
+        (void)neon_aes_gcm_set_config(&hw_gcm, &config);
+    }
+#endif
+}
+#endif

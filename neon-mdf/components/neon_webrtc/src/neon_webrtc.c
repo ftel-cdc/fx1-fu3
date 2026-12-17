@@ -25,6 +25,10 @@
 
 #include "dtls_srtp.h"
 #include "peer_connection.h"
+#include "sdkconfig.h"
+#if defined(CONFIG_NEON_MDF_TLS_HW_GCM_DMA)
+#include "aes_gcm/neon_aes_gcm.h"
+#endif
 
 /*==================================================================================================
 *                                        DEFINES AND MACROS
@@ -67,6 +71,11 @@ struct neon_webrtc_session_s {
 static neon_webrtc_t webrtc_session;
 static uint32_t webrtc_in_use;
 static neon_webrtc_stats_t webrtc_last_stats;
+#if defined(CONFIG_NEON_MDF_TLS_HW_GCM_DMA)
+/* Video RTP packets are built in the AES DMA window (libpeer patch 0010): SRTP protects them in place by DMA, without
+ * the staging copy of neon_tls_hw (FX1 camera Profile 1 from PDI profile1_crypto_1712). */
+static uint8_t webrtc_video_packet[CONFIG_MTU + 128] NEON_AES_GCM_DMA_BUFFER;
+#endif
 
 /*==================================================================================================
 *                                   PRIVATE FUNCTION PROTOTYPES
@@ -124,6 +133,9 @@ neon_status_t neon_webrtc_whip_start(neon_webrtc_t **session, const neon_webrtc_
         neon_webrtc_stop(s);
         return NEON_ERROR;
     }
+#if defined(CONFIG_NEON_MDF_TLS_HW_GCM_DMA)
+    (void)peer_connection_set_video_packet_buffer(s->pc, webrtc_video_packet, sizeof(webrtc_video_packet));
+#endif
     peer_connection_oniceconnectionstatechange(s->pc, webrtc_state_cb);
     peer_connection_set_video_frame_rate(s->pc, config->video_fps);
     neon_webrtc_port_set_raw(config->net); /* NULL: every datagram through lwIP */

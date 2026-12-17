@@ -54,7 +54,11 @@ fields in the ICE candidate parser (network input); 0005 `peer_connection_get_dt
 host address; 0007 seed the CTR_DRBG before the DTLS server's cookie key (libpeer used it unseeded with mbedTLS 3.x);
 0008 `peer_connection_set_video_timestamp()`: RTP timestamp of the next access unit (a live camera stamps its capture
 time instead of the fixed step); 0009 `peer_connection_send_video_nalu()`: one NAL unit whose bounds the caller knows,
-packetized without the byte-by-byte start-code scan (`neon_webrtc_send_video_nalus()`).
+packetized without the byte-by-byte start-code scan (`neon_webrtc_send_video_nalus()`); 0010
+`peer_connection_set_video_packet_buffer()`: the video RTP encoder builds its packets (and SRTP protects them in place)
+in a caller's buffer. With `CONFIG_NEON_MDF_TLS_HW_GCM_DMA` `neon_webrtc` puts that buffer in the AES DMA window
+(`.aes_dma`, FX1 camera Profile 1 from PDI `profile1_crypto_1712`), so the AES-GCM engine's DMA encrypts each packet in
+place.
 
 Raw UDP path (`neon_webrtc_config_t.net`): `port/neon_webrtc_libpeer_port.c` gives every datagram to an IPv4 peer a
 prebuilt Ethernet/IPv4/UDP header (IPv4 checksum computed, UDP checksum 0) and queues it with

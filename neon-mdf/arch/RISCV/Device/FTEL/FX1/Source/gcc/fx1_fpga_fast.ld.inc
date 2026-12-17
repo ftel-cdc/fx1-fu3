@@ -68,6 +68,86 @@
 #define FX1_FPGA_FAST_CAMERA_TEXT
 #endif
 
+/*
+ * Target FX1_FPGA_CAM_DDR (fx1_fpga_ddr.ld.S): cold code that executes in place from the DDR4 (18.9 cycles per
+ * instruction against 8.0 in the SYSRAM window): what a TLS/DTLS session runs only in its handshake (mbedTLS minus
+ * the record path: GCM, the cipher wrapper, SSL record layer stay warm; bignum_core and SHA-256 are in .fast; the
+ * ECDHE arithmetic bignum/ECP stays in .fast or, with FX1_FPGA_FAST_TLS_PK_IN_WINDOW, in the window), the
+ * TCP of lwIP (WHIP signaling, MQTT/HTTPS handshakes; UDP media and the tcpip thread stay warm), ICE/STUN/SDP/HTTP of
+ * libpeer (its agent stays warm: agent_send() carries every RTP packet), and the
+ * camera ISP SDK's one-time profile loading. Patterns that match nothing cost nothing.
+ */
+#define FX1_FPGA_DDR_COLD_FILES                                                \
+    *libneon_mdf_mbedtls.a:asn1*.c.obj                                         \
+    *libneon_mdf_mbedtls.a:base64.c.obj                                        \
+    *libneon_mdf_mbedtls.a:ecdh.c.obj                                          \
+    *libneon_mdf_mbedtls.a:ecdsa.c.obj                                         \
+    *libneon_mdf_mbedtls.a:hmac_drbg.c.obj                                     \
+    *libneon_mdf_mbedtls.a:ctr_drbg.c.obj                                      \
+    *libneon_mdf_mbedtls.a:entropy*.c.obj                                      \
+    *libneon_mdf_mbedtls.a:md.c.obj                                            \
+    *libneon_mdf_mbedtls.a:oid.c.obj                                           \
+    *libneon_mdf_mbedtls.a:pem.c.obj                                           \
+    *libneon_mdf_mbedtls.a:pk*.c.obj                                           \
+    *libneon_mdf_mbedtls.a:rsa*.c.obj                                          \
+    *libneon_mdf_mbedtls.a:sha1.c.obj                                          \
+    *libneon_mdf_mbedtls.a:sha512.c.obj                                        \
+    *libneon_mdf_mbedtls.a:ssl_ciphersuites.c.obj                              \
+    *libneon_mdf_mbedtls.a:ssl_cookie.c.obj                                    \
+    *libneon_mdf_mbedtls.a:ssl_tls12_*.c.obj                                   \
+    *libneon_mdf_mbedtls.a:ssl_tls13_*.c.obj                                   \
+    *libneon_mdf_mbedtls.a:x509*.c.obj                                         \
+    *libneon_mdf_lwip.a:tcp.c.obj                                              \
+    *libneon_mdf_lwip.a:tcp_in.c.obj                                           \
+    *libneon_mdf_lwip.a:tcp_out.c.obj                                          \
+    *libneon_mdf_lwip.a:dns.c.obj                                              \
+    *libneon_mdf_lwip.a:dhcp.c.obj                                             \
+    *libneon_mdf_libpeer.a:base64.c.obj                                        \
+    *libneon_mdf_libpeer.a:ice.c.obj                                           \
+    *libneon_mdf_libpeer.a:sdp.c.obj                                           \
+    *libneon_mdf_libpeer.a:stun.c.obj                                          \
+    *libneon_mdf_libpeer.a:utils.c.obj                                         \
+    *libneon_mdf_libpeer.a:*whip*.c.obj                                        \
+    *libneon_mdf_libpeer.a:http*.c.obj                                         \
+    *libisp_sdk.a:isp_bin.c.obj                                                \
+    *fx1_isp_iq_loader.c.obj                                                   \
+    *imx274_init.c.obj
+#define FX1_FPGA_DDR_COLD_TEXT                                                 \
+    *libneon_mdf_mbedtls.a:asn1*.c.obj(.text .text.*)                          \
+    *libneon_mdf_mbedtls.a:base64.c.obj(.text .text.*)                         \
+    *libneon_mdf_mbedtls.a:ecdh.c.obj(.text .text.*)                           \
+    *libneon_mdf_mbedtls.a:ecdsa.c.obj(.text .text.*)                          \
+    *libneon_mdf_mbedtls.a:hmac_drbg.c.obj(.text .text.*)                      \
+    *libneon_mdf_mbedtls.a:ctr_drbg.c.obj(.text .text.*)                       \
+    *libneon_mdf_mbedtls.a:entropy*.c.obj(.text .text.*)                       \
+    *libneon_mdf_mbedtls.a:md.c.obj(.text .text.*)                             \
+    *libneon_mdf_mbedtls.a:oid.c.obj(.text .text.*)                            \
+    *libneon_mdf_mbedtls.a:pem.c.obj(.text .text.*)                            \
+    *libneon_mdf_mbedtls.a:pk*.c.obj(.text .text.*)                            \
+    *libneon_mdf_mbedtls.a:rsa*.c.obj(.text .text.*)                           \
+    *libneon_mdf_mbedtls.a:sha1.c.obj(.text .text.*)                           \
+    *libneon_mdf_mbedtls.a:sha512.c.obj(.text .text.*)                         \
+    *libneon_mdf_mbedtls.a:ssl_ciphersuites.c.obj(.text .text.*)               \
+    *libneon_mdf_mbedtls.a:ssl_cookie.c.obj(.text .text.*)                     \
+    *libneon_mdf_mbedtls.a:ssl_tls12_*.c.obj(.text .text.*)                    \
+    *libneon_mdf_mbedtls.a:ssl_tls13_*.c.obj(.text .text.*)                    \
+    *libneon_mdf_mbedtls.a:x509*.c.obj(.text .text.*)                          \
+    *libneon_mdf_lwip.a:tcp.c.obj(.text .text.*)                               \
+    *libneon_mdf_lwip.a:tcp_in.c.obj(.text .text.*)                            \
+    *libneon_mdf_lwip.a:tcp_out.c.obj(.text .text.*)                           \
+    *libneon_mdf_lwip.a:dns.c.obj(.text .text.*)                               \
+    *libneon_mdf_lwip.a:dhcp.c.obj(.text .text.*)                              \
+    *libneon_mdf_libpeer.a:base64.c.obj(.text .text.*)                         \
+    *libneon_mdf_libpeer.a:ice.c.obj(.text .text.*)                            \
+    *libneon_mdf_libpeer.a:sdp.c.obj(.text .text.*)                            \
+    *libneon_mdf_libpeer.a:stun.c.obj(.text .text.*)                           \
+    *libneon_mdf_libpeer.a:utils.c.obj(.text .text.*)                          \
+    *libneon_mdf_libpeer.a:*whip*.c.obj(.text .text.*)                         \
+    *libneon_mdf_libpeer.a:http*.c.obj(.text .text.*)                          \
+    *libisp_sdk.a:isp_bin.c.obj(.text .text.*)                                 \
+    *fx1_isp_iq_loader.c.obj(.text .text.*)                                    \
+    *imx274_init.c.obj(.text .text.*)
+
 #define FX1_FPGA_FAST_FILES                                                    \
     *libneon_mdf_device_FX1.a:fx1_libc.c.obj                                   \
     FX1_FPGA_FAST_TLS_PK_FILES                                                 \

@@ -4,8 +4,9 @@
  * @details IMX274 -> FOX D-PHY/CSI-2 -> FOX ISP CH0 (IQ profile + AEC/AWB of FX1_ISP_FPGA_UART, I420 cropped to
  *          1920x1072 by the ISP, examples/NET_CAM_STREAM/Src/cam_isp.c) -> frame buffers in DDR4 -> SISLAB H.264
  *          (neon_video, completion interrupt, I P I P) -> h264enc_split (WA1 repair, in place) -> cam_whip (Annex-B
- *          access unit in SYSRAM) -> neon_webrtc (libpeer RTP RFC 6184, SRTP AEAD_AES_128_GCM on the AES-GCM
- *          engine, DTLS 1.2 + ICE) -> lwIP UDP -> FTEL MAC -> MediaMTX (WHIP, CONFIG_CAM_WEBRTC_WHIP_URL), where a
+ *          access unit in SYSRAM) -> neon_webrtc (libpeer RTP RFC 6184 built in the AES DMA window, SRTP
+ *          AEAD_AES_128_GCM on the AES-GCM engine, payload moved in place by its DMA from PDI profile1_crypto_1712,
+ *          DTLS 1.2 + ICE) -> raw UDP / lwIP -> FTEL MAC -> MediaMTX (WHIP, CONFIG_CAM_WEBRTC_WHIP_URL), where a
  *          browser watches http://<mediamtx>:8889/<path>.
  *          Start-up: camera owner (sensor, receiver, ISP takeover, IQ, 3A), static IPv4, encoder (reference area
  *          cleared at the background priority, about 1.6 s), WHIP offer/answer, ICE + DTLS-SRTP; then frames.
@@ -16,7 +17,8 @@
  *          stop on a UART key or after CONFIG_CAM_WEBRTC_SECONDS). Time base: the FU3 timer tick (1 kHz). The
  *          application returns to the resident firmware's prompt ("FX1 APP EXIT").
  *          DDR4 (fx1/fx1_platform_fpga_camera.h): reference frames 0x80000000, NAL areas 0x81000000 (two of 8 MiB),
- *          frame buffers 0x90000000 (4 MiB each), MAC rings 0xA0000000.
+ *          frame buffers 0x90000000 (4 MiB each), MAC rings 0xA0000000, AES DMA window 0xA1000000 (RTP packet, GCM
+ *          staging), image 0xB0000000 (target FX1_FPGA_CAM_DDR).
  */
 
 /*==================================================================================================
@@ -40,7 +42,7 @@
 #include <string.h>
 
 #if !defined(FX1_FPGA_PROFILE_CAMERA)
-#error "NET_CAM_WEBRTC runs on the FPGA camera image (cmake --preset FX1_FPGA_CAM_SYSRAM)"
+#error "NET_CAM_WEBRTC runs on the FPGA camera image (cmake --preset FX1_FPGA_CAM_DDR or FX1_FPGA_CAM_SYSRAM)"
 #endif
 #if !defined(CONFIG_CAM_STREAM_ISP_CROP_1072)
 #error "NET_CAM_WEBRTC encodes the ISP's 1920x1072 crop (CONFIG_CAM_STREAM_ISP_CROP_1072)"
@@ -408,6 +410,9 @@ static int stream_verdict(int result) {
     stream_log_value("SUMMARY AES-GCM engine encryptions", hw.gcm_encrypt_hw);
     stream_log_value("SUMMARY AES-GCM engine decryptions", hw.gcm_decrypt_hw);
     stream_log_value("SUMMARY software GCM calls", hw.gcm_sw);
+    stream_log_value("SUMMARY AES-GCM DMA in place (packet in the DMA window)", hw.gcm_dma_in_place);
+    stream_log_value("SUMMARY AES-GCM DMA through the staging buffer", hw.gcm_dma_staged);
+    stream_log_value("SUMMARY AES-GCM by the CPU (DMA path, short payload)", hw.gcm_dma_bypassed);
     stream_log_value("SUMMARY engine errors", hw.hw_errors);
     if (result == 0 && (whip.webrtc.frames_sent == 0U || hw.gcm_encrypt_hw == 0U || hw.hw_errors != 0U)) {
         result = (int)STREAM_FAIL_VERDICT;
@@ -831,6 +836,9 @@ static void stream_report(uint32_t seconds) {
     cam_log_field("gcm_hw_enc", hw.gcm_encrypt_hw);
     cam_log_field("gcm_hw_dec", hw.gcm_decrypt_hw);
     cam_log_field("gcm_sw", hw.gcm_sw);
+    cam_log_field("gcm_dma_inplace", hw.gcm_dma_in_place);
+    cam_log_field("gcm_dma_staged", hw.gcm_dma_staged);
+    cam_log_field("gcm_dma_cpu", hw.gcm_dma_bypassed);
     cam_log_field("hw_err", hw.hw_errors);
     /* CPU per task (permille of the interval) from the FreeRTOS run-time counters. */
     const uint32_t total = (uint32_t)((now - previous_time) >> STREAM_RUNTIME_SHIFT);

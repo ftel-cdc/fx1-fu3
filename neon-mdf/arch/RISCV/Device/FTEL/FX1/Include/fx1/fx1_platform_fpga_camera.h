@@ -66,7 +66,9 @@
  *   0x80000000  16 MiB  H.264 reference frames (3 coded 1920 x 1088 frames)
  *   0x81000000  16 MiB  H.264 NAL output (two 8 MiB areas, one per frame in flight)
  *   0x90000000  32 MiB  ISP frame buffers (I420, 4 MiB each)
- *   0xA0000000   1 MiB  Ethernet descriptor rings, buffers, RTP headers (.eth_dma) */
+ *   0xA0000000   1 MiB  Ethernet descriptor rings, buffers, RTP headers (.eth_dma)
+ *   0xA1000000  16 MiB  AES DMA staging window (.aes_dma, PDIs from profile1_crypto_1712)
+ *   0xB0000000 256 MiB  executable DDR4 (target FX1_FPGA_CAM_DDR, PDIs from profile1_crypto_1712) */
 #define FX1_FPGA_H264_REF_BASE FX1_U32(0x80000000)
 #define FX1_FPGA_H264_REF_SIZE FX1_U32(0x01000000)
 #define FX1_FPGA_H264_NAL_BASE FX1_U32(0x81000000)
@@ -79,6 +81,22 @@
  * linker puts .eth_dma here (NOLOAD, never cleared). */
 #define FX1_FPGA_ETH_DMA_BASE FX1_U32(0xA0000000)
 #define FX1_FPGA_ETH_DMA_SIZE FX1_U32(0x00100000)
+/* AES DMA staging window (PDIs from profile1_crypto_1712, fx1_v2_fpga d82c4f7 m_fpt_fx1_profile1_aes_dma.sv): the
+ * AXI manager of the AES DMA controller reaches only DDR4 addresses 0xA1xxxxxx and the AES FIFO; every other address
+ * is a DECERR. The linker puts .aes_dma here (NOLOAD, never cleared): AES-GCM driver bounce buffer and zero-copy
+ * buffers of the application (e.g. SRTP packets). */
+#define FX1_FPGA_AES_DMA_WINDOW_BASE FX1_U32(0xA1000000)
+#define FX1_FPGA_AES_DMA_WINDOW_SIZE FX1_U32(0x01000000)
+/* Executable DDR4 (PDIs from profile1_crypto_1712, fx1_v2_fpga e697a3e): the CVA6 fetches instructions from
+ * 0xB0000000..0xBFFFFFFF (no cache, like the SYSRAM window). Target FX1_FPGA_CAM_DDR links its image here; the
+ * resident firmware's `load ddr` / `run ddr` and the stage-2 loader both accept it. MON(+0x38) bit 0 reports DDR
+ * calibration. */
+#define FX1_FPGA_DDR_EXEC_BASE FX1_U32(0xB0000000)
+#define FX1_FPGA_DDR_EXEC_SIZE FX1_U32(0x10000000)
+/* Target FX1_FPGA_CAM_DDR (fx1_fpga_ddr.ld.S): load image in the first 128 MiB, as the FPGA team's DDR app linker
+ * (camera_bringup/fw/profile1_ddr_app.ld); the second 128 MiB stays free for the application. */
+#define FX1_FPGA_DDR_IMAGE_SIZE FX1_U32(0x08000000)
+#define FX1_FPGA_DDR_CALIBRATED_REG (FX1_FPGA_CAM_MON_BASE + FX1_U32(0x38))
 
 /* ---- camera and video peripherals (CFGBUS) -------------------------------- */
 #define FX1_FPGA_CSI_BASE FX1_U32(0x08100000)  /* FOX (FTEL) CSI-2 RX v1.2 (IP_VERSION 0x00010200)       */
@@ -96,6 +114,10 @@
 #define FX1_FPGA_AES_CSR_BASE FX1_U32(0x08600000)    /* AES-128-GCM CSR (APB)                    */
 #define FX1_FPGA_AES_DATA_BASE FX1_U32(0x08610000)   /* AXI: input +0x000, output +0x800         */
 #define FX1_FPGA_CHACHA_CSR_BASE FX1_U32(0x08620000) /* ChaCha20: ctrl, status, key, nonce, data */
+/* VLSIT DMA controller of the AES engine (profile1_crypto_1712 on): 2 channels, 2 request lines (0 = AES input,
+ * 1 = AES output), 32-bit AXI, bursts of at most 16 beats, interrupt not connected (polled). Older Profile 1 PDIs
+ * decode nothing here (an access traps): drivers use it only with CONFIG_NEON_MDF_DRIVER_AES_GCM_DMA. */
+#define FX1_FPGA_AES_DMA_CSR_BASE FX1_U32(0x08630000)
 #define FX1_FPGA_ECDSA_CSR_BASE FX1_U32(0x08640000)  /* ECDSA P-256, indirect buffer (APB)       */
 #define FX1_FPGA_SHA_CSR_BASE FX1_U32(0x08660000)    /* SHA-256 CSR (APB)                        */
 #define FX1_FPGA_SHA_DATA_BASE FX1_U32(0x08670000)   /* AXI: input +0x000, digest +0x800         */

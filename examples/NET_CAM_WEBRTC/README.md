@@ -40,20 +40,39 @@ ICE + DTLS-SRTP (the board is the DTLS server, ECDSA P-256 certificate made per 
   `CONFIG_CAM_WEBRTC_RAW_UDP` (default y) neon_webrtc gives every datagram to the peer (SRTP, STUN, DTLS) a prebuilt
   Ethernet/IPv4/UDP header (UDP checksum 0) and queues it with `neon_eth_transmit_segments()` under the lwIP core lock;
   lwIP sends what this path cannot (next-hop MAC unknown, TX ring full: counter `udp_lwip`).
+- SRTP by DMA (PDI `profile1_crypto_1712` on, `CONFIG_NEON_MDF_TLS_HW_GCM_DMA`): libpeer builds each video RTP packet
+  in a buffer of the AES DMA window (`.aes_dma`, DDR4 `0xA1000000`; libpeer patch 0010), so the AES-GCM engine's DMA
+  encrypts it in place; payloads under 64 bytes go through the CPU data window (STAT `gcm_dma_inplace`,
+  `gcm_dma_staged`, `gcm_dma_cpu`).
 - Back-pressure: two NAL areas. `cam_enc` waits for a free one; `cam_whip` frees an area as soon as the access unit is
   copied, so the encoder codes the next frame while the previous one is being encrypted and sent. When the sender is
   slower than the encoder, frames are skipped at the ISP (newest frame wins), never queued.
 - The largest NAL unit (the slice) is copied from the uncached DDR4 with aligned 32-bit loads and stores: the units
   start at a 0..3 byte pad chosen so that the slice's destination has its source's alignment.
 
-## Memory (target `FX1_FPGA_CAM_SYSRAM`)
+## Memory, target `FX1_FPGA_CAM_DDR` (default, PDI `profile1_crypto_1712` on)
+
+The image (322 KiB) lies in the executable DDR4 at `0xB0000000` (`Source/gcc/fx1_fpga_ddr.ld.S`):
+
+| Region | Used | Content |
+|---|---|---|
+| DDR4 `0xB0000000` (image) | 321832 B | load image; in place: entry, cold code (~77 KB: mbedTLS handshake and X.509, lwIP TCP, STUN/SDP/ICE, ISP tuning-package decoder, `main`) |
+| EXEC window `0xC0000000` (200 KiB) | 134924 B | warm `.text`, copied at start-up |
+| ISRAM `.fast` (48 KiB) | 46800 B | as below |
+| SYSRAM | 1.6 MiB | `.rodata`/`.data` (copied), `.bss` |
+| DDR4 `0xA1000000` `.aes_dma` | 19904 B | video RTP packet (1428 B), GCM staging buffer (18432 B) |
+
+The trims below stay (the image loads faster), but nothing is near a limit any more. PDI `profile1_crypto_1512` has
+neither DDR execution nor the AES DMA: use `FX1_FPGA_CAM_SYSRAM` with `CONFIG_NEON_MDF_DRIVER_AES_GCM_DMA` off there.
+
+## Memory, target `FX1_FPGA_CAM_SYSRAM`
 
 The image (about 312 KiB) is larger than the monitor's 200 KiB window and holds more code than the two executable
 memories take together with the stock configuration, so the build trims what WebRTC does not use:
 
 | Region | Used | Content |
 |---|---|---|
-| EXEC window `0xC0000000` (200 KiB) | 201228 B | `.text` |
+| EXEC window `0xC0000000` (200 KiB) | 203020 B | `.text` |
 | ISRAM `.fast` (48 KiB) | 46800 B | camera owner, ISP backend/statistics, `libisp_3a`, Ethernet TX path, mbedTLS `bignum_core` + SHA-256, `memcpy` |
 | SYSRAM image above the window | 116784 B | `.rodata` (tuning binaries 29 KiB), `.data`, `.fast` load image |
 | SYSRAM `.bss` | 1.6 MiB | FreeRTOS heap 512 KiB, access unit 512 KiB, lwIP heap 64 KiB, ISP workspace |
@@ -82,9 +101,9 @@ and `webrtcHandshakeTimeout: 30s` (ECC in software, from the window). Default WH
 . scripts/env/env.sh
 git -C neon_mdf submodule update --init neon-mdf/components/neon_webrtc/third_party/libpeer
 cd neon_mdf/examples/NET_CAM_WEBRTC
-cmake --preset FX1_FPGA_CAM_SYSRAM
-cmake --build build/FX1_FPGA_CAM_SYSRAM
-cmake --build build/FX1_FPGA_CAM_SYSRAM --target run-fpga   # board shared: ask before loading
+cmake --preset FX1_FPGA_CAM_DDR                            # PDI profile1_crypto_1712 on; FX1_FPGA_CAM_SYSRAM otherwise
+cmake --build build/FX1_FPGA_CAM_DDR
+cmake --build build/FX1_FPGA_CAM_DDR --target run-fpga      # board shared: ask before loading
 ```
 
 `run-fpga` loads through the camera monitor and the stage-2 loader (about 30 s at 11 KiB/s), then sends the stop key
@@ -143,7 +162,7 @@ NET_CAM_WEBRTC/
 
 Reused: `examples/NET_CAM_STREAM` (camera owner, console ring), `examples/FX1_ISP_FPGA_UART` (3A, IQ profile),
 `examples/FX1_MIPI_ISP_UART/src/imx274_init.c`, `components/driver/video` (`neon_video`, `h264enc_split`),
-`components/neon_webrtc` (libpeer + patches 0001..0008), `components/neon_tls` (DTLS, SRTP, AES-GCM engine hooks),
+`components/neon_webrtc` (libpeer + patches 0001..0010), `components/neon_tls` (DTLS, SRTP, AES-GCM engine hooks),
 `components/neon_net` (lwIP, tcpip thread).
 
 ## Status
@@ -191,3 +210,13 @@ error (232 frames in 20 s). With camera-sized pictures (about 48 KB, 38 packets)
 Expected limits from the earlier board runs: encoder about 10 frames/s at 1920x1072;
 each RTP packet costs one AES-GCM engine call (about 8.8 Mbit/s for 4 KiB on `FX1_CRYPTO_TEST`) plus lwIP from
 the window, so the bit rate (QP) sets the CPU load: start at QP 32 and read `cpu_idle`, `send_ms`, `fps_x10`.
+
+**PDI `profile1_crypto_1712`, target `FX1_FPGA_CAM_DDR`, camera, 2026-12-17 14:02, QP 32, 120 s: PASS.** Image loaded
+at `0xB0000000` in 28.6 s; WHIP 201 after 3.8 s, connected after 6.8 s; 967 frames encoded and sent (about 9.8
+frames/s, encoder bound: 102 ms per picture), 41.5 MB, 34 494 SRTP packets (350/s, 3.5 Mbit/s), 157 SRTCP in, 0
+authentication failures; AES-GCM: 34 495 engine encryptions, 33 487 of them by DMA in place, 0 staged, 1166 short ones
+by the CPU, `gcm_sw=0`, `hw_err=0`. Per packet 1.9 ms in total, 0.30 ms AES-GCM (1.52 ms before), 0.62 ms UDP; CPU idle
+6-13 %, `cam_whip` 62-70 %. CSI 0 CRC/ECC errors, ISP 0 drops: the camera no longer stalls after the application's
+sensor restart (the PDI's CSI-to-ISP frame guard). MediaMTX: H264 track published, no RTP loss warning (no RTSP
+read-back this time).
+

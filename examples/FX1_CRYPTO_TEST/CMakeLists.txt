@@ -6,8 +6,11 @@ project(fx1_crypto_test C ASM)
 # the Neon drivers aes_gcm, chacha20, sha and ecdsa. FreeRTOS (FU3 timer tick, PLIC sources 3/7/8/9).
 get_filename_component(NEON_MDF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../neon-mdf" ABSOLUTE)
 include(${NEON_MDF_PATH}/tools/cmake/project.cmake)
-if(NOT NEON_MDF_TARGET STREQUAL "FX1_FPGA_CAM")
-  message(FATAL_ERROR "FX1_CRYPTO_TEST runs on the FPGA camera image Profile 1 (cmake --preset FX1_FPGA_CAM)")
+# FX1_FPGA_CAM: image in the monitor's window; FX1_FPGA_CAM_DDR (PDI profile1_crypto_1712 on): image in the DDR4
+# through the stage-2 loader, which also checks execution from the DDR4.
+if(NOT NEON_MDF_TARGET MATCHES "^FX1_FPGA_CAM(_DDR)?$")
+  message(FATAL_ERROR "FX1_CRYPTO_TEST runs on the FPGA camera image Profile 1 (cmake --preset FX1_FPGA_CAM or "
+                      "FX1_FPGA_CAM_DDR)")
 endif()
 include(${NEON_MDF_PATH}/cmake/freertos.cmake)
 neon_mdf_add_freertos(${NEON_MDF_TARGET} ${CMAKE_CURRENT_SOURCE_DIR}/Inc)
@@ -37,9 +40,13 @@ target_link_libraries(fx1_crypto_test PRIVATE neon_mdf_mbedtls neon_mdf::freerto
 target_compile_options(fx1_crypto_test PRIVATE -Wall -Wextra)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+if(NEON_MDF_TARGET STREQUAL "FX1_FPGA_CAM_DDR")
+  set(_crypto_loader --loader $<TARGET_FILE:fx1_fpga_loader>)
+  set(_crypto_loader_target fx1_fpga_loader)
+endif()
 add_custom_target(run-fpga
   COMMAND ${Python3_EXECUTABLE} ${NEON_MDF_PATH}/tools/fx1_fpga/fx1_fpga_uart.py
     --log ${CMAKE_CURRENT_BINARY_DIR}/fpga/console.log
-    run $<TARGET_FILE:fx1_crypto_test> --until "FX1 APP EXIT" --timeout-s 300
-  DEPENDS fx1_crypto_test
+    run $<TARGET_FILE:fx1_crypto_test> ${_crypto_loader} --until "FX1 APP EXIT" --timeout-s 300
+  DEPENDS fx1_crypto_test ${_crypto_loader_target}
   USES_TERMINAL VERBATIM)

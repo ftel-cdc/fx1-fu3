@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Thu, 17 Dec 2026 15:00:00 +0700
+Subject: [PATCH] Neon: external packet buffer of the video RTP encoder (SRTP
+ in place where the AES DMA reaches it)
+
+---
+ src/peer_connection.c | 9 +++++++++
+ src/peer_connection.h | 8 ++++++++
+ src/rtp.c             | 5 +++++
+ src/rtp.h             | 6 +++++-
+ 4 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/src/peer_connection.c b/src/peer_connection.c
+index 0fb8c99..5131604 100644
+--- a/src/peer_connection.c
++++ b/src/peer_connection.c
+@@ -236,6 +236,15 @@ int peer_connection_send_video_nalu(PeerConnection* pc, const uint8_t* nalu, siz
+   return rtp_encoder_encode_h264_nalu(&pc->vrtp_encoder, nalu, len);
+ }
+ 
++/* Neon: video packets built (and SRTP-protected in place) in an external buffer, e.g. one a crypto DMA reaches. */
++int peer_connection_set_video_packet_buffer(PeerConnection* pc, uint8_t* buffer, size_t size) {
++  if (pc == NULL || (buffer != NULL && size < sizeof(pc->vrtp_encoder.storage))) {
++    return -1;
++  }
++  rtp_encoder_set_buffer(&pc->vrtp_encoder, buffer);
++  return 0;
++}
++
+ /* Neon: a live source stamps each access unit with its capture time instead of the fixed step. */
+ void peer_connection_set_video_timestamp(PeerConnection* pc, uint32_t timestamp) {
+   if (pc != NULL) {
+diff --git a/src/peer_connection.h b/src/peer_connection.h
+index 6a12cba..a5df035 100644
+--- a/src/peer_connection.h
++++ b/src/peer_connection.h
+@@ -122,6 +122,14 @@ int peer_connection_send_video(PeerConnection* pc, const uint8_t* packet, size_t
+  */
+ void peer_connection_set_video_frame_rate(PeerConnection* pc, uint32_t frames_per_second);
+ 
++/**
++ * @brief Neon: build the video RTP packets (and protect them in place) in buffer instead of the encoder's own
++ *        storage, e.g. memory a crypto DMA reaches. NULL: back to the storage.
++ * @param size Bytes of buffer: at least CONFIG_MTU + 128 (packet, SRTP tag).
++ * @return 0, or -1 when pc is NULL or buffer is too small.
++ */
++int peer_connection_set_video_packet_buffer(PeerConnection* pc, uint8_t* buffer, size_t size);
++
+ /**
+  * @brief Neon: RTP timestamp (90 kHz) of the next video access unit given to peer_connection_send_video().
+  */
+diff --git a/src/rtp.c b/src/rtp.c
+index 8d9fe2a..b159f88 100644
+--- a/src/rtp.c
++++ b/src/rtp.c
+@@ -184,6 +184,7 @@ static int rtp_encoder_encode_generic(RtpEncoder* rtp_encoder, uint8_t* buf, siz
+ }
+ 
+ void rtp_encoder_init(RtpEncoder* rtp_encoder, MediaCodec codec, RtpOnPacket on_packet, void* user_data) {
++  rtp_encoder->buf = rtp_encoder->storage;
+   rtp_encoder->on_packet = on_packet;
+   rtp_encoder->user_data = user_data;
+   rtp_encoder->timestamp = 0;
+@@ -223,6 +224,10 @@ int rtp_encoder_encode(RtpEncoder* rtp_encoder, const uint8_t* buf, size_t size)
+   return rtp_encoder->encode_func(rtp_encoder, (uint8_t*)buf, size);
+ }
+ 
++void rtp_encoder_set_buffer(RtpEncoder* rtp_encoder, uint8_t* buffer) {
++  rtp_encoder->buf = buffer != NULL ? buffer : rtp_encoder->storage;
++}
++
+ static const uint32_t nalu_start_4bytecode = 0x01000000;
+ static int rtp_decode_h264_stap_a(RtpDecoder* rtp_decoder,
+                                   uint8_t* buf,
+diff --git a/src/rtp.h b/src/rtp.h
+index a1a4dcb..ab9314e 100644
+--- a/src/rtp.h
++++ b/src/rtp.h
+@@ -90,7 +90,8 @@ struct RtpEncoder {
+   uint32_t ssrc;
+   uint32_t timestamp;
+   uint32_t timestamp_increment;
+-  uint8_t buf[CONFIG_MTU + 128];
++  uint8_t* buf; /* Neon: packet under construction: storage, or a buffer given with rtp_encoder_set_buffer() */
++  uint8_t storage[CONFIG_MTU + 128];
+ };
+ 
+ int rtp_packet_validate(uint8_t* packet, size_t size);
+@@ -99,6 +100,9 @@ void rtp_encoder_init(RtpEncoder* rtp_encoder, MediaCodec codec, RtpOnPacket on_
+ 
+ int rtp_encoder_encode(RtpEncoder* rtp_encoder, const uint8_t* data, size_t size);
+ 
++/* Neon: build packets in buffer (at least CONFIG_MTU + 128 bytes), NULL: the encoder's own storage. */
++void rtp_encoder_set_buffer(RtpEncoder* rtp_encoder, uint8_t* buffer);
++
+ /* Neon: one H.264 NAL unit (no start code), no start-code scan. */
+ int rtp_encoder_encode_h264_nalu(RtpEncoder* rtp_encoder, const uint8_t* nalu, size_t size);
+ 

@@ -32,6 +32,9 @@ MEMORY
 #if defined(FX1_FPGA_ETH_DMA_BASE)
     ETHDMA (rw) : ORIGIN = FX1_FPGA_ETH_DMA_BASE, LENGTH = FX1_FPGA_ETH_DMA_SIZE
 #endif
+#if defined(FX1_FPGA_AES_DMA_WINDOW_BASE)
+    AESDMA (rw) : ORIGIN = FX1_FPGA_AES_DMA_WINDOW_BASE, LENGTH = FX1_FPGA_AES_DMA_WINDOW_SIZE
+#endif
 }
 
 SECTIONS
@@ -77,6 +80,17 @@ SECTIONS
     } > ETHDMA
 #else
     } > SYSRAM
+#endif
+
+#if defined(FX1_FPGA_AES_DMA_WINDOW_BASE)
+    /* Buffers the AES DMA reaches (camera Profile 1, fx1_platform_fpga_camera.h): tagged
+     * section(".aes_dma"), NOLOAD, never cleared. */
+    .aes_dma (NOLOAD) : ALIGN(64) {
+        __aes_dma_start = .;
+        KEEP(*(.aes_dma .aes_dma.*))
+        . = ALIGN(64);
+        __aes_dma_end = .;
+    } > AESDMA
 #endif
 
     /* The whole application DSRAM window is stack (sole section there): main,

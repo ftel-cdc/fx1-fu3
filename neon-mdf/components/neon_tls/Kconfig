@@ -77,6 +77,34 @@ config NEON_MDF_TLS_HW_GCM_MIN_BYTES
     help
         Shorter messages stay in software (0: every message uses the engine).
 
+config NEON_MDF_TLS_HW_GCM_DMA
+    bool "AES-GCM payload by the engine's DMA controller"
+    default y
+    depends on NEON_MDF_TLS_HW_AES_GCM && NEON_MDF_DRIVER_AES_GCM_DMA
+    help
+        The engine opens with data path NEON_AES_GCM_DATA_DMA: records and
+        SRTP packets inside the DMA window (section .aes_dma) are moved in
+        place, others through a staging buffer in that window. PDI
+        profile1_crypto_1712 and later only.
+
+config NEON_MDF_TLS_HW_GCM_DMA_MIN_BYTES
+    int "Smallest AES-GCM payload moved by the DMA"
+    default 64
+    depends on NEON_MDF_TLS_HW_GCM_DMA
+    help
+        Shorter payloads go through the CPU data window (register set-up of
+        the two DMA channels costs about as much as a few words).
+
+config NEON_MDF_TLS_HW_GCM_DMA_STAGE_BYTES
+    int "AES-GCM DMA staging buffer (bytes, in the DMA window)"
+    default 18432
+    range 0 16777216
+    depends on NEON_MDF_TLS_HW_GCM_DMA
+    help
+        Payloads outside the DMA window up to this size are copied into
+        it (TLS records: 16 KiB + overhead). 0: only buffers already in the
+        window use the DMA.
+
 config NEON_MDF_TLS_HW_CHACHA20
     bool "ChaCha20 keystream on the ChaCha20 engine"
     default y
@@ -100,15 +128,17 @@ config NEON_MDF_TLS_HW_SHA256_MIN_BYTES
     depends on NEON_MDF_TLS_HW_SHA256
 
 config NEON_MDF_TLS_HW_ECDSA
-    bool "ECDSA P-256 verification on the signature engine (when it takes a digest)"
+    bool "ECDSA P-256 signature and verification on the signature engine (when it takes a digest)"
     default y
     select NEON_MDF_DRIVER_ECDSA
     help
-        mbedtls_ecdsa_verify() of a 32-byte hash on P-256 (server key
-        exchange, certificates). Used only when the engine signs the given
-        digest (neon_ecdsa_get_input_kind() == NEON_ECDSA_INPUT_DIGEST); the
-        current IP re-hashes its input, so verification stays in software and
-        the statistics count it as such.
+        mbedtls_ecdsa_sign*() and mbedtls_ecdsa_verify() of a 32-byte hash
+        on P-256 (key exchange signatures, certificates, DTLS of WebRTC).
+        Used only when the engine takes the digest
+        (neon_ecdsa_get_input_kind() == NEON_ECDSA_INPUT_DIGEST: PDI
+        profile1_crypto_1712 on, CONFIG_NEON_MDF_DRIVER_ECDSA_DIGEST_INPUT);
+        otherwise both stay in software and the statistics count them as
+        such. Signatures use the engine's deterministic nonce (RFC 6979).
 
 endif
 

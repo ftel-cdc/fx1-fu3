@@ -45,6 +45,15 @@ elseif(NEON_MDF_TARGET STREQUAL "FX1_FPGA_CAM_SYSRAM")
   set(_fx1_march rv32imc_zicsr_zifencei)
   set(_fx1_mabi ilp32)
   set(_fx1_extra_flags -msave-restore)
+elseif(NEON_MDF_TARGET STREQUAL "FX1_FPGA_CAM_DDR")
+  # Camera image Profile 1 from PDI profile1_crypto_1712 on: the CVA6 also executes from the DDR4 0xB0000000..
+  # (fx1_fpga_ddr.ld.S): image there, warm code copied into the 200 KiB window, cold code in place, .rodata/.data
+  # copied into the SYSRAM; stage-2 loader. No 200 KiB limit on the image.
+  set(_fx1_platform_defs FX1_PLATFORM_FPGA FX1_FPGA_PROFILE_CAMERA FX1_FPGA_IMAGE_DDR)
+  set(_fx1_linker_source "${_fx1_root}/Source/gcc/fx1_fpga_ddr.ld.S")
+  set(_fx1_march rv32imc_zicsr_zifencei)
+  set(_fx1_mabi ilp32)
+  set(_fx1_extra_flags -msave-restore)
 elseif(NEON_MDF_TARGET STREQUAL "FX1_FPGA_SYSRAM")
   set(_fx1_platform_defs FX1_PLATFORM_FPGA FX1_FPGA_IMAGE_SYSRAM)
   set(_fx1_linker_source "${_fx1_root}/Source/gcc/fx1_fpga_sysram.ld.S")
@@ -76,7 +85,7 @@ endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${_fx1_linker_source}" "${_fx1_root}/Include/fx1/fx1_memory_map.h"
   "${_fx1_root}/Include/fx1/fx1_platform_fpga.h" "${_fx1_root}/Include/fx1/fx1_platform_fpga_camera.h"
-  "${_fx1_root}/Source/gcc/fx1_fpga_fast.ld.inc")
+  "${_fx1_root}/Source/gcc/fx1_fpga_fast.ld.inc" "${_fx1_root}/Source/gcc/fx1_fpga_ddr.ld.S")
 add_library(neon_mdf_device_FX1 STATIC
   "${_fx1_root}/Source/gcc/startup_FX1.S"
   "${_fx1_root}/Source/fx1_fw.c" "${_fx1_root}/Source/fx1_libc.c"

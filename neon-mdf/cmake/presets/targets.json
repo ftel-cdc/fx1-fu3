@@ -102,6 +102,18 @@
       }
     },
     {
+      "name": "FX1_FPGA_CAM_DDR",
+      "displayName": "FX1 FPGA camera image Profile 1 from profile1_crypto_1712, image in DDR4 0xB0000000 (warm code in the window, stage-2 loader)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/FX1_FPGA_CAM_DDR",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${fileDir}/../toolchain/fx1.cmake",
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "NEON_MDF_TARGET": "FX1_FPGA_CAM_DDR",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
       "name": "FX1_FPGA_SYSRAM",
       "displayName": "FX1 FPGA, image in SYSRAM (stage-2 loader; needs a PDI that executes from SYSRAM)",
       "generator": "Ninja",
@@ -150,6 +162,10 @@
     {
       "name": "FX1_FPGA_CAM_SYSRAM",
       "configurePreset": "FX1_FPGA_CAM_SYSRAM"
+    },
+    {
+      "name": "FX1_FPGA_CAM_DDR",
+      "configurePreset": "FX1_FPGA_CAM_DDR"
     }
   ]
 }

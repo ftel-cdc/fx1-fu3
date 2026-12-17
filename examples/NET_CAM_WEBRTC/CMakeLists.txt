@@ -10,11 +10,14 @@ get_filename_component(NEON_MDF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../neon-mdf
 # (Source/gcc/fx1_fpga_fast.ld.inc).
 set(NEON_MDF_FX1_LINKER_DEFINES FX1_FPGA_FAST_TLS_PK_IN_WINDOW)
 include(${NEON_MDF_PATH}/tools/cmake/project.cmake)
-# Camera owner + WebRTC + mbedTLS DTLS + lwIP + H.264 is larger than the monitor's 200 KiB window: target
-# FX1_FPGA_CAM_SYSRAM keeps .text there (and .fast in the ISRAM) and loads the rest above it through the
-# stage-2 loader.
-if(NOT NEON_MDF_TARGET STREQUAL "FX1_FPGA_CAM_SYSRAM")
-  message(FATAL_ERROR "NET_CAM_WEBRTC runs on the FPGA camera image Profile 1: cmake --preset FX1_FPGA_CAM_SYSRAM")
+# Camera owner + WebRTC + mbedTLS DTLS + lwIP + H.264 is larger than the monitor's 200 KiB window. Targets (both
+# through the stage-2 loader):
+#   FX1_FPGA_CAM_DDR (default, PDI profile1_crypto_1712 on): image in the executable DDR4, the handshake-only code
+#     (mbedTLS handshake, TCP, ICE/SDP) runs there, the steady state stays in the window and the ISRAM;
+#   FX1_FPGA_CAM_SYSRAM: .text in the window (full: needs the trimmed sdkconfig), the rest above it in the SYSRAM;
+#     PDI profile1_crypto_1512 needs CONFIG_NEON_MDF_DRIVER_AES_GCM_DMA off (no AES DMA controller there).
+if(NOT NEON_MDF_TARGET MATCHES "^FX1_FPGA_CAM_(DDR|SYSRAM)$")
+  message(FATAL_ERROR "NET_CAM_WEBRTC runs on the FPGA camera image Profile 1: cmake --preset FX1_FPGA_CAM_DDR")
 endif()
 include(${CMAKE_BINARY_DIR}/config/sdkconfig.cmake)
 if(CONFIG_NEON_MDF_NET_NO_SYS)

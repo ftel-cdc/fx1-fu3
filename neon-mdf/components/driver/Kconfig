@@ -130,8 +130,20 @@ config NEON_MDF_DRIVER_AES_GCM
     help
         VLSIT AES-GCM accelerator as integrated in the FX1 FPGA camera
         Profile 1: AES-128-GCM one-shot encrypt and authenticated decrypt
-        through the CPU data window (no DMA), polled or interrupt driven.
+        through the CPU data window, the APB data registers or (option
+        below) the DMA controller, polled or interrupt driven.
         Other FX1 images have no AES-GCM engine (init: NEON_NOT_SUPPORTED).
+
+config NEON_MDF_DRIVER_AES_GCM_DMA
+    bool "AES-GCM payload by the DMA controller (PDI profile1_crypto_1712 and later)"
+    depends on NEON_MDF_DRIVER_AES_GCM
+    default y
+    help
+        Data path NEON_AES_GCM_DATA_DMA: the VLSIT DMA controller of the
+        AES engine (0x08630000) moves the payload between the staging
+        window 0xA1000000 (section .aes_dma) and the engine FIFOs. PDI
+        profile1_crypto_1512 has no such controller (an access traps):
+        turn this off for it; the AXI and PIO paths stay.
 
 config NEON_MDF_DRIVER_CHACHA20
     bool "Compile the ChaCha20 accelerator driver (chacha20/neon_chacha20.h, FX1)"
@@ -156,6 +168,21 @@ config NEON_MDF_DRIVER_ECDSA
         VLSIT digital signature IP as integrated in the FX1 FPGA camera
         Profile 1 (ECDSA P-256, digest supplied by software, deterministic
         nonce): sign and verify, polled or interrupt driven.
+
+config NEON_MDF_DRIVER_ECDSA_DIGEST_INPUT
+    bool "ECDSA engine takes the 32-byte digest (needs the dsig prehash RTL fix)"
+    depends on NEON_MDF_DRIVER_ECDSA
+    default n
+    help
+        y: the engine signs/verifies e = the 32-byte input (SHA-256 computed
+        by the CPU or the SHA engine), the driver reports
+        NEON_ECDSA_INPUT_DIGEST and TLS/X.509 hooks use it.
+        n (default): the engine computes e = SHA-256(input) again even in the
+        prehash form (NEON_ECDSA_INPUT_MESSAGE). FX1_CRYPTO_TEST known
+        answers on the board: PDI profile1_crypto_1512 (2026-12-16) and
+        profile1_crypto_1712 (2026-12-17) both re-hash; the IP repository
+        fx1-ip/digital/digital_signature has no change since 2026-12-09.
+        The engine's VERSION register (0x00010000) does not tell them apart.
 
 endmenu
 

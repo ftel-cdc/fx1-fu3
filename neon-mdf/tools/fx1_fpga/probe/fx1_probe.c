@@ -11,7 +11,10 @@
  * outside the window); fetch/load speed; FU3 timer (register dump, counting
  * direction, period, interrupt on MTIP, ack); FU3 PLIC (register dump,
  * priority width, Ethernet MAC interrupt injected with ETH_INT_INJ, claim ID 6
- * on MEIP, complete).
+ * on MEIP, complete). Camera Profile 1 PDIs (AES CSR present): DDR4 execution
+ * at 0xB0000000, fetch/load/store/copy speed of ISRAM, SYSRAM and DDR4, AES /
+ * AES DMA / ECDSA register dumps and one 4 KiB DMA copy inside 0xA1000000
+ * (profile1_crypto_1712 on).
  *
  * Build: tools/fx1_fpga/probe/build.sh; run: fx1_fpga_uart.py run fx1_probe.elf.
  */
@@ -543,12 +546,135 @@ static void probe_plic(void)
     REG(PLIC_BASE + PLIC_PRIORITY(ETH_IRQ_ID)) = 0u;
 }
 
+/* Word loads or stores of 4 KiB at address (sequential), in CPU cycles; 0 when the address faults. */
+static uint32_t __attribute__((noinline)) access4k_cycles(uint32_t address, int store)
+{
+    uint32_t dummy;
+    if (probe_try_load(address, &dummy) != 0u) return 0u;
+    volatile uint32_t *p = (volatile uint32_t *)(uintptr_t)address;
+    uint32_t sum = 0u;
+    uint32_t start = cycles();
+    if (store) {
+        for (uint32_t i = 0; i < 1024u; ++i) p[i] = i;
+    } else {
+        for (uint32_t i = 0; i < 1024u; ++i) sum += p[i];
+    }
+    (void)sum;
+    return cycles() - start;
+}
+
+/* Word copy of 4 KiB, in CPU cycles. */
+static uint32_t __attribute__((noinline)) copy4k_cycles(uint32_t to, uint32_t from)
+{
+    volatile uint32_t *d = (volatile uint32_t *)(uintptr_t)to;
+    const volatile uint32_t *s = (const volatile uint32_t *)(uintptr_t)from;
+    uint32_t start = cycles();
+    for (uint32_t i = 0; i < 1024u; ++i) d[i] = s[i];
+    return cycles() - start;
+}
+
+/*
+ * Profile 1 PDIs from profile1_crypto_1712 on (fx1_v2_fpga e697a3e, d82c4f7): the CPU executes from the DDR4
+ * window 0xB0000000..0xBFFFFFFF; the AES-GCM engine has a VLSIT DMA controller at 0x08630000 whose AXI
+ * manager reaches only the DDR4 0xA1000000..0xA1FFFFFF and the AES FIFO (0x08610000 write, 0x08610800 read).
+ */
+#define P1_AES_CSR 0x08600000u
+#define P1_DMA_CSR 0x08630000u
+#define P1_ECDSA_CSR 0x08640000u
+#define P1_DDR_EXEC 0xB0000000u
+#define P1_DDR_DATA 0xB8000000u
+#define P1_DMA_WINDOW 0xA1000000u
+#define P1_DDR_CALIBRATED 0x08201038u
+#define DMA_C_CTRL(ch) (0x100u + 0x80u * (ch))
+#define DMA_C_CFG(ch) (0x104u + 0x80u * (ch))
+#define DMA_C_S_LO(ch) (0x10Cu + 0x80u * (ch))
+#define DMA_C_D_LO(ch) (0x114u + 0x80u * (ch))
+#define DMA_C_LEN(ch) (0x11Cu + 0x80u * (ch))
+#define DMA_C_STS(ch) (0x134u + 0x80u * (ch))
+#define DMA_IRQ_CH 0x24u
+
+static void probe_profile1(void)
+{
+    if (!probe_present("aes_csr", P1_AES_CSR)) return;
+    (void)probe_present("ddr_calibrated", P1_DDR_CALIBRATED);
+    dump("aes", P1_AES_CSR, 0xA8u / 4u, 0xA0u); /* skip PIO_DOUT (a read pops the output FIFO) */
+    if (probe_present("aes_dma", P1_DMA_CSR)) {
+        dump("aes_dma", P1_DMA_CSR, 0x28u / 4u, 0xFFFFFFFFu);
+        dump("aes_dma_ch0", P1_DMA_CSR + 0x100u, 0x40u / 4u, 0xFFFFFFFFu);
+        dump("aes_dma_ch1", P1_DMA_CSR + 0x180u, 0x40u / 4u, 0xFFFFFFFFu);
+    }
+    dump("ecdsa", P1_ECDSA_CSR, 0x20u / 4u, 0xFFFFFFFFu);
+
+    const uint32_t ddr_exec_cause = try_exec("ddr_b0000000", P1_DDR_EXEC + 0x1000u, -1);
+    try_exec("ddr_bfff0000", 0xBFFF0000u, -1);
+    try_exec("ddr_a1000000", P1_DMA_WINDOW, -1);
+    uint32_t dummy;
+    if (ddr_exec_cause == 0u) {
+        const uint32_t *src = (const uint32_t *)(uintptr_t)&spin_loop;
+        volatile uint32_t *dst = (volatile uint32_t *)(uintptr_t)(P1_DDR_EXEC + 0x1000u);
+        for (uint32_t i = 0; i < 256u; ++i) dst[i] = src[i];
+        __asm__ volatile("fence iorw, iorw; fence.i" ::: "memory");
+        uint32_t (*ddr_spin)(uint32_t) = (uint32_t (*)(uint32_t))(uintptr_t)(P1_DDR_EXEC + 0x1000u);
+        line_dec("spin64x100_cycles_ddr", ddr_spin(100u));
+    }
+    line_dec("spin64x100_cycles_sysram_again", spin_loop(100u));
+
+    static const uint32_t targets[] = {SYSRAM_BASE + 0x00200000u, P1_DDR_DATA, P1_DMA_WINDOW + 0x00100000u,
+                                       ISRAM_BASE + 0x0000C000u};
+    static const char *const load_names[] = {"load4k_cycles_sysram", "load4k_cycles_ddr_b8", "load4k_cycles_ddr_a1",
+                                             "load4k_cycles_isram"};
+    static const char *const store_names[] = {"store4k_cycles_sysram", "store4k_cycles_ddr_b8",
+                                              "store4k_cycles_ddr_a1", "store4k_cycles_isram"};
+    for (uint32_t t = 0; t < 3u; ++t) { /* ISRAM: load only (the monitor's code may lie there) */
+        line_dec(store_names[t], access4k_cycles(targets[t], 1));
+        line_dec(load_names[t], access4k_cycles(targets[t], 0));
+    }
+    (void)store_names[3];
+    line_dec(load_names[3], access4k_cycles(targets[3], 0));
+    line_dec("copy4k_cycles_sysram_to_ddr", copy4k_cycles(P1_DMA_WINDOW, SYSRAM_BASE + 0x00200000u));
+    line_dec("copy4k_cycles_ddr_to_sysram", copy4k_cycles(SYSRAM_BASE + 0x00201000u, P1_DMA_WINDOW));
+    line_dec("copy4k_cycles_ddr_to_ddr", copy4k_cycles(P1_DMA_WINDOW + 0x2000u, P1_DMA_WINDOW));
+    line_dec("copy4k_cycles_sysram_to_sysram", copy4k_cycles(SYSRAM_BASE + 0x00202000u, SYSRAM_BASE + 0x00200000u));
+
+    /* DMA M2M copy of 4 KiB inside the window (channel 0, INCR, 32-bit beats, 16-beat bursts), polled. */
+    if (probe_try_load(P1_DMA_CSR, &dummy) != 0u) return;
+    volatile uint32_t *src = (volatile uint32_t *)(uintptr_t)(P1_DMA_WINDOW + 0x10000u);
+    volatile uint32_t *dst = (volatile uint32_t *)(uintptr_t)(P1_DMA_WINDOW + 0x20000u);
+    for (uint32_t i = 0; i < 1024u; ++i) {
+        src[i] = 0x13570000u ^ (i * 0x9E3779B9u);
+        dst[i] = 0u;
+    }
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+    REG(P1_DMA_CSR + DMA_IRQ_CH) = 0xFFFFFFFFu;
+    REG(P1_DMA_CSR + DMA_C_CFG(0)) = 2u | (2u << 3) | (1u << 6) | (1u << 8) | (15u << 10);
+    REG(P1_DMA_CSR + DMA_C_S_LO(0)) = P1_DMA_WINDOW + 0x10000u;
+    REG(P1_DMA_CSR + DMA_C_D_LO(0)) = P1_DMA_WINDOW + 0x20000u;
+    REG(P1_DMA_CSR + DMA_C_LEN(0)) = 4096u;
+    uint32_t start = cycles();
+    REG(P1_DMA_CSR + DMA_C_CTRL(0)) = 1u; /* dir M2M, en */
+    uint32_t polls = 0u;
+    while ((REG(P1_DMA_CSR + DMA_C_CTRL(0)) & 1u) != 0u && ++polls < 1000000u) {
+    }
+    uint32_t elapsed = cycles() - start;
+    line_dec("dma_m2m4k_cycles", elapsed);
+    line_hex("dma_m2m4k_ch0_sts", REG(P1_DMA_CSR + DMA_C_STS(0)));
+    line_hex("dma_m2m4k_irq_ch", REG(P1_DMA_CSR + DMA_IRQ_CH));
+    uint32_t bad = 0u;
+    for (uint32_t i = 0; i < 1024u; ++i) {
+        if (dst[i] != (0x13570000u ^ (i * 0x9E3779B9u))) ++bad;
+    }
+    line_dec("dma_m2m4k_bad_words", bad);
+    expect(bad == 0u && polls < 1000000u, "aes dma m2m copy");
+    REG(P1_DMA_CSR + DMA_IRQ_CH) = 0xFFFFFFFFu;
+}
+
 uint32_t probe_main(void)
 {
     put_text("\nFX1 PROBE start\n");
     probe_cpu();
     probe_memories();
     probe_exec();
+    probe_profile1();
     probe_timer();
     probe_plic();
     line_dec("failures", s_failures);

@@ -5,8 +5,9 @@
  * * NEON_AES_GCM - AES-GCM authenticated encryption on the VLSIT AES-GCM accelerator (AES-128-256
  *   ht_aes_gcm_acc, VERSION 0x00010000) as built in the FX1 FPGA camera Profile 1 (fx1_v2_fpga
  *   camera_bringup/rtl/m_fpt_fx1_profile1_aes128_gcm.sv): GCM mode with a 128-bit key only (the wrapper
- *   refuses other modes and key sizes), key written by software, decryption policy A, CPU data transfers
- *   (no DMA), 32-bit data window.
+ *   refuses other modes and key sizes), key written by software, decryption policy A, 32-bit data window, and
+ *   on PDIs from profile1_crypto_1712 a two-channel DMA controller that moves the payload (fx1_v2_fpga d82c4f7
+ *   m_fpt_fx1_profile1_aes_dma.sv, CONFIG_NEON_MDF_DRIVER_AES_GCM_DMA).
  *
  * One-shot operations: the AAD and payload lengths are programmed before the start, so every call handles
  * one whole message (as mbedtls_gcm_crypt_and_tag()/mbedtls_gcm_auth_decrypt() and TLS records use it).
@@ -24,6 +25,17 @@
  *                          most NEON_AES_GCM_AXI_CHUNK_BYTES before reading their output and checks that output
  *                          has started before the first load of a chunk.
  *   NEON_AES_GCM_DATA_PIO  the APB data registers with FIFO status checks: never stalls the bus, slower.
+ *   NEON_AES_GCM_DATA_DMA  the DMA controller moves the payload between memory and the engine FIFOs (four-phase
+ *                          request/acknowledge, bursts of dma_burst_beats words), the CPU writes only the AAD and
+ *                          the registers. The DMA reaches only the staging window FX1_FPGA_AES_DMA_WINDOW_BASE
+ *                          (16 MiB DDR4, section ".aes_dma", NEON_AES_GCM_DMA_BUFFER): payload buffers inside it
+ *                          are used in place (zero copy, also in place output == input); other buffers are copied
+ *                          through dma_buffer (dma_buffer_bytes, in the window) when they fit; messages shorter than
+ *                          dma_min_bytes or larger than the staging buffer take the AXI window path. The DMA moves
+ *                          whole words: up to 3 bytes after an in-window output whose length is not a multiple of 4
+ *                          are saved before and restored after the message (do not use them meanwhile).
+ *                          Completion: the engine's DONE (polled or interrupt), then the DMA channel (polled: its
+ *                          interrupt line is not connected in this image).
  *
  * Key handling: the key registers are write-only and keep the key until neon_aes_gcm_deinit() or an error
  * recovery (zeroize, which wipes them; neon_aes_gcm_set_key() is then needed again).
@@ -56,6 +68,14 @@ extern "C" {
 #define NEON_AES_GCM_TAG_MIN_BYTES 12U
 #define NEON_AES_GCM_AXI_CHUNK_BYTES 128U   /* Payload written ahead of its output on the AXI path. */
 #define NEON_AES_GCM_DEFAULT_TIMEOUT_MS 100U /* Per message pass when timeout_ms is 0. */
+#define NEON_AES_GCM_DMA_DEFAULT_BURST 16U   /* Words per DMA request when dma_burst_beats is 0 (1, 2, 4, 8, 16). */
+
+/* Places a buffer where the AES DMA reaches it (zero-copy payloads, dma_buffer): FX1 camera Profile 1 only. */
+#if defined(FX1_FPGA_AES_DMA_WINDOW_BASE)
+#define NEON_AES_GCM_DMA_BUFFER __attribute__((section(".aes_dma"), aligned(64)))
+#else
+#define NEON_AES_GCM_DMA_BUFFER
+#endif
 
 /* neon_aes_gcm_handle_t.last_error: engine ERR_CODE[3:0] of the last failure, or a driver code. */
 #define NEON_AES_GCM_ERROR_NONE 0x0U
@@ -68,6 +88,7 @@ extern "C" {
 #define NEON_AES_GCM_ERROR_CORE 0x7U
 #define NEON_AES_GCM_ERROR_TIMEOUT 0x100U    /* Driver: no progress within timeout_ms (engine zeroized). */
 #define NEON_AES_GCM_ERROR_NO_KEY 0x101U     /* Driver: no key loaded. */
+#define NEON_AES_GCM_ERROR_DMA 0x102U        /* Driver: DMA channel fault (AXI error or configuration), engine reset. */
 
 /*==================================================================================================
 *                                  STRUCTURES AND OTHER TYPEDEFS
@@ -75,6 +96,7 @@ extern "C" {
 typedef enum {
     NEON_AES_GCM_DATA_AXI = 0, /* AXI data window (default). */
     NEON_AES_GCM_DATA_PIO = 1, /* APB data registers with FIFO status checks. */
+    NEON_AES_GCM_DATA_DMA = 2, /* DMA controller for the payload (see the file description). */
 } neon_aes_gcm_data_path_t;
 
 typedef enum {
@@ -108,6 +130,12 @@ typedef struct neon_aes_gcm_config_s {
     neon_aes_gcm_irq_arm_callback_t irq_arm;
     neon_aes_gcm_irq_wait_callback_t irq_wait;
     void *irq_context;
+    /* NEON_AES_GCM_DATA_DMA only (ignored otherwise): */
+    void *dma_buffer;          /* Staging for payloads outside the DMA window, NULL: none (in the window, 4-byte
+                                * aligned, NEON_AES_GCM_DMA_BUFFER). */
+    uint32_t dma_buffer_bytes; /* Its size; a message needs payload rounded up to 4 bytes. */
+    uint32_t dma_min_bytes;    /* Shorter payloads take the AXI window path (0: every payload). */
+    uint32_t dma_burst_beats;  /* Words per request: 1, 2, 4, 8 or 16; 0 = NEON_AES_GCM_DMA_DEFAULT_BURST. */
 } neon_aes_gcm_config_t;
 
 typedef struct neon_aes_gcm_handle_s {
@@ -118,6 +146,9 @@ typedef struct neon_aes_gcm_handle_s {
     uint32_t last_error;          /* NEON_AES_GCM_ERROR_* of the last failed call, 0 after a success. */
     volatile uint32_t interrupts; /* Interrupts taken by neon_aes_gcm_irq_handler(). */
     uint32_t private_context;     /* Backend use; the application does not change this field. */
+    uint32_t dma_in_place;        /* Messages whose payload the DMA moved in place (buffers in the window). */
+    uint32_t dma_staged;          /* Messages whose payload went through dma_buffer. */
+    uint32_t dma_bypassed;        /* NEON_AES_GCM_DATA_DMA messages that took the AXI window path. */
 } neon_aes_gcm_handle_t;
 
 /*==================================================================================================
@@ -142,8 +173,10 @@ neon_status_t neon_aes_gcm_deinit(neon_aes_gcm_handle_t *hgcm);
 /**
  * @brief Set the data path, wait strategy and timeout.
  * @param[in,out] hgcm Initialized handle, not busy.
- * @param[in] config Configuration; irq_arm and irq_wait must be both set or both NULL.
- * @return NEON_OK, NEON_INVALID_PARAM or NEON_BUSY.
+ * @param[in] config Configuration; irq_arm and irq_wait must be both set or both NULL; with NEON_AES_GCM_DATA_DMA
+ *            dma_buffer (when set) lies in the DMA window and dma_burst_beats is 0, 1, 2, 4, 8 or 16.
+ * @return NEON_OK, NEON_INVALID_PARAM, NEON_BUSY or NEON_NOT_SUPPORTED (NEON_AES_GCM_DATA_DMA without the DMA
+ *         controller: CONFIG_NEON_MDF_DRIVER_AES_GCM_DMA off, or the controller does not answer as expected).
  */
 neon_status_t neon_aes_gcm_set_config(neon_aes_gcm_handle_t *hgcm, const neon_aes_gcm_config_t *config);
 
@@ -200,6 +233,14 @@ neon_status_t neon_aes_gcm_decrypt(neon_aes_gcm_handle_t *hgcm, const uint8_t *i
  * @return 1 when the engine requested the interrupt, 0 otherwise. ISR-safe.
  */
 uint32_t neon_aes_gcm_irq_handler(neon_aes_gcm_handle_t *hgcm);
+
+/**
+ * @brief Tell whether the AES DMA reaches a buffer (it lies in the staging window).
+ * @param[in] buffer Start address.
+ * @param[in] size_bytes Length; the word rounding of the DMA is included.
+ * @return 1 when the whole range (rounded up to whole words) is inside the window, 0 otherwise or without DMA.
+ */
+uint32_t neon_aes_gcm_dma_reachable(const void *buffer, uint32_t size_bytes);
 
 /**
  * @brief Read the handle state.

@@ -55,6 +55,9 @@ typedef struct {
     uint32_t gcm_sw;              /* AES-GCM one-shot calls left to software (key size, IV, length, busy). */
     uint32_t gcm_auth_failed;     /* Engine decryptions that rejected the tag. */
     uint32_t gcm_bytes_hw;        /* Payload bytes through the engine. */
+    uint32_t gcm_dma_in_place;    /* Engine messages whose payload the DMA moved in place (buffers in the window). */
+    uint32_t gcm_dma_staged;      /* Engine messages whose payload the DMA moved through the staging buffer. */
+    uint32_t gcm_dma_bypassed;    /* Engine messages moved by the CPU although the DMA path is configured. */
     uint32_t chacha20_blocks_hw;  /* ChaCha20 keystream blocks from the engine. */
     uint32_t chacha20_blocks_sw;  /* ChaCha20 blocks computed in software. */
     uint32_t sha256_hw;           /* One-shot SHA-256 on the engine. */
@@ -62,6 +65,8 @@ typedef struct {
     uint32_t sha256_bytes_hw;
     uint32_t ecdsa_verify_hw;     /* P-256 verifications on the engine. */
     uint32_t ecdsa_verify_sw;     /* ECDSA verifications left to software (curve, hash size, input kind). */
+    uint32_t ecdsa_sign_hw;       /* P-256 signatures on the engine (deterministic nonce, RFC 6979). */
+    uint32_t ecdsa_sign_sw;       /* ECDSA signatures left to software. */
     uint32_t hw_errors;           /* Engine calls that failed (the operation then ran in software). */
     uint32_t hw_cycles;           /* CPU cycles spent inside engine calls (mcycle, wraps). */
     int last_ciphersuite;         /* IANA id of the last completed lwIP altcp handshake, 0 if none. */
@@ -147,6 +152,15 @@ int neon_tls_hw_sha256(const unsigned char *input, size_t ilen, unsigned char ou
 int neon_tls_hw_ecdsa_verify(const struct mbedtls_ecp_group *grp, const unsigned char *buf, size_t blen,
                              const struct mbedtls_ecp_point *Q, const struct mbedtls_mpi *r,
                              const struct mbedtls_mpi *s);
+
+/**
+ * @brief ECDSA signature hook (ecdsa.c mbedtls_ecdsa_sign_restartable() without restart context): P-256 over a
+ *        32-byte digest on the engine. The engine's nonce is deterministic (RFC 6979, HMAC-SHA-256), a valid nonce
+ *        for every caller: f_rng is not used.
+ * @return 0 (r and s written), an mbedTLS error, or NEON_TLS_HW_NOT_HANDLED.
+ */
+int neon_tls_hw_ecdsa_sign(const struct mbedtls_ecp_group *grp, struct mbedtls_mpi *r, struct mbedtls_mpi *s,
+                           const struct mbedtls_mpi *d, const unsigned char *buf, size_t blen);
 
 #ifdef __cplusplus
 }

@@ -15,6 +15,7 @@ Từ 2026-12-09 VP không còn được phát triển; mọi kiểm thử chạy
 | `FX1_FPGA_SYSRAM` | `.text` ≤ 200 KiB trong cửa sổ, `.rodata/.data` ở SYSRAM phía trên (ảnh ≤ 1 MiB) | loader tầng 2 (`fx1_fpga_loader`) qua monitor | ảnh lớn hơn cửa sổ (vd. bản chẩn đoán của `NET_TLS`) |
 | `FX1_FPGA_CAM` | như `FX1_FPGA`, cho **ảnh camera Profile 1** (FOX MIPI + ISP v1.08 + H.264 + MAC + crypto, PLIC + timer FU3: FreeRTOS), `.eth_dma` ở DDR4 | monitor camera (`CAMERA READY`, `load`/`run app`) | `NET_CAM_STREAM`, `NET_CAM_H264`, `FX1_CRYPTO_TEST` (§9) |
 | `FX1_FPGA_CAM_SYSRAM` | như `FX1_FPGA_SYSRAM` trên ảnh camera Profile 1 (`.eth_dma` ở DDR4) | loader tầng 2 qua monitor camera | `NET_WEBRTC_WHIP`, `NET_CAM_WEBRTC` (§9) |
+| `FX1_FPGA_CAM_DDR` | ảnh camera Profile 1 **từ PDI `profile1_crypto_1712`**: ảnh ở DDR4 `0xB0000000` (≤ 128 MiB), code "warm" chép vào cửa sổ 200 KiB, `.rodata/.data` chép vào SYSRAM, code "cold" chạy tại chỗ ở DDR4 (`fx1_fpga_ddr.ld.S`) | loader tầng 2 qua monitor camera (hoặc `load ddr`/`run ddr`) | `NET_CAM_WEBRTC` (mặc định), `FX1_CRYPTO_TEST` (§9.1) |
 
 ## 1. Ảnh FPGA cung cấp gì
 
@@ -280,6 +281,27 @@ Máy nhận dùng `neon-mdf/tools/rtp/` (`rtp_play_h264.sh`, `rtp_play_raw.sh`, 
 `rtp_raw_rx.py --format i420 --height 1080`). Nạp PDI: `fx1_fpga_program.sh` với PDI camera (board dùng chung: chỉ
 nạp khi rảnh); app stream chạy tới khi có phím: `fx1_fpga_uart.py run <elf> --detach-s 20` để chạy tiếp,
 `fx1_fpga_uart.py stop` để dừng. Hướng dẫn nhanh từng bước (cho nhóm ISP): `guide/FX1_CAM_STREAM_QUICKSTART.md`.
+
+### 9.1 PDI `profile1_crypto_1712` (2026-12-17)
+
+PDI `/home/shared/fx1_fpga/runs/profile1_crypto_1712/m_fpt_fx1_camera_board_top.pdi` (fx1_v2_fpga `dev` `9d56017`),
+khác PDI 1512 ở ba điểm (probe `tools/fx1_fpga/probe` 2026-12-17, PASS):
+- **DDR4 `0xB0000000`–`0xBFFFFFFF` chạy lệnh được** (`e697a3e`), không cache: 18.9 cycle/lệnh, so với 8.0 ở cửa sổ
+  SYSRAM và 3.2 ở ISRAM. Đọc DDR4 chậm hơn SYSRAM ~40 %, ghi như nhau. `MON(+0x38)` bit 0 = DDR đã calibrate. Monitor
+  có thêm `load ddr` / `run ddr`; loader tầng 2 cũng nạp được vào đây. Target `FX1_FPGA_CAM_DDR` chia code làm ba
+  tầng: `.fast` (ISRAM) → cửa sổ (warm) → DDR4 (cold: `FX1_FPGA_DDR_COLD_FILES` trong `fx1_fpga_fast.ld.inc`, cùng
+  các hàm `.text.cold/.unlikely/.startup`).
+- **AES-GCM có DMA** (`d82c4f7`): controller VLSIT `0x08630000` (`FX1_FPGA_AES_DMA_CSR_BASE`, 2 kênh, ngắt không nối),
+  AXI manager chỉ tới cửa sổ DDR4 `0xA1000000`–`0xA1FFFFFF` (`FX1_FPGA_AES_DMA_WINDOW_*`, section `.aes_dma`
+  NOLOAD trong mọi linker script camera) và FIFO AES. Driver: `NEON_AES_GCM_DATA_DMA`
+  (`CONFIG_NEON_MDF_DRIVER_AES_GCM_DMA`; **phải tắt cho PDI 1512**, ở đó truy cập controller gây trap). Gói 1200 B:
+  18.9k cycle tại chỗ, so với 121.5k qua cửa sổ AXI.
+- Frame guard CSI→ISP (`699bf64`): luồng camera không còn đứng sau khi app khởi động lại sensor.
+- ECDSA vẫn băm lại đầu vào như PDI 1512 (`CONFIG_NEON_MDF_DRIVER_ECDSA_DIGEST_INPUT` mặc định n).
+
+`NET_CAM_WEBRTC` trên PDI này (target `FX1_FPGA_CAM_DDR`, camera thật): PASS, ~9.8 frame/s (giới hạn encoder),
+350 gói SRTP/s, GCM 0.30 ms/gói bằng DMA tại chỗ (gói RTP dựng trong `.aes_dma`, libpeer patch 0010). Chi tiết:
+`docs/md/net/cam_webrtc.md` §6, `docs/md/crypto/fx1_crypto_drivers.md` §8 (superproject).
 
 Lịch sử: PDI 1210 (`Xmipi_Fisp_Fh264_Feth_1210`, Xilinx CSI-2 RX, ISP v1.07, H.264 190 MHz, không PLIC/timer) chạy
 hai example bare metal (RAW 2.8 frame/s, H.264 9.2 frame/s với CPU bận); chi tiết `docs/md/net/cam_dual_stream.md`

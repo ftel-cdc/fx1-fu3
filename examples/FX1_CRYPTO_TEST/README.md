@@ -24,7 +24,16 @@ cd neon_mdf/examples/FX1_CRYPTO_TEST
 cmake --preset FX1_FPGA_CAM
 cmake --build build/FX1_FPGA_CAM
 cmake --build build/FX1_FPGA_CAM --target run-fpga   # board shared: ask before loading
+# PDI profile1_crypto_1712 on: same test with the image in the executable DDR4 (stage-2 loader)
+cmake --preset FX1_FPGA_CAM_DDR && cmake --build build/FX1_FPGA_CAM_DDR --target run-fpga
 ```
+
+`CONFIG_NEON_MDF_DRIVER_AES_GCM_DMA` (sdkconfig, y) adds the AES-GCM DMA group: the GCM test cases, random
+lengths/alignments and authentication failures through the staging buffer with 1- and 16-word bursts, zero-copy
+messages in the DMA window (`.aes_dma`, also in place) with guard bytes after outputs whose length is not a multiple of
+4, the end-of-message interrupt with DMA, and the speed of every path. Turn it off for PDI `profile1_crypto_1512` (no
+AES DMA controller: an access traps). `CONFIG_NEON_MDF_DRIVER_ECDSA_DIGEST_INPUT` (n) is the input kind the ECDSA
+driver claims; the known answers show which one the PDI implements.
 
 One FreeRTOS task runs the groups in this order (AES-GCM last: it is the only engine whose data window can
 stall the bus if the engine misbehaves) and returns the verdict to the monitor (`FX1 APP EXIT`, 0x5555 =
@@ -75,3 +84,19 @@ Board run 2026-12-16, PDI `profile1_crypto_1512` (reprogrammed first), target `F
 
 Decrypt is slower than encrypt because the driver runs two passes (tag check first, plaintext released only after a
 matching tag).
+
+Board run 2026-12-17, PDI `profile1_crypto_1712`: target `FX1_FPGA_CAM` **87 checks, 0 failed** (33.7 s); target
+`FX1_FPGA_CAM_DDR` (71 KB image at `0xB0000000`, loaded in 6.4 s) ran the same groups from the DDR4, all AES/SHA/ChaCha20
+checks passed. The ECDSA engine still signs SHA-256(input block) (kind MESSAGE, as on PDI 1512): sign 16.7 ms, verify
+31.8 ms. AES DMA controller VERSION `0x00010001`, CAP `0x00050042`. AES-128-GCM encryption, CPU cycles at 100 MHz:
+
+| Payload | AXI window | DMA, staged | DMA in place (window `0xA1`) |
+|---|---|---|---|
+| 64 B | 19726 | 19606 | 17322 |
+| 256 B | 35475 | 24464 | 17402 |
+| 1200 B | 121528 | 47528 | 18853 (50.9 Mbit/s) |
+| 4096 B | 369369 | 124138 | 22327 (146.8 Mbit/s) |
+
+1200 B in place with 1-word bursts: 25905 cycles. About 17k cycles per call are fixed (two DMA channels programmed,
+engine and DMA polled).
+

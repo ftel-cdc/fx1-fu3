@@ -23,7 +23,10 @@
  * fx1_fpga_return(code) (fx1_fw.c: fx1_pass/fx1_fail/default trap) restores
  * them and returns the code to the monitor, which prints "FX1 APP EXIT".
  * .text/.rodata/.data are loaded in place (SYSRAM window, no copy); .fast is
- * copied into the ISRAM, .bss is cleared.
+ * copied into the ISRAM, .bss is cleared. Target FX1_FPGA_CAM_DDR
+ * (FX1_FPGA_IMAGE_DDR, fx1_fpga_ddr.ld.S): the image lies in the DDR4 and the
+ * entry runs there; the warm .text is first copied into the SYSRAM window and
+ * .rodata/.data into the SYSRAM.
  */
 #define CTX_RA      0
 #define CTX_SP      4
@@ -38,6 +41,29 @@
     .section .text.init, "ax"
     .globl  _start
 _start:
+#if defined(FX1_FPGA_IMAGE_DDR)
+    /* Warm code into the SYSRAM window, constants and data into the SYSRAM, first: .data holds
+     * fx1_fpga_monitor_ctx, and the copy uses only a0-a2/t1 (not the monitor's callee-saved registers). */
+    la      a0, __warm_lma
+    la      a1, __warm_start
+    la      a2, __warm_end
+5:  bgeu    a1, a2, 6f
+    lw      t1, 0(a0)
+    sw      t1, 0(a1)
+    addi    a0, a0, 4
+    addi    a1, a1, 4
+    j       5b
+6:  la      a0, __sysdata_lma
+    la      a1, __sysdata_start
+    la      a2, __sysdata_end
+7:  bgeu    a1, a2, 8f
+    lw      t1, 0(a0)
+    sw      t1, 0(a1)
+    addi    a0, a0, 4
+    addi    a1, a1, 4
+    j       7b
+8:
+#endif
     la      t0, fx1_fpga_monitor_ctx
     sw      ra,  CTX_RA(t0)
     sw      sp,  CTX_SP(t0)

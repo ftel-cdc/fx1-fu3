@@ -13,10 +13,11 @@
  * revision and is reported by neon_ecdsa_get_input_kind():
  *   NEON_ECDSA_INPUT_MESSAGE  the engine hashes the block again: e = SHA-256(input). The signature is a
  *                             standard ECDSA P-256/SHA-256 signature of the 32-byte message "input"
- *                             (RTL of the current IP: the prehash form is not wired to the EC engine,
- *                             whose ECDSA programs always hash the message area).
+ *                             (PDIs profile1_crypto_1512 and _1712: the prehash form is not wired to the EC
+ *                             engine, whose ECDSA programs always hash the message area).
  *   NEON_ECDSA_INPUT_DIGEST   the engine uses the block as the digest: e = input = SHA-256(message), the
- *                             usual "sign a hash" interface (TLS, X.509, mbedTLS). Needs the RTL fix.
+ *                             usual "sign a hash" interface (TLS, X.509, mbedTLS). Needs the RTL fix
+ *                             (CONFIG_NEON_MDF_DRIVER_ECDSA_DIGEST_INPUT).
  * Do not pass a SHA-256 digest of a longer message while the kind is NEON_ECDSA_INPUT_MESSAGE: the
  * signature would be over SHA-256(SHA-256(message)) and no standard verifier accepts it.
  *

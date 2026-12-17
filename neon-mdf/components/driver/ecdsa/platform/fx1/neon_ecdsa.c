@@ -25,9 +25,14 @@
  * Completion: IRQ_RAW.done (or .err), then STS.busy = 0 (the window reads 0 while busy). An abort raises no
  * event: the driver polls busy after it. Verify reports an invalid key/signature as sigok = 0 without error.
  *
- * Input kind: the RTL computes e = SHA-256(buffer[OFF_MSG..+32]) in the prehash form as well (the form is not
- * routed to the EC engine; its ECDSA programs always hash the message area), hence
- * ECDSA_INPUT_KIND = NEON_ECDSA_INPUT_MESSAGE. Change it when the IP is fixed.
+ * Input kind: the RTL computes e = SHA-256(buffer[OFF_MSG..+32]) in the prehash form as well: the wrapper builds the
+ * prehash form only (PARA_EN_PURE 0, PARA_EN_PREHASH 1), the controller then only requires LEN_MSG = 32, but the EC
+ * engine has no form input (its prehash flag is set for Ed25519ph/Ed448ph only) and the ECDSA ROM programs always run
+ * HGO over the message area (IP fx1-ip digital_signature 589d6be = 028_Digital_Signature 675a965, ec_progs.py
+ * prog_ecdsa): NEON_ECDSA_INPUT_MESSAGE, board KAT on PDI profile1_crypto_1512 (2026-12-16) and
+ * profile1_crypto_1712 (2026-12-17). With the RTL fix the engine takes the 32-byte digest as e
+ * (NEON_ECDSA_INPUT_DIGEST). VERSION is 0x00010000 either way, so the kind is a build choice
+ * (CONFIG_NEON_MDF_DRIVER_ECDSA_DIGEST_INPUT, default n); the FX1_CRYPTO_TEST known answers show what a PDI does.
  */
 
 /*==================================================================================================
@@ -37,12 +42,17 @@
 #include <stddef.h>
 
 #include "fx1_fw.h"
+#include "neon_config.h"
 
 /*==================================================================================================
 *                                        DEFINES AND MACROS
 ==================================================================================================*/
 #define ECDSA_HANDLE_MAGIC 0x45434453UL /* "ECDS": set by init, cleared by deinit. */
+#if defined(CONFIG_NEON_MDF_DRIVER_ECDSA_DIGEST_INPUT)
+#define ECDSA_INPUT_KIND NEON_ECDSA_INPUT_DIGEST
+#else
 #define ECDSA_INPUT_KIND NEON_ECDSA_INPUT_MESSAGE
+#endif
 
 #define ECDSA_VERSION 0x00U
 #define ECDSA_CAP_ALG 0x04U
