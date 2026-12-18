@@ -328,6 +328,9 @@ cycle, timer 1 kHz, PLIC ETH ID 6; ECDSA VERSION `0x00010000`). `FX1_CRYPTO_TEST
 (camera thật, 60 s): ~9.8 frame/s (encoder 102 ms), ISP ~30 frame/s, `isp_drop` 0, `isp_fault` 0, `isp_stream_err` 0,
 CRC CSI 0, exit PASS. `NET_WEBRTC_WHIP` → MediaMTX qua USB-Eth: PASS, toàn bộ ECDSA của DTLS chạy trên khối (ký 2, verify 1,
 phần mềm 0; verify CertificateVerify SHA-384 của pion lấy 256 bit trái của hash), kết nối 3.47 s (5.3 s ở PDI 1512).
+Kiểm lại hai example camera theo `guide/FX1_CAM_STREAM_QUICKSTART.md` (PDI nạp lại 18:39, máy dev nhận qua USB-Eth):
+`NET_CAM_H264` ~9.7 frame/s, 1119 AU trong 120 s không mất gói, giải mã không lỗi; `NET_CAM_STREAM` ~2.1 frame/s,
+~54 Mbit/s, 123 frame I420 đủ trong 60 s; 8 lần chạy liên tiếp không nạp lại PDI đều `link_restarts` 0, exit PASS.
 
 Lịch sử: PDI 1210 (`Xmipi_Fisp_Fh264_Feth_1210`, Xilinx CSI-2 RX, ISP v1.07, H.264 190 MHz, không PLIC/timer) chạy
 hai example bare metal (RAW 2.8 frame/s, H.264 9.2 frame/s với CPU bận); chi tiết `docs/md/net/cam_dual_stream.md`

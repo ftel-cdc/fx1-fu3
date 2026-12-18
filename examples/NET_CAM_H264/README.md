@@ -53,7 +53,7 @@ cmake --build --preset FX1_FPGA_CAM                      # build/FX1_FPGA_CAM/ne
 cmake --build --preset FX1_FPGA_CAM --target run-fpga    # load, stream 120 s, stop key, console log
 ```
 
-Board and PDI are the same as for `NET_CAM_STREAM` (`profile1_crypto_1512`). Committed `sdkconfig`: board
+Board and PDI are the same as for `NET_CAM_STREAM` (now `profile1_1812`). Committed `sdkconfig`: board
 `172.27.54.12/26`, gateway `.10`, receiver `172.27.54.56`, port 5004, 15 frames/s ceiling, QP 28, GOP I P, ISP
 interrupt on, no time limit, FreeRTOS.
 
@@ -112,6 +112,11 @@ Reused: `examples/NET_CAM_STREAM` (camera owner, RTP task, console ring, FreeRTO
   encoder-bound (`enc_ms` = `enc_hw_ms` = 103 ms per 1920x1072 frame, 37 % of it waiting for memory), one encoder
   interrupt per frame, CPU idle 72..85 % (the 3A worker, about 100 ms per second, runs while the encoder works).
   The bare-metal build on PDI 1210 (encoder at 190 MHz, polled) reached 9.2 frames/s with the CPU busy.
+- Board runs 2026-12-18 (PDI `profile1_1812`, same build): 9.6..9.7 frames/s on average over a 120 s run and five
+  30 s runs without reloading the PDI, about 5.0 Mbit/s (scene-dependent), CPU idle 75 %, `link_restarts` 0,
+  `isp_drop` 0. Received on the dev PC over its USB-Ethernet port (board `192.168.54.12/24`, receiver
+  `192.168.54.1`, built with `-DNEON_MDF_SDKCONFIG`): 1119 access units in 120 s, no packet lost, the recorded
+  stream decodes without error.
 - The 1080-row modes of the bare-metal build (CPU pad to 1088 rows, `cam_pad.c`) are gone: the ISP crop is the
   only mode (git history before 2026-12-16 for the pad).
 - Bright lamps showed a slight pink rim on PDI 1210: highlight handling of the ISP (white-balance gains on clipped
@@ -119,4 +124,4 @@ Reused: `examples/NET_CAM_STREAM` (camera owner, RTP task, console ring, FreeRTO
 - A receiver that cannot display 1080p at the stream rate (e.g. ffplay over a remote X display) backs up: ffplay's
   queue fills and `rtp_h264_rx.py` reports fewer AU/s than the board sends. Scale the display down
   (`ffplay ... -vf scale=960:-2`) or check the rate with `rtp_h264_rx.py` alone.
-- Reception on `172.27.54.56` was not checked from the build machine (other VLAN).
+- Reception on `172.27.54.56` was not checked from the build machine (other VLAN); see the 2026-12-18 run above.

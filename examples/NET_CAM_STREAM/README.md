@@ -65,8 +65,9 @@ cmake --build --preset FX1_FPGA_CAM                      # build/FX1_FPGA_CAM/ne
 cmake --build --preset FX1_FPGA_CAM --target run-fpga    # load, stream 120 s, stop key, console log
 ```
 
-The board must carry the camera image Profile 1
-(`/home/shared/fx1_fpga/runs/profile1_crypto_1512/m_fpt_fx1_camera_board_top.pdi`; its monitor answers
+The board must carry a camera image Profile 1, now
+`/home/shared/fx1_fpga/runs/profile1_1812/m_fpt_fx1_camera_board_top.pdi` (the same build also runs on
+`profile1_crypto_1512`, and `profile1_crypto_1712` has the same camera path; its monitor answers
 `CAMERA READY: ...` at 115200 Bd). The board is shared: load only when nobody else uses it. `run-fpga` sends a
 key after `CAM_STREAM_RUN_S` seconds; any key on the console stops the stream, which then drains, stops the
 sensor and the receiver, gives the ISP back and returns to the monitor (`FX1 APP EXIT`).
@@ -148,4 +149,8 @@ tcpip thread), `rtos/port/fx1` (FreeRTOS on the FU3 PLIC/timer).
   `SHORT_LINE`. The bare-metal build on PDI 1210 reached 2.7..2.8 frames/s (64 Mbit/s, sensor at 15 frames/s).
   The 100 Mbit/s link would carry about 3.7 frames/s. History and measurements: `docs/md/net/cam_dual_stream.md`
   (superproject).
-- Reception on `172.27.54.56` was not checked from the build machine (other VLAN).
+- Board runs 2026-12-18 (PDI `profile1_1812`, same build): 2.1 frames/s at about 54 Mbit/s, `tx_err` 0,
+  `isp_drop` 0. Received on the dev PC over its USB-Ethernet port (`-DNEON_MDF_SDKCONFIG` build): 123 complete
+  1920x1080 frames in 60 s and one partial; the 27 lost packets all fell while `rtp_raw_rx.py` wrote its first PPM
+  (numpy start-up), none afterwards.
+- Reception on `172.27.54.56` was not checked from the build machine (other VLAN); see the 2026-12-18 run above.
