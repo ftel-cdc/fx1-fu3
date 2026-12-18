@@ -104,3 +104,10 @@ checks passed. The ECDSA engine still signs SHA-256(input block) (kind MESSAGE, 
 1200 B in place with 1-word bursts: 25905 cycles. About 17k cycles per call are fixed (two DMA channels programmed,
 engine and DMA polled).
 
+Board run 2026-12-18, PDI `profile1_1812` (digital_signature `14674c6`): **87 checks, 0 failed** on both `FX1_FPGA_CAM`
+(33.8 s) and `FX1_FPGA_CAM_DDR` (33.8 s). The driver's init probe found input kind **DIGEST** (init 1.68 M cycles,
+16.8 ms, probe included) and the engine signs the input block as the digest: both RFC 6979 known answers match the
+"digest" column, hardware signatures equal mbedTLS deterministic signatures of the same hash, cross verification passes
+both ways. ECDSA sign 16.7 ms (mbedTLS 664.2 ms, x39.7), verify 31.8 ms (2151.1 ms, x67.5); AES-GCM DMA, SHA-256 and
+ChaCha20 figures as on PDI 1712.
+

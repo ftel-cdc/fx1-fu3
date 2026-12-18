@@ -7,8 +7,8 @@
  *   (fx1_v2_fpga camera_bringup/rtl/m_fpt_fx1_profile1_ecdsa_p256.sv): P-256 sign and verify only, "prehash"
  *   form with SHA-256, deterministic nonce (RFC 6979 section 3.2, HMAC-SHA-256 DRBG inside the engine, no
  *   entropy input), private key in the write-only key registers, operands in the 1 KiB buffer behind the
- *   APB window. Engine clock 50 MHz; board (PDI profile1_crypto_1712, CPU cycles): 16.7 ms per signature, 31.8 ms
- *   per verification.
+ *   APB window. Engine clock 50 MHz; board (PDIs profile1_crypto_1712 and profile1_1812, CPU cycles): 16.7 ms per
+ *   signature, 31.8 ms per verification.
  *
  * Input block: every operation takes one 32-byte input block. What the engine signs depends on the IP
  * revision and is reported by neon_ecdsa_get_input_kind():
