@@ -9,6 +9,7 @@ void uart_put(uint8_t c) {
  *(volatile uint32_t *)(uintptr_t)UART_BASE=c;
 }
 void text(const char *s) { while(*s) uart_put((uint8_t)*s++); }
+void dec(uint32_t v) { char b[10]; unsigned n=0; do { b[n++]=(char)('0'+(v%10u)); v/=10u; } while(v); while(n) uart_put((uint8_t)b[--n]); }
 void hex(uint32_t v) { const char *d="0123456789abcdef"; for(int i=28;i>=0;i-=4) uart_put((uint8_t)d[(v>>i)&15u]); }
 void log_hex(const char *s,uint32_t v) { text(s);text("=0x");hex(v);text("\r\n"); }
 void *memset(void *p,int v,size_t n) { return app_memset(p,v,n); }

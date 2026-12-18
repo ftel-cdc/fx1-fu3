@@ -1,0 +1,5 @@
+/build/
+/__pycache__/
+*.nv12
+*.png
+*.log

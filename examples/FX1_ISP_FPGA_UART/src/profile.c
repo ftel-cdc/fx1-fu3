@@ -23,11 +23,11 @@ void fpga_profile(fx1_isp_profile_t *p)
  q->csc.standard=IQ_CSC_CTRL;q->csc.contrast_q8=256;
  q->csc.chroma_matrix_q14[0]=q->csc.chroma_matrix_q14[3]=16384;
  q->gtm.enabled=IQ_GTM_CTRL&1u;q->gtm.key_q8=IQ_GTM_KEY;q->gtm.lwhite_q8=IQ_GTM_LWHITE;q->gtm.roi_log2=IQ_GTM_ROI_LOG2;
- q->cnf.enabled=IQ_CNF_CTRL&1u;q->cnf.updated=(IQ_CNF_CTRL>>2)&1u;q->cnf.mas_valid=1;q->cnf.gf_eps=IQ_CNF_GF_EPS;
- q->noise.enabled=IQ_NR_2D_CTRL&1u;q->noise.mode=FX1_ISP_TUNE_NR_CTRL_MODE_RESET;
+ q->cnf.enabled=IQ_CNF_CTRL&1u;q->cnf.updated=(IQ_CNF_CTRL>>2)&1u;q->cnf.mas_valid=1;q->cnf.gf_eps=IQ_CNF_GF_EPS;q->cnf.blend_q8=FX1_ISP_TUNE_CNF_BLEND_RESET;
+ q->noise.enabled=IQ_NR_2D_CTRL&1u;q->noise.mode=FX1_ISP_TUNE_NR_CTRL_MODE_RESET;q->noise.levels=FX1_ISP_TUNE_NR_CTRL_LEVELS_RESET;
  q->noise.median_enabled=FX1_ISP_TUNE_NR_CTRL_MEDIAN_EN_RESET;q->noise.variance_scale_q8=FX1_ISP_TUNE_NR_SCALE_RESET;
  q->noise.variance_max=FX1_ISP_TUNE_NR_LIMITS_MAX_RESET;q->noise.blend_q8=FX1_ISP_TUNE_NR_BLEND_RESET;q->noise.seed_variance=FX1_ISP_TUNE_NR_SEED_RESET;
- for(unsigned i=0;i<4;++i) q->noise.subband_scale_q8[i]=256;
+ for(unsigned i=0;i<4;++i) q->noise.subband_scale_q8[i]=q->noise.subband_l2_scale_q8[i]=q->noise.subband_l3_scale_q8[i]=256;
  q->ee.enabled=IQ_EE_CTRL&1u;q->ee.alpha_q15=IQ_EE_ALPHA;q->ee.beta_q15=IQ_EE_BETA;
  q->ee.clamp_pos=IQ_EE_CLAMP&255u;q->ee.clamp_neg=(IQ_EE_CLAMP>>8)&255u;
  memcpy(q->ee.luma_q15,ee_table,64*sizeof(uint16_t));

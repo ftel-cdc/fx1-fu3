@@ -9,7 +9,7 @@
   <peripherals>
     <peripheral>
       <name>ISP</name>
-      <description>ISP FX1 v1.07; đủ register/field từ sheet Flat Registers của CSR. Địa chỉ base theo BSP VP_FX1_V3.0; không thay thế xác nhận map silicon.</description>
+      <description>ISP FX1 v1.08; đủ register/field từ sheet Flat Registers của CSR. Địa chỉ base theo BSP VP_FX1_V3.0; không thay thế xác nhận map silicon.</description>
       <baseAddress>0x11000000</baseAddress>
       <addressBlock>
         <offset>0</offset>
@@ -27,7 +27,7 @@
           <addressOffset>0x0</addressOffset>
           <size>32</size>
           <access>read-only</access>
-          <resetValue>0x18102026</resetValue>
+          <resetValue>0x7122026</resetValue>
           <fields>
             <field>
               <name>YEAR</name>
@@ -57,15 +57,15 @@ Day of month, BCD. [access=ro]</description>
         </register>
         <register>
           <name>COMMON_VER_ID</name>
-          <description>Pipeline programming ABI revision 1.07. Bayer RAW12 statistics, preset-only scaling, channel crop and wide CSC range arithmetic. [access=ro]</description>
+          <description>Pipeline programming ABI revision 1.08. Bayer RAW12 statistics, preset-only scaling, channel crop and wide CSC range arithmetic. [access=ro]</description>
           <addressOffset>0x4</addressOffset>
           <size>32</size>
           <access>read-only</access>
-          <resetValue>0x10007</resetValue>
+          <resetValue>0x10008</resetValue>
           <fields>
             <field>
               <name>VERSION</name>
-              <description>Pipeline ABI 0x00010007; no per-block revision registers. [access=ro]</description>
+              <description>Pipeline ABI 0x00010008; no per-block revision registers. [access=ro]</description>
               <bitOffset>0</bitOffset>
               <bitWidth>32</bitWidth>
               <access>read-only</access>
@@ -126,7 +126,7 @@ Retained for register compatibility only. A write of 1 is accepted, self-clears 
             <field>
               <name>FRAME_DONE</name>
               <description>Frame Complete
-1 = the most recently admitted frame has retired on every enabled output, successfully or by recovery. Clears at the next accepted ingress SOF and on reset. [access=ro]</description>
+1 = the most recently admitted frame has retired on every enabled output, successfully or by a DMA-scope recovery that aborted it. Clears at the next accepted ingress SOF, on a common-scope recovery (which does not set it) and on hard reset. A recovery with no frame in flight does not set it. [access=ro]</description>
               <bitOffset>1</bitOffset>
               <bitWidth>1</bitWidth>
               <access>read-only</access>
@@ -134,7 +134,7 @@ Retained for register compatibility only. A write of 1 is accepted, self-clears 
             <field>
               <name>ERROR</name>
               <description>Error Present
-Live OR of DMA_ERR ALIGN/AXI_RD/AXI_WR, LSC_ERROR, EE_STATUS.ERROR and TUNE_ERROR; flow-control and statistics-drop conditions are excluded. See those registers for the cause. [access=ro]</description>
+Live OR of DMA_ERR ALIGN/AXI_RD/AXI_WR/STREAM, LSC_ERROR, EE_STATUS.ERROR and TUNE_ERROR; flow-control and statistics-drop conditions are excluded. See those registers for the cause. [access=ro]</description>
               <bitOffset>2</bitOffset>
               <bitWidth>1</bitWidth>
               <access>read-only</access>
@@ -163,7 +163,7 @@ Set when COMMON_STATUS.FRAME_DONE rises.  Write 1 to clear. [access=w1c]</descri
             <field>
               <name>ERROR_IRQ</name>
               <description>Error Interrupt Status
-Set when DMA_ERR ALIGN, AXI_RD or AXI_WR, any LSC_ERROR bit, EE_STATUS.ERROR or any TUNE_ERROR bit changes from 0 to 1, and on every accepted recovery of any cause. IDMA_UNDERRUN, ODMA_OVERFLOW and statistics drops do not set it.  Write 1 to clear. [access=w1c]</description>
+Set when DMA_ERR ALIGN, AXI_RD, AXI_WR or STREAM, any LSC_ERROR bit, EE_STATUS.ERROR or any TUNE_ERROR bit changes from 0 to 1, and on every recovery of any cause, also with no frame in flight: a DMA-scope recovery sets it at acceptance, a common-scope recovery at its end, after its reset pulse has cleared the interrupt status. IDMA_UNDERRUN, ODMA_OVERFLOW and statistics drops do not set it.  Write 1 to clear. [access=w1c]</description>
               <bitOffset>1</bitOffset>
               <bitWidth>1</bitWidth>
               <access>read-write</access>
@@ -3478,6 +3478,14 @@ Readable/writable compatibility field with no commit effect. Enable and CNF_GF_E
               <bitWidth>16</bitWidth>
               <access>read-write</access>
             </field>
+            <field>
+              <name>GF_RADIUS</name>
+              <description>Guided Filter Radius
+0 = radius 2 (5x5, the reset behaviour); 1..4 = radius r, both guided-filter windows (2r+1)x(2r+1), 3x3 to 9x9 samples; 5..7 act as 4. A larger radius averages chroma noise over a wider area and bleeds more colour across weak luma edges. Taken with gf_eps at accepted SOF. [access=rw]</description>
+              <bitOffset>16</bitOffset>
+              <bitWidth>3</bitWidth>
+              <access>read-write</access>
+            </field>
           </fields>
         </register>
         <register>
@@ -3860,7 +3868,7 @@ Nominal zone height in lines. [access=rw]</description>
             <field>
               <name>BUSY</name>
               <description>AE Statistics Busy
-1 = a frame is being accumulated. [access=ro]</description>
+1 = a frame is admitted and not yet retired, whether or not this engine measures it. [access=ro]</description>
               <bitOffset>0</bitOffset>
               <bitWidth>1</bitWidth>
               <access>read-only</access>
@@ -4635,7 +4643,7 @@ W1C event set when a complete result bank becomes READY. Clearing it neither acq
           <fields>
             <field>
               <name>FRAME_ID</name>
-              <description>Shared ingress-SOF frame number of the leased statistics. First admitted frame after hard reset is 1; wraps modulo 2^32. Common and DMA soft resets preserve the counter. Metadata remains stable until RELEASE; no lease returns zero and sets the ownership error. [access=ro]</description>
+              <description>Shared ingress-SOF frame number of the leased statistics. First admitted frame after hard reset is 1; wraps modulo 2^32. Common and DMA soft resets preserve the counter. Metadata remains stable until RELEASE; no lease returns zero; AWB reads never set TUNE_ERROR.NO_LEASE. [access=ro]</description>
               <bitOffset>0</bitOffset>
               <bitWidth>32</bitWidth>
               <access>read-only</access>
@@ -4715,7 +4723,7 @@ W1C event set when a complete result bank becomes READY. Clearing it neither acq
             </field>
             <field>
               <name>WRITE_BUSY</name>
-              <description>1 while a bank is WRITING, including final accumulation drain. [access=ro]</description>
+              <description>1 while a bank is being written (FILLING, including the final accumulation drain) or holds a result waiting for its frame to retire (FILLED). [access=ro]</description>
               <bitOffset>5</bitOffset>
               <bitWidth>1</bitWidth>
               <access>read-only</access>
@@ -5063,7 +5071,7 @@ Reserved; no processing effect in this MAS. [access=rw]</description>
             <field>
               <name>BUSY</name>
               <description>AF Statistics Busy
-1 = a frame is being accumulated. [access=ro]</description>
+1 = a frame is admitted and not yet retired, whether or not this engine measures it. [access=ro]</description>
               <bitOffset>0</bitOffset>
               <bitWidth>1</bitWidth>
               <access>read-only</access>
@@ -5098,7 +5106,7 @@ Reserved; no processing effect in this MAS. [access=w1c]</description>
             <field>
               <name>SCORE_VALID</name>
               <description>Focus Scores Valid
-1 = the published scores are from a completed frame. [access=ro]</description>
+1 = an AF result is leased (lease valid): the readable scores are from a completed frame. [access=ro]</description>
               <bitOffset>5</bitOffset>
               <bitWidth>1</bitWidth>
               <access>read-only</access>
@@ -6450,7 +6458,7 @@ Bits [63:32] of the DDR address. [access=rw]</description>
             <field>
               <name>NO_SOF</name>
               <description>Data Before SOF
-A beat without TUSER arrived outside a frame (before the first SOF or after a dropped frame); it was discarded. [access=w1c]</description>
+A beat without TUSER arrived outside a frame (after reset, or after a frame cut short by EARLY_SOF); it was discarded. A beat without TUSER after a complete frame, dropped or delivered, is LONG_FRAME. [access=w1c]</description>
               <bitOffset>0</bitOffset>
               <bitWidth>1</bitWidth>
               <access>read-write</access>
@@ -6459,7 +6467,7 @@ A beat without TUSER arrived outside a frame (before the first SOF or after a dr
             <field>
               <name>EARLY_SOF</name>
               <description>Short Frame
-TUSER arrived before the last line of the frame; the rest of the frame was completed with zero samples and the SOF starts the next frame. [access=w1c]</description>
+TUSER arrived before the last beat of the frame (any position while a frame is open); the TUSER beat is held, so a TLAST on it sets no SHORT_LINE; the rest of the frame was completed with zero samples and the SOF starts the next frame. [access=w1c]</description>
               <bitOffset>1</bitOffset>
               <bitWidth>1</bitWidth>
               <access>read-write</access>
@@ -7340,7 +7348,7 @@ Bits [63:32] of the DDR address. [access=rw]</description>
             </field>
             <field>
               <name>SCALE</name>
-              <description>CH2 AI RGB888 preset selector [7:3]. 0=FullRes crop bypass; 8=640x360; 14=640x480; 16=640x640; 17=640x384; 18=640x352; 19=512x512; 20=416x416; 21=320x320. All other codes invalid on CH2. FullRes crop must fit 640x640. Output must not exceed crop dimensions. No upscaling. [access=rw]</description>
+              <description>CH2 AI RGB888 preset selector [7:3]. 0=FullRes crop bypass; 8=640x360; 14=640x480; 16=640x640; 17=640x384; 18=640x352; 19=512x512; 20=416x416; 21=320x320. Other preset codes exceed the CH2 limit (CH2_GEOMETRY_STATUS.ERROR = 5); codes outside the preset table are reserved (ERROR = 4). FullRes crop must fit 640x640. Output must not exceed crop dimensions. No upscaling. [access=rw]</description>
               <bitOffset>3</bitOffset>
               <bitWidth>5</bitWidth>
               <access>read-write</access>
@@ -7936,15 +7944,15 @@ Update: LIVE. MAS v1.07: tuning-profiles. [access=ro]</description>
         </register>
         <register>
           <name>TUNE_REV</name>
-          <description>Extension ABI revision 1.07; requires matching pipeline revision. [access=ro]</description>
+          <description>Extension ABI revision 1.08; requires matching pipeline revision. [access=ro]</description>
           <addressOffset>0x8004</addressOffset>
           <size>32</size>
           <access>read-only</access>
-          <resetValue>0x10007</resetValue>
+          <resetValue>0x10008</resetValue>
           <fields>
             <field>
               <name>VALUE</name>
-              <description>Extension ABI 0x00010007. [access=ro]</description>
+              <description>Extension ABI 0x00010008. [access=ro]</description>
               <bitOffset>0</bitOffset>
               <bitWidth>32</bitWidth>
               <access>read-only</access>
@@ -8702,12 +8710,12 @@ Update: RESULT. MAS v1.07: tuning-profiles. [access=ro]</description>
         </register>
         <register>
           <name>TUNE_NR_CTRL</name>
-          <description>Noise model and median selection.
+          <description>Noise model, median selection and wavelet levels.
 Update: PROFILE. MAS v1.07: tuning-noise. [access=rw]</description>
           <addressOffset>0x8100</addressOffset>
           <size>32</size>
           <access>read-write</access>
-          <resetValue>0x4</resetValue>
+          <resetValue>0x1c</resetValue>
           <fields>
             <field>
               <name>MODE</name>
@@ -8723,6 +8731,14 @@ External: the value is held outside the CSR block; the type is the bus behaviour
 External: the value is held outside the CSR block; the type is the bus behaviour. [access=rw]</description>
               <bitOffset>2</bitOffset>
               <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>LEVELS</name>
+              <description>SWT-4P decomposition levels, 1 to 3. 0 invalidates SEAL. 3 is the compatibility-mode depth.
+External: the value is held outside the CSR block; the type is the bus behaviour. [access=rw]</description>
+              <bitOffset>3</bitOffset>
+              <bitWidth>2</bitWidth>
               <access>read-write</access>
             </field>
           </fields>
@@ -8936,6 +8952,158 @@ Update: PROFILE. MAS v1.07: tuning-noise. [access=rw]</description>
             <field>
               <name>VALUE</name>
               <description>Initial automatic variance after reset or profile switch. Subsequent completed same-profile frames replace it.
+External: the value is held outside the CSR block; the type is the bus behaviour. [access=rw]</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>16</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>TUNE_NR_L2_LL_SCALE</name>
+          <description>Unsigned Q8.8 multiplier on effective variance for the level-2 LL band; saturate to 16 bits. Used by the Wiener filter when LEVELS = 2; no effect otherwise.
+Update: PROFILE. MAS v1.07: tuning-noise. [access=rw]</description>
+          <addressOffset>0x8130</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x100</resetValue>
+          <fields>
+            <field>
+              <name>VALUE</name>
+              <description>Unsigned Q8.8 multiplier on effective variance for the level-2 LL band; saturate to 16 bits. Used by the Wiener filter when LEVELS = 2; no effect otherwise.
+External: the value is held outside the CSR block; the type is the bus behaviour. [access=rw]</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>16</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>TUNE_NR_L2_LH_SCALE</name>
+          <description>Unsigned Q8.8 multiplier on effective variance for the level-2 LH band; saturate to 16 bits. Used at level 2 when LEVELS &gt;= 2.
+Update: PROFILE. MAS v1.07: tuning-noise. [access=rw]</description>
+          <addressOffset>0x8134</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x100</resetValue>
+          <fields>
+            <field>
+              <name>VALUE</name>
+              <description>Unsigned Q8.8 multiplier on effective variance for the level-2 LH band; saturate to 16 bits. Used at level 2 when LEVELS &gt;= 2.
+External: the value is held outside the CSR block; the type is the bus behaviour. [access=rw]</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>16</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>TUNE_NR_L2_HL_SCALE</name>
+          <description>Unsigned Q8.8 multiplier on effective variance for the level-2 HL band; saturate to 16 bits. Used at level 2 when LEVELS &gt;= 2.
+Update: PROFILE. MAS v1.07: tuning-noise. [access=rw]</description>
+          <addressOffset>0x8138</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x100</resetValue>
+          <fields>
+            <field>
+              <name>VALUE</name>
+              <description>Unsigned Q8.8 multiplier on effective variance for the level-2 HL band; saturate to 16 bits. Used at level 2 when LEVELS &gt;= 2.
+External: the value is held outside the CSR block; the type is the bus behaviour. [access=rw]</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>16</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>TUNE_NR_L2_HH_SCALE</name>
+          <description>Unsigned Q8.8 multiplier on effective variance for the level-2 HH band; saturate to 16 bits. Used at level 2 when LEVELS &gt;= 2.
+Update: PROFILE. MAS v1.07: tuning-noise. [access=rw]</description>
+          <addressOffset>0x813c</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x100</resetValue>
+          <fields>
+            <field>
+              <name>VALUE</name>
+              <description>Unsigned Q8.8 multiplier on effective variance for the level-2 HH band; saturate to 16 bits. Used at level 2 when LEVELS &gt;= 2.
+External: the value is held outside the CSR block; the type is the bus behaviour. [access=rw]</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>16</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>TUNE_NR_L3_LL_SCALE</name>
+          <description>Unsigned Q8.8 multiplier on effective variance for the level-3 LL band; saturate to 16 bits. Used by the Wiener filter when LEVELS = 3; no effect otherwise.
+Update: PROFILE. MAS v1.07: tuning-noise. [access=rw]</description>
+          <addressOffset>0x8140</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x100</resetValue>
+          <fields>
+            <field>
+              <name>VALUE</name>
+              <description>Unsigned Q8.8 multiplier on effective variance for the level-3 LL band; saturate to 16 bits. Used by the Wiener filter when LEVELS = 3; no effect otherwise.
+External: the value is held outside the CSR block; the type is the bus behaviour. [access=rw]</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>16</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>TUNE_NR_L3_LH_SCALE</name>
+          <description>Unsigned Q8.8 multiplier on effective variance for the level-3 LH band; saturate to 16 bits. Used at level 3 when LEVELS &gt;= 3.
+Update: PROFILE. MAS v1.07: tuning-noise. [access=rw]</description>
+          <addressOffset>0x8144</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x100</resetValue>
+          <fields>
+            <field>
+              <name>VALUE</name>
+              <description>Unsigned Q8.8 multiplier on effective variance for the level-3 LH band; saturate to 16 bits. Used at level 3 when LEVELS &gt;= 3.
+External: the value is held outside the CSR block; the type is the bus behaviour. [access=rw]</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>16</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>TUNE_NR_L3_HL_SCALE</name>
+          <description>Unsigned Q8.8 multiplier on effective variance for the level-3 HL band; saturate to 16 bits. Used at level 3 when LEVELS &gt;= 3.
+Update: PROFILE. MAS v1.07: tuning-noise. [access=rw]</description>
+          <addressOffset>0x8148</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x100</resetValue>
+          <fields>
+            <field>
+              <name>VALUE</name>
+              <description>Unsigned Q8.8 multiplier on effective variance for the level-3 HL band; saturate to 16 bits. Used at level 3 when LEVELS &gt;= 3.
+External: the value is held outside the CSR block; the type is the bus behaviour. [access=rw]</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>16</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>TUNE_NR_L3_HH_SCALE</name>
+          <description>Unsigned Q8.8 multiplier on effective variance for the level-3 HH band; saturate to 16 bits. Used at level 3 when LEVELS &gt;= 3.
+Update: PROFILE. MAS v1.07: tuning-noise. [access=rw]</description>
+          <addressOffset>0x814c</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x100</resetValue>
+          <fields>
+            <field>
+              <name>VALUE</name>
+              <description>Unsigned Q8.8 multiplier on effective variance for the level-3 HH band; saturate to 16 bits. Used at level 3 when LEVELS &gt;= 3.
 External: the value is held outside the CSR block; the type is the bus behaviour. [access=rw]</description>
               <bitOffset>0</bitOffset>
               <bitWidth>16</bitWidth>

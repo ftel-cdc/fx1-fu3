@@ -1,4 +1,4 @@
-"""Nhập phần ISP vào FX1.yaml từ CSR v1.07; đối chiếu từng giá trị với regmap C.
+"""Nhập phần ISP vào FX1.yaml từ CSR v1.08; đối chiếu từng giá trị với regmap C.
 
 Chỉ thay vùng có marker ISP. Phần CPU/platform do người phụ trách BSP quản lý.
 Không cần openpyxl; chỉ dùng thư viện chuẩn và PyYAML như generator Neon.
@@ -70,7 +70,7 @@ def read_registers(csr):
         if row.get("C"):
             bits = [int(b) for b in re.findall(r"\d+", row["D"])]
             high, low = bits if len(bits) == 2 else (bits[0], bits[0])
-            if not 0 <= low <= high < 32 or high - low + 1 != int(row["E"]):
+            if not 0 <= low <= high < 32 or high - low + 1 != float(row["E"]):
                 raise ValueError(f"Trường bit sai: {row}")
             register["fields"].append(dict(
                 name=row["C"].upper(), bit_offset=low, bit_width=high - low + 1,
@@ -286,10 +286,10 @@ def import_registers(csr, header):
 def isp_block(csr, header):
     registers = import_registers(csr, header)
     preamble = BEGIN
-    for label, path in (("CSR v1.07", csr), ("regmap v1.07", header)):
+    for label, path in (("CSR v1.08", csr), ("regmap v1.08", header)):
         preamble += f"# {label}: {path.name}; SHA256 {hashlib.sha256(path.read_bytes()).hexdigest()}\n"
     isp = dict(name="ISP", base=Hex(0x11000000),
-               description="ISP FX1 v1.07; đủ register/field từ sheet Flat Registers của CSR. "
+               description="ISP FX1 v1.08; đủ register/field từ sheet Flat Registers của CSR. "
                            "Địa chỉ base theo BSP VP_FX1_V3.0; không thay thế xác nhận map silicon.",
                registers=registers)
     content = yaml.dump([isp], Dumper=Dumper, sort_keys=False, allow_unicode=True, width=110)

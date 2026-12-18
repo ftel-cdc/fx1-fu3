@@ -530,7 +530,7 @@ static void recycle_protection_and_failed_unseal(void)
     for(unsigned bank=0;bank<2;++bank) {
         isp_mmio_t m;mmio_init(&m);fx1_isp_backend_t b;
         fx1_isp_backend_port_t p=mmio_port(&m);CHECK_EQ(fx1_isp_backend_init(&b,&p),NEON_CAMERA_OK);
-        b.config=configuration(&b).stream;
+        b.config=configuration(&b).stream;b.capabilities=m.reg[R(TUNE_CAPS)/4];
         neon_isp_session_transaction_t t={{&scalar,sizeof(scalar),99},NEON_ISP_APPLY_NEXT,0};
         uint32_t base=M(TUNE_STATUS_ACTIVE_VALID)|(bank^1u);
         uint32_t valid=bank?M(TUNE_STATUS_BANK1_VALID):M(TUNE_STATUS_BANK0_VALID);

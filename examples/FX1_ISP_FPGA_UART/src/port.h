@@ -17,6 +17,7 @@ static inline int uart_get(void) {
 extern void (*uart_service)(void);
 void uart_put(uint8_t);
 void text(const char *);
+void dec(uint32_t);
 void hex(uint32_t);
 void log_hex(const char *,uint32_t);
 #endif

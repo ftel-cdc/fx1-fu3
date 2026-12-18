@@ -5,8 +5,8 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "fx1_isp/fx1_isp_csr.h"
-#define FX1_ISP_REG_COUNT 626u
-#define FX1_ISP_FIELD_COUNT 886u
+#define FX1_ISP_REG_COUNT 634u
+#define FX1_ISP_FIELD_COUNT 896u
 #define FX1_ISP_EXPECTED_VER_ID FX1_ISP_COMMON_VER_ID_RESET
 #define FX1_ISP_EXPECTED_VER_DATE FX1_ISP_COMMON_VER_DATE_RESET
 #define FX1_ISP_EXPECTED_TUNE_REV FX1_ISP_TUNE_REV_RESET

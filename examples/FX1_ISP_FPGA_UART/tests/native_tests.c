@@ -49,6 +49,9 @@ static void assert_gain_mapping(const native_state_t *state,uint32_t gain,const 
  assert(isp_iq_bpc_setting(BLOCK(BPC),gain,WIDTH,HEIGHT,&bpc)==ISP_OK);
  assert(isp_iq_cnf_setting(BLOCK(CNF),gain,&cnf)==ISP_OK);
 #undef BLOCK
+ assert(q->noise.levels==nr.levels);
+ assert(!memcmp(q->noise.subband_l2_scale_q8,nr.subband_l2_scale_q8,sizeof(q->noise.subband_l2_scale_q8)));
+ assert(!memcmp(q->noise.subband_l3_scale_q8,nr.subband_l3_scale_q8,sizeof(q->noise.subband_l3_scale_q8)));
  assert(q->noise.enabled==nr.enabled && q->noise.mode==nr.mode && q->noise.median_enabled==nr.median_prefilter_enabled);
  assert(q->noise.manual_variance==nr.manual_variance && q->noise.variance_scale_q8==nr.variance_scale_q8);
  assert(q->noise.variance_min==nr.variance_min && q->noise.variance_max==nr.variance_max);
@@ -72,6 +75,8 @@ static void assert_gain_mapping(const native_state_t *state,uint32_t gain,const 
   assert(q->bpc.points[i].y==(uint16_t)(xy[2]|((uint16_t)xy[3]<<8)));
  }
  assert(q->cnf.enabled==cnf.enabled);
+ if(cnf.mas_valid)assert(q->cnf.mas_valid && q->cnf.gf_eps==cnf.epsilon &&
+  q->cnf.gf_radius==cnf.radius && q->cnf.blend_q8==cnf.blend_weight_q8 && q->cnf.updated==cnf.enabled);
  assert(q->cnf.tuning_chroma_threshold==cnf.chroma_threshold);
  assert(q->cnf.tuning_luma_threshold==cnf.luma_threshold);
  assert(q->cnf.tuning_blend_q8==cnf.chroma_blend_q8);
@@ -88,7 +93,7 @@ static isp_pipeline_block_view_t *mutable_block(native_state_t *state,unsigned i
 }
 /* Synthetic copies of valid wire blocks exercise actual gain gaps, enabled
  * features and factory coordinates absent from the default disabled tuning. */
-static uint8_t nr_wire[548],ee_wire[3444],bpc_wire[200+4*(FX1_ISP_IQ_BPC_MAX_POINTS+1)],cnf_wire[164];
+static uint8_t nr_wire[676],ee_wire[3444],bpc_wire[200+4*(FX1_ISP_IQ_BPC_MAX_POINTS+1)],cnf_wire[164];
 static void install_gain_fixture(native_state_t *state)
 {
  isp_pipeline_block_view_t *nr=mutable_block(state,ISP_PIPELINE_NOISE_2D),*ee=mutable_block(state,ISP_PIPELINE_EE);
@@ -101,7 +106,8 @@ static void install_gain_fixture(native_state_t *state)
  bpc_wire[0]=bpc_wire[1]=bpc_wire[2]=1;put16(bpc_wire+4,2);bpc->size=208;
  put16(bpc_wire+200,2);put16(bpc_wire+202,3);put16(bpc_wire+204,4);put16(bpc_wire+206,5);
  for(unsigned i=0;i<8;++i) {
-  uint8_t *r=nr_wire+4+68*i; r[12]=(uint8_t)(i&1u);
+  uint8_t *r=nr_wire+4+84*i; r[12]=(uint8_t)(i&1u);r[13]=(uint8_t)(1u+i%3u);
+  for(unsigned j=0;j<8;++j)put16(r+68+2*j,(uint16_t)(200+30*j+10*i));
   put16(r+14,(uint16_t)(400+100*i));put16(r+16,(uint16_t)(384+16*i));
   put16(r+18,(uint16_t)(100+i));put16(r+20,(uint16_t)(1000+i));
   for(unsigned j=0;j<4;++j)put16(r+22+2*j,(uint16_t)(128+20*j+i));
@@ -114,15 +120,16 @@ static void install_gain_fixture(native_state_t *state)
   for(unsigned j=0;j<4;++j)put16(r+26+2*j,(uint16_t)(32768+10*i+10*j));
   for(unsigned j=0;j<192;++j)put16(r+34+2*j,(uint16_t)(1000+10*i+j));
   for(unsigned j=0;j<6;++j)put16(bpc_wire+8+24*i+12+2*j,(uint16_t)(50+10*i+j));
-  put16(cnf_wire+4+20*i+12,91);put16(cnf_wire+4+20*i+14,13);put16(cnf_wire+4+20*i+16,128);
+  put16(cnf_wire+4+20*i+12,91);put16(cnf_wire+4+20*i+14,3);put16(cnf_wire+4+20*i+16,128);
  }
 }
 static void gain_mapping_tests(void)
 {
  const isp_pipeline_block_set_t saved=n.package.pipeline;
- assert_gain_mapping(&n,256,&p); /* startup uses package values, not csrw */
- assert(p.iq.noise.manual_variance==400 && p.iq.noise.variance_scale_q8==384 && p.iq.noise.blend_q8==192);
- assert(p.iq.ee.alpha_q15==16384 && p.iq.ee.beta_q15==8192 && p.iq.bpc.threshold[0]==256 && p.iq.bpc.threshold[1]==160);
+ fpga_profile(&p);assert(test_native_init(&n,&p));
+ assert_gain_mapping(&n,n.input_gain,&p); /* startup uses package values, not csrw */
+ assert(p.iq.noise.levels==3 && p.iq.noise.manual_variance==400);
+ assert(p.iq.ee.enabled && p.iq.bpc.threshold[0]==256 && p.iq.bpc.threshold[1]==160);
  install_gain_fixture(&n);
  static const uint32_t gains[]={256,281,320,384,397,512,1024,65536};
  for(unsigned i=0;i<sizeof(gains)/sizeof(gains[0]);++i) {
@@ -133,6 +140,8 @@ static void gain_mapping_tests(void)
    assert(p.iq.bpc.threshold[0]>50 && p.iq.bpc.threshold[0]<60);
   }
  }
+ mutable_block(&n,ISP_PIPELINE_CNF)->schema_revision=2;
+ p.iq.cnf.blend_q8=0;
  /* Enabled old-schema CNF must preserve authored MAS EPS, never infer it. */
  cnf_wire[0]=1;p.iq.cnf.enabled=1;p.iq.cnf.mas_valid=1;p.iq.cnf.updated=1;p.iq.cnf.gf_eps=321;
  assert(native_gain_iq(&n,384,&p));assert(p.iq.cnf.enabled && p.iq.cnf.gf_eps==321);
@@ -227,7 +236,7 @@ static void complete_iq_tests(void)
  assert(!p.iq.gtm.enabled && !p.iq.gtm.manual && p.iq.gtm.key_q8==46 &&
         p.iq.gtm.lwhite_q8==1024 && p.iq.gtm.roi_log2==11);
  for(unsigned i=0;i<65;++i)assert(p.iq.gtm.ratio_q8[i]==256);
- assert(p.iq.dg.enabled && p.iq.dg.gain_q8==256);
+ assert(!p.iq.dg.enabled && p.iq.dg.gain_q8==256);
  assert(!p.iq.csc.standard && p.iq.csc.full_range && !p.iq.csc.look_enabled &&
         p.iq.csc.contrast_q8==256 && !p.iq.csc.brightness);
  assert(p.iq.csc.chroma_matrix_q14[0]==16384 && p.iq.csc.chroma_matrix_q14[3]==16384 &&
@@ -241,8 +250,7 @@ static void complete_iq_tests(void)
  assert(p.iq.input.width==1920 && p.iq.input.height==1080 && !p.iq.input.packing &&
         !p.iq.input.rotation && !p.iq.input.flip && !p.iq.input.crop_left &&
         !p.iq.input.crop_right && !p.iq.input.crop_top && !p.iq.input.crop_bottom);
- assert(p.iq.cnf.enabled && p.iq.cnf.mas_valid && !p.iq.cnf.tuning_chroma_threshold &&
-        !p.iq.cnf.tuning_luma_threshold && p.iq.cnf.tuning_blend_q8==256);
+ assert(p.iq.cnf.enabled && p.iq.cnf.mas_valid && p.iq.cnf.gf_radius==2 && p.iq.cnf.blend_q8<=256);
 #define DECODE_TEST(ID,TYPE,FN) do { \
  isp_pipeline_block_view_t b=*isp_pipeline_block_find(&n.package.pipeline,ISP_PIPELINE_##ID); \
  TYPE out,before;memset(&out,0xa5,sizeof(out));memcpy(&before,&out,sizeof(out)); \
@@ -273,12 +281,12 @@ static void complete_iq_tests(void)
 int main(void)
 {
  complete_iq_tests();
- fpga_profile(&p);p.iq.bpc.enabled=0;assert(test_native_init(&n,&p));
- assert(p.iq.bpc.enabled);
+ fpga_profile(&p);p.iq.bpc.enabled=1;assert(test_native_init(&n,&p));
+ assert(!p.iq.bpc.enabled);
  const isp_pipeline_block_view_t *bpc=isp_pipeline_block_find(&n.package.pipeline,ISP_PIPELINE_BPC);
  isp_bpc_setting_t bpc_setting;
  assert(isp_iq_bpc_setting(bpc,256,WIDTH,HEIGHT,&bpc_setting)==ISP_OK);
- assert(bpc_setting.enabled && !bpc_setting.color_threshold_enable && !bpc_setting.factory_enable);
+ assert(!bpc_setting.enabled && !bpc_setting.color_threshold_enable && !bpc_setting.factory_enable);
  printf("BPC enabled=%u thresholds=%u/%u color=%u factory=%u\n",p.iq.bpc.enabled,p.iq.bpc.threshold[0],p.iq.bpc.threshold[1],p.iq.bpc.color_threshold_enabled,p.iq.bpc.factory_enabled);
 
  printf("PACKAGE schema=%u AEC_rev=%u pipeline=%u struct=%zu\n",n.package.tuning.version,n.package.tuning.aec_extended.revision,n.package.pipeline.count,sizeof(isp_package_t));
@@ -329,9 +337,9 @@ int main(void)
   a.global.sum=(uint64_t)WIDTH*HEIGHT*raw;
   for(unsigned z=0;z<256;++z)a.zones[z].sum=a.zones[z].count*raw;
   memset(a.histogram,0,sizeof(a.histogram));a.histogram[raw/64u]=WIDTH*HEIGHT;
-  p.iq.bpc.enabled=0; /* Live update must restore package-enabled BPC. */
+  p.iq.bpc.enabled=1; /* Live update must restore package-disabled BPC. */
   assert(native_process(&n,&a,&w,&p));
-  assert_gain_mapping(&n,256,&p);
+  assert_gain_mapping(&n,n.input_gain,&p);
   assert(n.proposed.exposure_lines!=initial.exposure_lines || n.proposed.analog_gain_q8!=256);
   assert(n.ae.have_previous_lux);
   assert(n.input_lines==initial.exposure_lines && n.input_gain==initial.analog_gain_q8);

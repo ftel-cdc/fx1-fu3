@@ -40,18 +40,18 @@ memory:
     size: 0x20000000
 peripherals:
 # BEGIN ISP: sinh bởi tools/import_fx1_isp.py; sửa nguồn CSR rồi nhập lại.
-# CSR v1.07: FTEL_IP_ISP_CSR_v1.07.xlsx; SHA256 570b562c4f1695e54aef9a9445165b4a66fc9d9998fe65d27db8aa37d3353ed8
-# regmap v1.07: fx1_isp_csr.h; SHA256 4b76d26c1deca050fad54a6d65b1512e612516107e7987cda1be2df8bff9a023
+# CSR v1.08: FTEL_IP_ISP_CSR_v1.08.xlsx; SHA256 706e9bd49d7c37546ca5eb40c402b2e9af2a632a9cdb9082fd401fa59fe6ac48
+# regmap v1.08: fx1_isp_csr.h; SHA256 3b0499d750d787f0f7c6c4258a3d27fc9642b2f52c0fd3b9e978f03c4ba657cf
   - name: ISP
     base: 0x11000000
-    description: ISP FX1 v1.07; đủ register/field từ sheet Flat Registers của CSR. Địa chỉ base theo BSP VP_FX1_V3.0;
+    description: ISP FX1 v1.08; đủ register/field từ sheet Flat Registers của CSR. Địa chỉ base theo BSP VP_FX1_V3.0;
       không thay thế xác nhận map silicon.
     registers:
       - name: COMMON_VER_DATE
         offset: 0x00000000
         size: 32
         access: ro
-        reset: 0x18102026
+        reset: 0x07122026
         description: Fixed register-map revision date, BCD; not a build timestamp.
         fields:
           - name: YEAR
@@ -66,7 +66,7 @@ peripherals:
             bit_offset: 16
             bit_width: 8
             access: ro
-            reset: 0x00000010
+            reset: 0x00000012
             description: 'Version Date - Month
 
               Month, BCD.'
@@ -74,7 +74,7 @@ peripherals:
             bit_offset: 24
             bit_width: 8
             access: ro
-            reset: 0x00000018
+            reset: 0x00000007
             description: 'Version Date - Day
 
               Day of month, BCD.'
@@ -82,16 +82,16 @@ peripherals:
         offset: 0x00000004
         size: 32
         access: ro
-        reset: 0x00010007
-        description: Pipeline programming ABI revision 1.07. Bayer RAW12 statistics, preset-only scaling, channel
+        reset: 0x00010008
+        description: Pipeline programming ABI revision 1.08. Bayer RAW12 statistics, preset-only scaling, channel
           crop and wide CSC range arithmetic.
         fields:
           - name: VERSION
             bit_offset: 0
             bit_width: 32
             access: ro
-            reset: 0x00010007
-            description: Pipeline ABI 0x00010007; no per-block revision registers.
+            reset: 0x00010008
+            description: Pipeline ABI 0x00010008; no per-block revision registers.
       - name: COMMON_CTRL
         offset: 0x00000008
         size: 32
@@ -149,8 +149,9 @@ peripherals:
             reset: 0x00000000
             description: 'Frame Complete
 
-              1 = the most recently admitted frame has retired on every enabled output, successfully or by recovery.
-              Clears at the next accepted ingress SOF and on reset.'
+              1 = the most recently admitted frame has retired on every enabled output, successfully or by a DMA-scope
+              recovery that aborted it. Clears at the next accepted ingress SOF, on a common-scope recovery (which
+              does not set it) and on hard reset. A recovery with no frame in flight does not set it.'
           - name: ERROR
             bit_offset: 2
             bit_width: 1
@@ -158,8 +159,8 @@ peripherals:
             reset: 0x00000000
             description: 'Error Present
 
-              Live OR of DMA_ERR ALIGN/AXI_RD/AXI_WR, LSC_ERROR, EE_STATUS.ERROR and TUNE_ERROR; flow-control and
-              statistics-drop conditions are excluded. See those registers for the cause.'
+              Live OR of DMA_ERR ALIGN/AXI_RD/AXI_WR/STREAM, LSC_ERROR, EE_STATUS.ERROR and TUNE_ERROR; flow-control
+              and statistics-drop conditions are excluded. See those registers for the cause.'
       - name: COMMON_IRQ_STATUS
         offset: 0x00000010
         size: 32
@@ -185,9 +186,10 @@ peripherals:
             reset: 0x00000000
             description: 'Error Interrupt Status
 
-              Set when DMA_ERR ALIGN, AXI_RD or AXI_WR, any LSC_ERROR bit, EE_STATUS.ERROR or any TUNE_ERROR bit changes
-              from 0 to 1, and on every accepted recovery of any cause. IDMA_UNDERRUN, ODMA_OVERFLOW and statistics
-              drops do not set it.  Write 1 to clear.'
+              Set when DMA_ERR ALIGN, AXI_RD, AXI_WR or STREAM, any LSC_ERROR bit, EE_STATUS.ERROR or any TUNE_ERROR
+              bit changes from 0 to 1, and on every recovery of any cause, also with no frame in flight: a DMA-scope
+              recovery sets it at acceptance, a common-scope recovery at its end, after its reset pulse has cleared
+              the interrupt status. IDMA_UNDERRUN, ODMA_OVERFLOW and statistics drops do not set it.  Write 1 to clear.'
           - name: STATS_READY_IRQ
             bit_offset: 2
             bit_width: 1
@@ -3385,6 +3387,16 @@ peripherals:
 
               0..65535, in 8-bit luma units squared. Windows whose luma variance is well below epsilon are smoothed;
               windows well above it keep chroma following luma. Every code is legal.'
+          - name: GF_RADIUS
+            bit_offset: 16
+            bit_width: 3
+            access: rw
+            reset: 0x00000000
+            description: 'Guided Filter Radius
+
+              0 = radius 2 (5x5, the reset behaviour); 1..4 = radius r, both guided-filter windows (2r+1)x(2r+1),
+              3x3 to 9x9 samples; 5..7 act as 4. A larger radius averages chroma noise over a wider area and bleeds
+              more colour across weak luma edges. Taken with gf_eps at accepted SOF.'
       - name: CNF_STRENGTH
         offset: 0x00001E0C
         size: 32
@@ -3744,7 +3756,7 @@ peripherals:
             reset: 0x00000000
             description: 'AE Statistics Busy
 
-              1 = a frame is being accumulated.'
+              1 = a frame is admitted and not yet retired, whether or not this engine measures it.'
           - name: STAT_DONE
             bit_offset: 1
             bit_width: 1
@@ -4417,7 +4429,7 @@ peripherals:
             reset: 0x00000000
             description: Shared ingress-SOF frame number of the leased statistics. First admitted frame after hard
               reset is 1; wraps modulo 2^32. Common and DMA soft resets preserve the counter. Metadata remains stable
-              until RELEASE; no lease returns zero and sets the ownership error.
+              until RELEASE; no lease returns zero; AWB reads never set TUNE_ERROR.NO_LEASE.
       - name: AWB_RESULT_CTRL
         offset: 0x00002468
         size: 32
@@ -4485,7 +4497,8 @@ peripherals:
             bit_width: 1
             access: ro
             reset: 0x00000000
-            description: 1 while a bank is WRITING, including final accumulation drain.
+            description: 1 while a bank is being written (FILLING, including the final accumulation drain) or holds
+              a result waiting for its frame to retire (FILLED).
           - name: OVERRUN
             bit_offset: 6
             bit_width: 1
@@ -4823,7 +4836,7 @@ peripherals:
             reset: 0x00000000
             description: 'AF Statistics Busy
 
-              1 = a frame is being accumulated.'
+              1 = a frame is admitted and not yet retired, whether or not this engine measures it.'
           - name: FRAME_DONE
             bit_offset: 1
             bit_width: 1
@@ -4855,7 +4868,7 @@ peripherals:
             reset: 0x00000000
             description: 'Focus Scores Valid
 
-              1 = the published scores are from a completed frame.'
+              1 = an AF result is leased (lease valid): the readable scores are from a completed frame.'
       - name: AF_CONTEXT_ID
         offset: 0x00002630
         size: 32
@@ -6102,8 +6115,8 @@ peripherals:
             reset: 0x00000000
             description: 'Data Before SOF
 
-              A beat without TUSER arrived outside a frame (before the first SOF or after a dropped frame); it was
-              discarded.'
+              A beat without TUSER arrived outside a frame (after reset, or after a frame cut short by EARLY_SOF);
+              it was discarded. A beat without TUSER after a complete frame, dropped or delivered, is LONG_FRAME.'
           - name: EARLY_SOF
             bit_offset: 1
             bit_width: 1
@@ -6111,7 +6124,8 @@ peripherals:
             reset: 0x00000000
             description: 'Short Frame
 
-              TUSER arrived before the last line of the frame; the rest of the frame was completed with zero samples
+              TUSER arrived before the last beat of the frame (any position while a frame is open); the TUSER beat
+              is held, so a TLAST on it sets no SHORT_LINE; the rest of the frame was completed with zero samples
               and the SOF starts the next frame.'
           - name: SHORT_LINE
             bit_offset: 2
@@ -6907,8 +6921,9 @@ peripherals:
             access: rw
             reset: 0x00000000
             description: CH2 AI RGB888 preset selector [7:3]. 0=FullRes crop bypass; 8=640x360; 14=640x480; 16=640x640;
-              17=640x384; 18=640x352; 19=512x512; 20=416x416; 21=320x320. All other codes invalid on CH2. FullRes
-              crop must fit 640x640. Output must not exceed crop dimensions. No upscaling.
+              17=640x384; 18=640x352; 19=512x512; 20=416x416; 21=320x320. Other preset codes exceed the CH2 limit
+              (CH2_GEOMETRY_STATUS.ERROR = 5); codes outside the preset table are reserved (ERROR = 4). FullRes crop
+              must fit 640x640. Output must not exceed crop dimensions. No upscaling.
       - name: CH2_RESIZER_CUSTOM_W
         offset: 0x00003404
         size: 32
@@ -7430,15 +7445,15 @@ peripherals:
         offset: 0x00008004
         size: 32
         access: ro
-        reset: 0x00010007
-        description: Extension ABI revision 1.07; requires matching pipeline revision.
+        reset: 0x00010008
+        description: Extension ABI revision 1.08; requires matching pipeline revision.
         fields:
           - name: VALUE
             bit_offset: 0
             bit_width: 32
             access: ro
-            reset: 0x00010007
-            description: Extension ABI 0x00010007.
+            reset: 0x00010008
+            description: Extension ABI 0x00010008.
       - name: TUNE_CAPS
         offset: 0x00008008
         size: 32
@@ -8112,8 +8127,8 @@ peripherals:
         offset: 0x00008100
         size: 32
         access: rw
-        reset: 0x00000004
-        description: 'Noise model and median selection.
+        reset: 0x0000001C
+        description: 'Noise model, median selection and wavelet levels.
 
           Update: PROFILE. MAS v1.07: tuning-noise.'
         fields:
@@ -8131,6 +8146,14 @@ peripherals:
             access: rw
             reset: 0x00000001
             description: 'Median prefilter enabled. Disabled path retains matched timing.
+
+              External: the value is held outside the CSR block; the type is the bus behaviour.'
+          - name: LEVELS
+            bit_offset: 3
+            bit_width: 2
+            access: rw
+            reset: 0x00000003
+            description: 'SWT-4P decomposition levels, 1 to 3. 0 invalidates SEAL. 3 is the compatibility-mode depth.
 
               External: the value is held outside the CSR block; the type is the bus behaviour.'
       - name: TUNE_NR_VARIANCE
@@ -8326,6 +8349,158 @@ peripherals:
             reset: 0x00000000
             description: 'Initial automatic variance after reset or profile switch. Subsequent completed same-profile
               frames replace it.
+
+              External: the value is held outside the CSR block; the type is the bus behaviour.'
+      - name: TUNE_NR_L2_LL_SCALE
+        offset: 0x00008130
+        size: 32
+        access: rw
+        reset: 0x00000100
+        description: 'Unsigned Q8.8 multiplier on effective variance for the level-2 LL band; saturate to 16 bits.
+          Used by the Wiener filter when LEVELS = 2; no effect otherwise.
+
+          Update: PROFILE. MAS v1.07: tuning-noise.'
+        fields:
+          - name: VALUE
+            bit_offset: 0
+            bit_width: 16
+            access: rw
+            reset: 0x00000100
+            description: 'Unsigned Q8.8 multiplier on effective variance for the level-2 LL band; saturate to 16 bits.
+              Used by the Wiener filter when LEVELS = 2; no effect otherwise.
+
+              External: the value is held outside the CSR block; the type is the bus behaviour.'
+      - name: TUNE_NR_L2_LH_SCALE
+        offset: 0x00008134
+        size: 32
+        access: rw
+        reset: 0x00000100
+        description: 'Unsigned Q8.8 multiplier on effective variance for the level-2 LH band; saturate to 16 bits.
+          Used at level 2 when LEVELS >= 2.
+
+          Update: PROFILE. MAS v1.07: tuning-noise.'
+        fields:
+          - name: VALUE
+            bit_offset: 0
+            bit_width: 16
+            access: rw
+            reset: 0x00000100
+            description: 'Unsigned Q8.8 multiplier on effective variance for the level-2 LH band; saturate to 16 bits.
+              Used at level 2 when LEVELS >= 2.
+
+              External: the value is held outside the CSR block; the type is the bus behaviour.'
+      - name: TUNE_NR_L2_HL_SCALE
+        offset: 0x00008138
+        size: 32
+        access: rw
+        reset: 0x00000100
+        description: 'Unsigned Q8.8 multiplier on effective variance for the level-2 HL band; saturate to 16 bits.
+          Used at level 2 when LEVELS >= 2.
+
+          Update: PROFILE. MAS v1.07: tuning-noise.'
+        fields:
+          - name: VALUE
+            bit_offset: 0
+            bit_width: 16
+            access: rw
+            reset: 0x00000100
+            description: 'Unsigned Q8.8 multiplier on effective variance for the level-2 HL band; saturate to 16 bits.
+              Used at level 2 when LEVELS >= 2.
+
+              External: the value is held outside the CSR block; the type is the bus behaviour.'
+      - name: TUNE_NR_L2_HH_SCALE
+        offset: 0x0000813C
+        size: 32
+        access: rw
+        reset: 0x00000100
+        description: 'Unsigned Q8.8 multiplier on effective variance for the level-2 HH band; saturate to 16 bits.
+          Used at level 2 when LEVELS >= 2.
+
+          Update: PROFILE. MAS v1.07: tuning-noise.'
+        fields:
+          - name: VALUE
+            bit_offset: 0
+            bit_width: 16
+            access: rw
+            reset: 0x00000100
+            description: 'Unsigned Q8.8 multiplier on effective variance for the level-2 HH band; saturate to 16 bits.
+              Used at level 2 when LEVELS >= 2.
+
+              External: the value is held outside the CSR block; the type is the bus behaviour.'
+      - name: TUNE_NR_L3_LL_SCALE
+        offset: 0x00008140
+        size: 32
+        access: rw
+        reset: 0x00000100
+        description: 'Unsigned Q8.8 multiplier on effective variance for the level-3 LL band; saturate to 16 bits.
+          Used by the Wiener filter when LEVELS = 3; no effect otherwise.
+
+          Update: PROFILE. MAS v1.07: tuning-noise.'
+        fields:
+          - name: VALUE
+            bit_offset: 0
+            bit_width: 16
+            access: rw
+            reset: 0x00000100
+            description: 'Unsigned Q8.8 multiplier on effective variance for the level-3 LL band; saturate to 16 bits.
+              Used by the Wiener filter when LEVELS = 3; no effect otherwise.
+
+              External: the value is held outside the CSR block; the type is the bus behaviour.'
+      - name: TUNE_NR_L3_LH_SCALE
+        offset: 0x00008144
+        size: 32
+        access: rw
+        reset: 0x00000100
+        description: 'Unsigned Q8.8 multiplier on effective variance for the level-3 LH band; saturate to 16 bits.
+          Used at level 3 when LEVELS >= 3.
+
+          Update: PROFILE. MAS v1.07: tuning-noise.'
+        fields:
+          - name: VALUE
+            bit_offset: 0
+            bit_width: 16
+            access: rw
+            reset: 0x00000100
+            description: 'Unsigned Q8.8 multiplier on effective variance for the level-3 LH band; saturate to 16 bits.
+              Used at level 3 when LEVELS >= 3.
+
+              External: the value is held outside the CSR block; the type is the bus behaviour.'
+      - name: TUNE_NR_L3_HL_SCALE
+        offset: 0x00008148
+        size: 32
+        access: rw
+        reset: 0x00000100
+        description: 'Unsigned Q8.8 multiplier on effective variance for the level-3 HL band; saturate to 16 bits.
+          Used at level 3 when LEVELS >= 3.
+
+          Update: PROFILE. MAS v1.07: tuning-noise.'
+        fields:
+          - name: VALUE
+            bit_offset: 0
+            bit_width: 16
+            access: rw
+            reset: 0x00000100
+            description: 'Unsigned Q8.8 multiplier on effective variance for the level-3 HL band; saturate to 16 bits.
+              Used at level 3 when LEVELS >= 3.
+
+              External: the value is held outside the CSR block; the type is the bus behaviour.'
+      - name: TUNE_NR_L3_HH_SCALE
+        offset: 0x0000814C
+        size: 32
+        access: rw
+        reset: 0x00000100
+        description: 'Unsigned Q8.8 multiplier on effective variance for the level-3 HH band; saturate to 16 bits.
+          Used at level 3 when LEVELS >= 3.
+
+          Update: PROFILE. MAS v1.07: tuning-noise.'
+        fields:
+          - name: VALUE
+            bit_offset: 0
+            bit_width: 16
+            access: rw
+            reset: 0x00000100
+            description: 'Unsigned Q8.8 multiplier on effective variance for the level-3 HH band; saturate to 16 bits.
+              Used at level 3 when LEVELS >= 3.
 
               External: the value is held outside the CSR block; the type is the bus behaviour.'
       - name: TUNE_WB_GB
