@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Fri, 18 Dec 2026 08:00:37 +0700
+Subject: [PATCH] Neon: one DTLS identity for every session, made ahead of the
+ first
+
+dtls_srtp_init() generated a key pair and signed a certificate for each session: on the FX1 FPGA CPU about 2-3 s of
+ECC arithmetic before every offer (a viewer's App waits for it). With CONFIG_DTLS_SHARED_IDENTITY (default 1),
+dtls_srtp_identity_create() makes the key pair and self-signed certificate once (DER kept in static buffers); each
+session parses them (cheap) and so presents the same fingerprint, which WebRTC allows (an RTCCertificate shared by
+connections). Called ahead of the first session by the application, or by the first dtls_srtp_init(); falls back to
+a per-session key pair if it fails. mbedTLS 4 and CONFIG_DTLS_SHARED_IDENTITY 0 keep the per-session key pair.
+---
+ src/dtls_srtp.c | 79 +++++++++++++++++++++++++++++++++++++++++++++++++
+ src/dtls_srtp.h |  5 ++++
+ 2 files changed, 84 insertions(+)
+
+diff --git a/src/dtls_srtp.c b/src/dtls_srtp.c
+index 586c2cd..478ab41 100644
+--- a/src/dtls_srtp.c
++++ b/src/dtls_srtp.c
+@@ -295,6 +295,81 @@ static int dtls_srtp_selfsign_cert(DtlsSrtp* dtls_srtp) {
+ #endif
+ }
+ 
++#ifndef CONFIG_DTLS_SHARED_IDENTITY
++#define CONFIG_DTLS_SHARED_IDENTITY 1
++#endif
++
++#if MBEDTLS_VERSION_NUMBER < 0x04000000 && CONFIG_DTLS_SHARED_IDENTITY
++/* Neon: one DTLS identity (key pair + self-signed certificate) made once and loaded by every session: generating them
++ * per session costs an ECC key generation and a signature (seconds on a small CPU) before each offer. WebRTC
++ * authenticates the certificate by the fingerprint in the SDP, so sessions may share it (as an RTCCertificate). */
++#define DTLS_SRTP_IDENTITY_MAX 1300
++static unsigned char dtls_srtp_identity_key[DTLS_SRTP_IDENTITY_MAX];
++static size_t dtls_srtp_identity_key_len;
++static unsigned char dtls_srtp_identity_cert[DTLS_SRTP_IDENTITY_MAX];
++static size_t dtls_srtp_identity_cert_len;
++
++int dtls_srtp_identity_create(void) {
++  int ret;
++  int len;
++  DtlsSrtp* tmp;
++  if (dtls_srtp_identity_cert_len != 0) {
++    return 0;
++  }
++  tmp = (DtlsSrtp*)calloc(1, sizeof(DtlsSrtp));
++  if (tmp == NULL) {
++    return -1;
++  }
++  mbedtls_x509_crt_init(&tmp->cert);
++  mbedtls_pk_init(&tmp->pkey);
++  mbedtls_entropy_init(&tmp->entropy);
++  mbedtls_ctr_drbg_init(&tmp->ctr_drbg);
++  ret = mbedtls_ctr_drbg_seed(&tmp->ctr_drbg, mbedtls_entropy_func, &tmp->entropy,
++                              (const unsigned char*)"dtls_identity", strlen("dtls_identity"));
++  if (ret == 0) {
++    ret = dtls_srtp_selfsign_cert(tmp);
++  }
++  if (ret == 0) {
++    len = mbedtls_pk_write_key_der(&tmp->pkey, dtls_srtp_identity_key, sizeof(dtls_srtp_identity_key));
++    if (len > 0 && tmp->cert.raw.len <= sizeof(dtls_srtp_identity_cert)) {
++      /* the DER is written at the end of the buffer */
++      memmove(dtls_srtp_identity_key, dtls_srtp_identity_key + sizeof(dtls_srtp_identity_key) - len, (size_t)len);
++      dtls_srtp_identity_key_len = (size_t)len;
++      memcpy(dtls_srtp_identity_cert, tmp->cert.raw.p, tmp->cert.raw.len);
++      dtls_srtp_identity_cert_len = tmp->cert.raw.len;
++    } else {
++      ret = -1;
++    }
++  }
++  mbedtls_x509_crt_free(&tmp->cert);
++  mbedtls_pk_free(&tmp->pkey);
++  mbedtls_ctr_drbg_free(&tmp->ctr_drbg);
++  mbedtls_entropy_free(&tmp->entropy);
++  free(tmp);
++  if (ret != 0) {
++    LOGE("DTLS identity not created -0x%.4x", (unsigned int)-ret);
++  }
++  return ret;
++}
++
++static int dtls_srtp_load_identity(DtlsSrtp* dtls_srtp) {
++  int ret;
++  if (dtls_srtp_identity_cert_len == 0 && dtls_srtp_identity_create() != 0) {
++    return dtls_srtp_selfsign_cert(dtls_srtp); /* fall back to a key pair of this session */
++  }
++  ret = mbedtls_x509_crt_parse_der(&dtls_srtp->cert, dtls_srtp_identity_cert, dtls_srtp_identity_cert_len);
++  if (ret == 0) {
++    ret = mbedtls_pk_parse_key(&dtls_srtp->pkey, dtls_srtp_identity_key, dtls_srtp_identity_key_len, NULL, 0,
++                               mbedtls_ctr_drbg_random, &dtls_srtp->ctr_drbg);
++  }
++  return ret;
++}
++#else
++int dtls_srtp_identity_create(void) {
++  return 0; /* mbedTLS 4 or CONFIG_DTLS_SHARED_IDENTITY 0: a key pair per session */
++}
++#endif
++
+ #if CONFIG_MBEDTLS_DEBUG
+ static void dtls_srtp_debug(void* ctx, int level, const char* file, int line, const char* str) {
+   LOGD("%s:%04d: %s", file, line, str);
+@@ -383,7 +458,11 @@ int dtls_srtp_init(DtlsSrtp* dtls_srtp, DtlsSrtpRole role, void* user_data) {
+   mbedtls_ssl_conf_dbg(&dtls_srtp->conf, dtls_srtp_debug, NULL);
+ #endif
+ 
++#if MBEDTLS_VERSION_NUMBER < 0x04000000 && CONFIG_DTLS_SHARED_IDENTITY
++  ret = dtls_srtp_load_identity(dtls_srtp); /* Neon: the shared identity */
++#else
+   ret = dtls_srtp_selfsign_cert(dtls_srtp);
++#endif
+   if (ret != 0) {
+     LOGE("dtls_srtp_selfsign_cert failed -0x%.4x", (unsigned int)-ret);
+     return -1;
+diff --git a/src/dtls_srtp.h b/src/dtls_srtp.h
+index 01a8a8d..e797b8e 100644
+--- a/src/dtls_srtp.h
++++ b/src/dtls_srtp.h
+@@ -93,6 +93,11 @@ typedef struct DtlsSrtp {
+ 
+ int dtls_srtp_init(DtlsSrtp* dtls_srtp, DtlsSrtpRole role, void* user_data);
+ 
++/* Neon: make the DTLS identity (key pair + self-signed certificate) every session loads, ahead of the first one
++ * (dtls_srtp_init() makes it otherwise). Not thread-safe: call before sessions are created, or from the task that
++ * creates them. 0 on success. */
++int dtls_srtp_identity_create(void);
++
+ void dtls_srtp_deinit(DtlsSrtp* dtls_srtp);
+ 
+ int dtls_srtp_create_cert(DtlsSrtp* dtls_srtp);
+-- 
+2.52.0
+

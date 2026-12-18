@@ -310,6 +310,10 @@ neon_status_t neon_webrtc_peer_create(neon_webrtc_t **session, const neon_webrtc
     return NEON_OK;
 }
 
+neon_status_t neon_webrtc_prepare_identity(void) {
+    return dtls_srtp_identity_create() == 0 ? NEON_OK : NEON_ERROR;
+}
+
 neon_status_t neon_webrtc_peer_set_answer(neon_webrtc_t *session, const char *answer) {
     if (!webrtc_valid(session) || answer == NULL || strstr(answer, "v=0") == NULL) {
         return NEON_INVALID_PARAM;

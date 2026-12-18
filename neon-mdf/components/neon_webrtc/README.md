@@ -114,7 +114,10 @@ not catch differences of the board's formatter (`neon_net_port_vsnprintf`) or of
 board run (`examples/NET_WEBRTC_WHIP`, PASS 2026-12-16) is the reference.
 
 Patches 0011..0013 (2026-12-18): 0011 ICE (above); 0012 reliable internal SCTP (above); 0013 SDP lines and the remote
-ICE ufrag/password copied within their buffers (the answer comes from the network).
+ICE ufrag/password copied within their buffers (the answer comes from the network); 0014 a failed DTLS handshake fails
+the connection; 0015 (`CONFIG_NEON_MDF_WEBRTC_SHARED_IDENTITY`, default n) one DTLS identity (key pair + self-signed
+certificate) made once (`neon_webrtc_prepare_identity()`) and loaded by every session instead of an ECC key generation
+and a signature per session.
 
 Not built: usrsctp, audio, mDNS candidates, relayed candidates of our own (TURN Allocate), trickle ICE, libpeer's
 MQTT/HTTP signaling client.

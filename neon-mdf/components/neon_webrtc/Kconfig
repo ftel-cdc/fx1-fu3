@@ -34,6 +34,16 @@ config NEON_MDF_WEBRTC_DATACHANNEL
         patch 0012 (retransmission, in-order delivery, reassembly): about
         5 KiB of code. Off: stubs, WHIP and video-only peers.
 
+config NEON_MDF_WEBRTC_SHARED_IDENTITY
+    bool "One DTLS identity for every session, made ahead (libpeer patch 0015)"
+    default n
+    help
+        The ECDSA P-256 key pair and self-signed certificate are made once
+        (neon_webrtc_prepare_identity() or the first session) and loaded by
+        each session: an offer no longer waits for seconds of software ECC.
+        About 2 KiB of code (key/certificate write and parse). Off: a key pair
+        per session.
+
 config NEON_MDF_WEBRTC_LOG_LEVEL
     int "libpeer log level (0 error, 1 warn, 2 info, 3 debug)"
     default 2

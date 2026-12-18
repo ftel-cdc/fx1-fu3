@@ -52,9 +52,17 @@ function(neon_mdf_process_kconfig APP_DIR)
   # One configuration per app (<APP_DIR>/sdkconfig). An app that needs another configuration for one
   # target (e.g. a self test on the VP, real servers on the FPGA) keeps it complete in
   # <APP_DIR>/sdkconfig.<NEON_MDF_TARGET>, which then replaces sdkconfig for that target.
+  # A profile of the same target (e.g. local test servers vs production servers) is chosen at configure time with
+  # -DNEON_MDF_SDKCONFIG=<file> (absolute, or relative to <APP_DIR>), typically from a preset of the app.
   set(_sdkconfig_file ${APP_DIR}/sdkconfig)
   if(DEFINED NEON_MDF_TARGET AND EXISTS ${APP_DIR}/sdkconfig.${NEON_MDF_TARGET})
     set(_sdkconfig_file ${APP_DIR}/sdkconfig.${NEON_MDF_TARGET})
+  endif()
+  if(NEON_MDF_SDKCONFIG)
+    get_filename_component(_sdkconfig_file ${NEON_MDF_SDKCONFIG} ABSOLUTE BASE_DIR ${APP_DIR})
+    if(NOT EXISTS ${_sdkconfig_file})
+      message(FATAL_ERROR "NEON_MDF_SDKCONFIG: ${_sdkconfig_file} does not exist")
+    endif()
   endif()
   message(STATUS "[kconfig] configuration ${_sdkconfig_file}")
   set(_config_dir ${CMAKE_BINARY_DIR}/config)

@@ -173,6 +173,14 @@ neon_status_t neon_webrtc_whip_start(neon_webrtc_t **session, const neon_webrtc_
 neon_status_t neon_webrtc_peer_create(neon_webrtc_t **session, const neon_webrtc_peer_config_t *config, char *offer,
                                       uint32_t offer_bytes);
 /**
+ * @brief Make the DTLS identity (ECDSA P-256 key pair + self-signed certificate) that every session presents, ahead of
+ *        the first session (libpeer patch 0015): offers then go out without seconds of key generation each.
+ * @return NEON_OK (also without CONFIG_NEON_MDF_WEBRTC_SHARED_IDENTITY: nothing to do, a key pair per session) or
+ *         NEON_ERROR (sessions then make their own key pair).
+ * @note Call from the task that creates the sessions (not thread-safe), before or between sessions.
+ */
+neon_status_t neon_webrtc_prepare_identity(void);
+/**
  * @brief Peer mode: apply the peer's SDP answer (with its candidates); ICE and DTLS start in the session task.
  * @return NEON_OK, NEON_INVALID_PARAM or NEON_BUSY (an answer was applied already).
  */

@@ -46,6 +46,11 @@ target_compile_definitions(neon_mdf_libpeer PUBLIC
   LOG_REDIRECT=1 LOG_LEVEL=${CONFIG_NEON_MDF_WEBRTC_LOG_LEVEL}
   # Receive side unused (publisher): small reassembly buffer instead of 100 KiB.
   CONFIG_MAX_NALU_SIZE=4096)
+if(CONFIG_NEON_MDF_WEBRTC_SHARED_IDENTITY)
+  target_compile_definitions(neon_mdf_libpeer PUBLIC CONFIG_DTLS_SHARED_IDENTITY=1)
+else()
+  target_compile_definitions(neon_mdf_libpeer PUBLIC CONFIG_DTLS_SHARED_IDENTITY=0)
+endif()
 target_compile_options(neon_mdf_libpeer PRIVATE
   -include ${CMAKE_CURRENT_LIST_DIR}/port/neon_webrtc_libpeer_port.h -w)
 target_link_libraries(neon_mdf_libpeer PUBLIC neon_mdf_tls neon_mdf_mbedtls neon_mdf::net neon_mdf::freertos)
