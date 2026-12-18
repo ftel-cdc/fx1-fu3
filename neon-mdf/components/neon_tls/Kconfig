@@ -132,7 +132,7 @@ config NEON_MDF_TLS_HW_ECDSA
     default y
     select NEON_MDF_DRIVER_ECDSA
     help
-        mbedtls_ecdsa_sign*() and mbedtls_ecdsa_verify() of a 32-byte hash
+        mbedtls_ecdsa_sign*() and mbedtls_ecdsa_verify() of a hash (leftmost 256 bits)
         on P-256 (key exchange signatures, certificates, DTLS of WebRTC).
         Used only when the engine takes the digest
         (neon_ecdsa_get_input_kind() == NEON_ECDSA_INPUT_DIGEST after the

@@ -7,7 +7,7 @@
  *                            mbedtls_gcm_auth_decrypt() with a 96-bit IV and a 12..16-byte tag -> aes_gcm driver
  *            chacha20.c      every 64-byte keystream block -> chacha20 driver (Poly1305 stays in software)
  *            sha256.c        one-shot mbedtls_sha256() (also mbedtls_md() of a buffer) -> sha driver
- *            ecdsa.c         mbedtls_ecdsa_verify() and mbedtls_ecdsa_sign*() on P-256 with a 32-byte hash ->
+ *            ecdsa.c         mbedtls_ecdsa_verify() and mbedtls_ecdsa_sign*() on P-256 (hash of any length) ->
  *                            ecdsa driver, only when the engine takes a digest (neon_ecdsa_get_input_kind() after
  *                            the first init: PDI profile1_1812 on)
  *          Everything else stays in software, and so does an operation whose engine is absent, busy (another
@@ -148,7 +148,9 @@ int neon_tls_hw_chacha20_block(const uint32_t state[16], unsigned char keystream
 int neon_tls_hw_sha256(const unsigned char *input, size_t ilen, unsigned char output[32]);
 
 /**
- * @brief ECDSA verification hook (ecdsa.c mbedtls_ecdsa_verify_restartable() without restart context).
+ * @brief ECDSA verification hook (ecdsa.c mbedtls_ecdsa_verify_restartable() without restart context). P-256, hash of
+ *        any length: the engine gets the integer mbedTLS derives (leftmost 256 bits, so a SHA-384 CertificateVerify
+ *        runs on the engine too).
  * @return 0 (valid), MBEDTLS_ERR_ECP_VERIFY_FAILED, or NEON_TLS_HW_NOT_HANDLED.
  */
 int neon_tls_hw_ecdsa_verify(const struct mbedtls_ecp_group *grp, const unsigned char *buf, size_t blen,
@@ -157,8 +159,10 @@ int neon_tls_hw_ecdsa_verify(const struct mbedtls_ecp_group *grp, const unsigned
 
 /**
  * @brief ECDSA signature hook (ecdsa.c mbedtls_ecdsa_sign_restartable() without restart context): P-256 over a
- *        32-byte digest on the engine. The engine's nonce is deterministic (RFC 6979, HMAC-SHA-256), a valid nonce
- *        for every caller: f_rng is not used.
+ *        hash of any length (leftmost 256 bits, as mbedTLS) on the engine. The engine's nonce is deterministic
+ *        (RFC 6979 with HMAC-SHA-256 over the truncated hash), a valid nonce for every caller: f_rng is not used. With
+ *        a SHA-256 hash the signature equals mbedTLS's deterministic one; with a longer hash it differs (mbedTLS runs
+ *        its HMAC-DRBG with the message hash) but is just as valid.
  * @return 0 (r and s written), an mbedTLS error, or NEON_TLS_HW_NOT_HANDLED.
  */
 int neon_tls_hw_ecdsa_sign(const struct mbedtls_ecp_group *grp, struct mbedtls_mpi *r, struct mbedtls_mpi *s,

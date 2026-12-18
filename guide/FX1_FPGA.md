@@ -326,7 +326,8 @@ Board 2026-12-18: probe PASS (bản đồ như PDI 1712: SYSRAM 4 MiB, DDR4 `0xB
 cycle, timer 1 kHz, PLIC ETH ID 6; ECDSA VERSION `0x00010000`). `FX1_CRYPTO_TEST` 87/87 trên `FX1_FPGA_CAM` và
 `FX1_FPGA_CAM_DDR`: init dò ra **DIGEST** (16.8 ms), KAT khớp RFC 6979, ký 16.7 ms / verify 31.8 ms. `NET_CAM_H264`
 (camera thật, 60 s): ~9.8 frame/s (encoder 102 ms), ISP ~30 frame/s, `isp_drop` 0, `isp_fault` 0, `isp_stream_err` 0,
-CRC CSI 0, exit PASS. DTLS với ECDSA phần cứng (WebRTC) chưa đo.
+CRC CSI 0, exit PASS. `NET_WEBRTC_WHIP` → MediaMTX qua USB-Eth: PASS, toàn bộ ECDSA của DTLS chạy trên khối (ký 2, verify 1,
+phần mềm 0; verify CertificateVerify SHA-384 của pion lấy 256 bit trái của hash), kết nối 3.47 s (5.3 s ở PDI 1512).
 
 Lịch sử: PDI 1210 (`Xmipi_Fisp_Fh264_Feth_1210`, Xilinx CSI-2 RX, ISP v1.07, H.264 190 MHz, không PLIC/timer) chạy
 hai example bare metal (RAW 2.8 frame/s, H.264 9.2 frame/s với CPU bận); chi tiết `docs/md/net/cam_dual_stream.md`

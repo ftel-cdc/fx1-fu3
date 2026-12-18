@@ -129,6 +129,7 @@ static void hw_gcm_open(void);
 static int hw_ecdsa_lock(void);
 static void hw_ecdsa_unlock(void);
 static int hw_ecdsa_open(void);
+static void hw_ecdsa_digest(const unsigned char *buf, size_t blen, uint8_t digest[NEON_ECDSA_P256_INPUT_BYTES]);
 #endif
 #if !defined(CONFIG_NEON_MDF_NET_NO_SYS)
 static int hw_mutex_take(SemaphoreHandle_t *mutex, uint32_t wait_ms) __attribute__((unused));
@@ -397,11 +398,12 @@ int neon_tls_hw_ecdsa_verify(const struct mbedtls_ecp_group *grp, const unsigned
                              const struct mbedtls_mpi *s) {
 #if defined(CONFIG_NEON_MDF_TLS_HW_ECDSA)
     /* The engine serves only when it takes the digest (input kind DIGEST, checked when hw_ecdsa_open() opens it). */
-    if (grp == NULL || grp->id != MBEDTLS_ECP_DP_SECP256R1 || blen != NEON_ECDSA_P256_INPUT_BYTES ||
-        hw_ecdsa_engine == HW_ENGINE_ABSENT) {
+    if (grp == NULL || grp->id != MBEDTLS_ECP_DP_SECP256R1 || blen == 0U || hw_ecdsa_engine == HW_ENGINE_ABSENT) {
         ++hw_stats.ecdsa_verify_sw;
         return NEON_TLS_HW_NOT_HANDLED;
     }
+    uint8_t digest[NEON_ECDSA_P256_INPUT_BYTES];
+    hw_ecdsa_digest(buf, blen, digest);
     uint8_t point[1U + NEON_ECDSA_P256_PUBLIC_KEY_BYTES];
     uint8_t signature[NEON_ECDSA_P256_SIGNATURE_BYTES];
     size_t point_size = 0U;
@@ -422,7 +424,7 @@ int neon_tls_hw_ecdsa_verify(const struct mbedtls_ecp_group *grp, const unsigned
     neon_status_t status = NEON_NOT_SUPPORTED;
     uint32_t valid = 0U;
     if (hw_ecdsa_open()) {
-        status = neon_ecdsa_verify(&hw_ecdsa, NEON_ECDSA_CURVE_P256, &point[1], buf, signature, &valid);
+        status = neon_ecdsa_verify(&hw_ecdsa, NEON_ECDSA_CURVE_P256, &point[1], digest, signature, &valid);
     }
     hw_stats.hw_cycles += hw_cycles() - start;
     hw_ecdsa_unlock();
@@ -445,11 +447,12 @@ int neon_tls_hw_ecdsa_verify(const struct mbedtls_ecp_group *grp, const unsigned
 int neon_tls_hw_ecdsa_sign(const struct mbedtls_ecp_group *grp, struct mbedtls_mpi *r, struct mbedtls_mpi *s,
                            const struct mbedtls_mpi *d, const unsigned char *buf, size_t blen) {
 #if defined(CONFIG_NEON_MDF_TLS_HW_ECDSA)
-    if (grp == NULL || grp->id != MBEDTLS_ECP_DP_SECP256R1 || blen != NEON_ECDSA_P256_INPUT_BYTES ||
-        hw_ecdsa_engine == HW_ENGINE_ABSENT) {
+    if (grp == NULL || grp->id != MBEDTLS_ECP_DP_SECP256R1 || blen == 0U || hw_ecdsa_engine == HW_ENGINE_ABSENT) {
         ++hw_stats.ecdsa_sign_sw;
         return NEON_TLS_HW_NOT_HANDLED;
     }
+    uint8_t digest[NEON_ECDSA_P256_INPUT_BYTES];
+    hw_ecdsa_digest(buf, blen, digest);
     uint8_t key[NEON_ECDSA_P256_BYTES];
     uint8_t signature[NEON_ECDSA_P256_SIGNATURE_BYTES];
     if (mbedtls_mpi_cmp_int(d, 1) < 0 || mbedtls_mpi_cmp_mpi(d, &grp->N) >= 0 ||
@@ -465,7 +468,7 @@ int neon_tls_hw_ecdsa_sign(const struct mbedtls_ecp_group *grp, struct mbedtls_m
     const uint32_t start = hw_cycles();
     neon_status_t status = NEON_NOT_SUPPORTED;
     if (hw_ecdsa_open()) {
-        status = neon_ecdsa_sign(&hw_ecdsa, NEON_ECDSA_CURVE_P256, key, buf, signature);
+        status = neon_ecdsa_sign(&hw_ecdsa, NEON_ECDSA_CURVE_P256, key, digest, signature);
     }
     mbedtls_platform_zeroize(key, sizeof(key));
     hw_stats.hw_cycles += hw_cycles() - start;
@@ -572,6 +575,18 @@ static int hw_ecdsa_open(void) {
         hw_ecdsa_engine = engine;
     }
     return hw_ecdsa_engine == HW_ENGINE_READY ? 1 : 0;
+}
+
+/* Engine input block for a hash of blen bytes on P-256: the integer mbedTLS derive_mpi() takes, i.e. the leftmost
+ * 256 bits of a longer hash (SHA-384/512, e.g. a DTLS CertificateVerify after a peer chose ecdsa+SHA-384), a shorter
+ * one right-aligned behind leading zeros. The engine then computes the same e (and the same RFC 6979 h1 octets). */
+static void hw_ecdsa_digest(const unsigned char *buf, size_t blen, uint8_t digest[NEON_ECDSA_P256_INPUT_BYTES]) {
+    if (blen >= NEON_ECDSA_P256_INPUT_BYTES) {
+        memcpy(digest, buf, NEON_ECDSA_P256_INPUT_BYTES);
+    } else {
+        memset(digest, 0, NEON_ECDSA_P256_INPUT_BYTES - blen);
+        memcpy(&digest[NEON_ECDSA_P256_INPUT_BYTES - blen], buf, blen);
+    }
 }
 #endif
 

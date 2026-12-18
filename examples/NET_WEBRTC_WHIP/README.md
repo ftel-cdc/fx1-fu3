@@ -42,6 +42,14 @@ seconds, connection timeout. `CONFIG_NEON_MDF_WEBRTC_LOG_LEVEL` sets libpeer's l
 
 ## Status
 
+2026-12-18, board (PDI `profile1_1812`, signature engine takes the digest; same link and MediaMTX): **PASS**. ECDSA of the
+DTLS handshake on the engine: 2 signatures (own self-signed certificate, ServerKeyExchange) and 1 verification (pion's
+CertificateVerify, ecdsa+SHA-384 as the first scheme of mbedTLS's CertificateRequest: the hook gives the engine the
+leftmost 256 bits), 0 in software; ICE + DTLS-SRTP connected **3.47 s** after the start (4.74 s while that verification
+still ran in software, 5.3 s on PDI 1512 with all ECC in software). 60 s: 910 frames, 0 dropped, 2275 SRTP packets
+encrypted by the AES-GCM engine, 90 SRTCP decrypted, `gcm_sw=0`, `hw_err=0`; MediaMTX "stream is available and online,
+1 track (H264)". The summary now prints the ECDSA engine/software counters.
+
 2026-12-16, board (PDI `profile1_crypto_1512`, direct link to MediaMTX v1.22.1 on the dev PC): **PASS**.
 Image 281472 B (loader 25 s at 11 KiB/s). WHIP offer/answer 1.4 s, ICE + DTLS-SRTP connected 5.3 s after the start
 (ECC in software). 60 s run: 909 frames (15.2 fps), 0 dropped, 1203 KiB (~164 kbit/s), 2274 SRTP packets all

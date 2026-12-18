@@ -201,6 +201,12 @@ static int whip_run(void) {
     whip_log_value("SUMMARY AES-GCM engine encryptions", hw.gcm_encrypt_hw);
     whip_log_value("SUMMARY software GCM calls", hw.gcm_sw);
     whip_log_value("SUMMARY engine errors", hw.hw_errors);
+    /* DTLS ECDSA P-256 (own certificate, ServerKeyExchange, the peer's CertificateVerify): on the engine when it takes
+     * the digest (PDI profile1_1812 on), else in software. */
+    whip_log_value("SUMMARY ECDSA engine signatures", hw.ecdsa_sign_hw);
+    whip_log_value("SUMMARY ECDSA software signatures", hw.ecdsa_sign_sw);
+    whip_log_value("SUMMARY ECDSA engine verifications", hw.ecdsa_verify_hw);
+    whip_log_value("SUMMARY ECDSA software verifications", hw.ecdsa_verify_sw);
     if (result == 0 && (sent == 0U || hw.gcm_encrypt_hw == 0U || hw.hw_errors != 0U)) {
         result = WHIP_FAIL_BASE + 7;
     }
