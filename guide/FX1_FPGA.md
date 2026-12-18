@@ -297,11 +297,30 @@ khác PDI 1512 ở ba điểm (probe `tools/fx1_fpga/probe` 2026-12-17, PASS):
   (`CONFIG_NEON_MDF_DRIVER_AES_GCM_DMA`; **phải tắt cho PDI 1512**, ở đó truy cập controller gây trap). Gói 1200 B:
   18.9k cycle tại chỗ, so với 121.5k qua cửa sổ AXI.
 - Frame guard CSI→ISP (`699bf64`): luồng camera không còn đứng sau khi app khởi động lại sensor.
-- ECDSA vẫn băm lại đầu vào như PDI 1512 (`CONFIG_NEON_MDF_DRIVER_ECDSA_DIGEST_INPUT` mặc định n).
+- ECDSA vẫn băm lại đầu vào như PDI 1512 (input kind MESSAGE).
 
 `NET_CAM_WEBRTC` trên PDI này (target `FX1_FPGA_CAM_DDR`, camera thật): PASS, ~9.8 frame/s (giới hạn encoder),
 350 gói SRTP/s, GCM 0.30 ms/gói bằng DMA tại chỗ (gói RTP dựng trong `.aes_dma`, libpeer patch 0010). Chi tiết:
 `docs/md/net/cam_webrtc.md` §6, `docs/md/crypto/fx1_crypto_drivers.md` §8 (superproject).
+
+### 9.2 PDI `profile1_1812` (2026-12-18)
+
+PDI `/home/shared/fx1_fpga/runs/profile1_1812/m_fpt_fx1_camera_board_top.pdi` (fx1_v2_fpga `dev` `67d3463`: chỉ thêm
+xử lý tham số `u_ec` của IP chữ ký mới; bản đồ bộ nhớ, DDR exec, AES DMA như PDI 1712). Hai IP đổi:
+- **ECDSA bỏ băm nội bộ** (fx1-ip `digital_signature` `dev` `14674c6`): ở dạng prehash, các bước băm của ROM ECDSA
+  (e và h1 của RFC 6979) đọc thẳng 32 byte ở `OFF_MSG` làm digest → e = input (`NEON_ECDSA_INPUT_DIGEST`); ký/verify
+  ECDSA dạng khác bị từ chối (`ERR.OPUNS`). Driver tự dò kiểu đầu vào khi init (Kconfig choice
+  `NEON_MDF_DRIVER_ECDSA_INPUT`, mặc định `_AUTO`: một chữ ký KAT RFC 6979 A.2.5), nên cùng một firmware chạy đúng
+  trên PDI 1512/1712 (MESSAGE) và 1812 (DIGEST); `neon_tls` chỉ dùng engine khi kiểu là DIGEST (ký + verify P-256 cho
+  TLS/DTLS, mutex riêng).
+- **ISP** (ip-dev `fox_isp` nhánh `hcmut` `b4ea050`, Phuongnn; VER_ID vẫn `0x00010008`): CH0/CH1 vẫn I420 planar, layout
+  không đổi. Khi CH2 RGB bật cùng một kênh YUV (`OUTPUT_ENABLE` 5/6/7) mà cả 4 slot RGB đang bị giữ, frame chỉ ra kênh
+  YUV (`CH2_DROP_COUNT` `0x3494`), video không bị chặn; DMA RGB lấy slot FREE thấp nhất khi slot vòng bị giữ.
+  Stream sống CH1 chính + DROP: thiếu slot CH1 thì bỏ cả frame vào (`CH1_NO_BUF_DROP_COUNT` `0x3294`);
+  `CH1_SLOT_CTRL.FLEX` (`0x327C`, mặc định 0, backend Neon cần 0). Sửa khóa grant AXI ghi theo AWVALID (lỗi drop
+  frame). Thanh ghi: `Include/fx1_isp/fx1_isp_csr_ext.h` (ngoài bank sinh tự động; RTL cũ đọc ra 0). Backend ISP
+  đưa `ch2_drops` / `ch1_no_buf_drops` vào `neon_isp_hw_snapshot_t` (chỉ đọc ở chế độ CH1/CH2). Các app camera chỉ
+  dùng CH0 → không phải đổi.
 
 Lịch sử: PDI 1210 (`Xmipi_Fisp_Fh264_Feth_1210`, Xilinx CSI-2 RX, ISP v1.07, H.264 190 MHz, không PLIC/timer) chạy
 hai example bare metal (RAW 2.8 frame/s, H.264 9.2 frame/s với CPU bận); chi tiết `docs/md/net/cam_dual_stream.md`

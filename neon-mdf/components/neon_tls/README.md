@@ -156,13 +156,14 @@ sources instead; each is marked `Neon:` and compiled only when its `NEON_TLS_HW_
 | `include/mbedtls/gcm.h`, `library/gcm.c` | `mbedtls_gcm_setkey` keeps an AES-128 key; `mbedtls_gcm_crypt_and_tag` (encrypt), `mbedtls_gcm_auth_decrypt` | AES-GCM (`aes_gcm`) | AES-128, IV 12 bytes, tag 12..16 bytes, payload >= `_GCM_MIN_BYTES` |
 | `library/chacha20.c` | `chacha20_block()` | ChaCha20 (`chacha20`) | every block (ChaCha20-Poly1305 records, Poly1305 keys); Poly1305 stays in software |
 | `library/sha256.c` | `mbedtls_sha256()` one-shot (also `mbedtls_md()` of a buffer: certificate signatures) | SHA-256 (`sha`) | SHA-256 (not 224), input >= `_SHA256_MIN_BYTES`; streaming hashes (transcript, HMAC) need state copies the engine cannot make |
-| `library/ecdsa.c` | `mbedtls_ecdsa_verify_restartable()` without restart context | ECDSA (`ecdsa`) | P-256, 32-byte hash, **and** `neon_ecdsa_get_input_kind() == NEON_ECDSA_INPUT_DIGEST`: the current IP re-hashes its input, so verification stays in software (counted) |
+| `library/ecdsa.c` | `mbedtls_ecdsa_sign_restartable()` (also the deterministic signature) and `mbedtls_ecdsa_verify_restartable()` without restart context | ECDSA (`ecdsa`) | P-256, 32-byte hash, **and** the engine takes the digest: `neon_ecdsa_get_input_kind() == NEON_ECDSA_INPUT_DIGEST` after the first init (PDI `profile1_1812` on; PDIs 1512/1712 re-hash their input, so ECDSA stays in software there, counted) |
 
 `port/neon_tls_hw.c` opens each engine on first use (an image without it is never tried again), keeps the
 key loaded in the engine (TLS alternates the read and write keys), serializes the engines (ChaCha20 blocks in a
-critical section, the others with one FreeRTOS mutex, at most 20 ms wait, then software) and counts the work:
+critical section; AES-GCM and SHA-256 with one FreeRTOS mutex, at most 20 ms wait, then software; ECDSA with its own
+mutex, at most 250 ms wait, so a 17-32 ms signature never holds SRTP's AES-GCM back) and counts the work:
 `neon_tls_hw_get_stats()` (`gcm_encrypt_hw`, `gcm_decrypt_hw`, `gcm_sw`, `chacha20_blocks_hw/sw`,
-`sha256_hw/sw`, `ecdsa_verify_hw/sw`, `hw_errors`, `hw_cycles`, `last_ciphersuite` of the last altcp
+`sha256_hw/sw`, `ecdsa_verify_hw/sw`, `ecdsa_sign_hw/sw`, `hw_errors`, `hw_cycles`, `last_ciphersuite` of the last altcp
 handshake). An engine error falls back to software, except an AES-GCM call with an in-place buffer the engine
 may already have overwritten: that record fails instead.
 

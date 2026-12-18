@@ -5,6 +5,7 @@
 #include "isp/neon_isp_geometry.h"
 #include "isp/neon_isp_claim.h"
 #include "fx1_isp/fx1_isp_csr.h"
+#include "fx1_isp/fx1_isp_csr_ext.h"
 #define R(n) FX1_ISP_##n##_OFFSET
 #define M(n) FX1_ISP_##n##_MASK
 /* NV12 output CSR selection; shared IQ/input configuration is unchanged. */
@@ -338,6 +339,9 @@ static void snapshot(fx1_isp_backend_t *b, fx1_isp_irq_bits_t irq)
     b->lsc_error = rd(b, R(LSC_ERROR)); b->ee_status = rd(b, R(EE_STATUS));
     e->lsc_error = b->lsc_error; e->ee_status = b->ee_status;
     e->stream_error = b->stream_error; e->stream_error_seen = b->stream_error_seen; e->stream_drops = b->stream_drops;
+    /* Read only in the modes that can count (CH0-only streams pay no extra CSR read). */
+    e->ch2_drops = b->ch2_rgb ? rd(b, FX1_ISP_CH2_DROP_COUNT_OFFSET) : 0u;
+    e->ch1_no_buf_drops = b->ch1_only ? rd(b, FX1_ISP_CH1_NO_BUF_DROP_COUNT_OFFSET) : 0u;
     e->valid |= NEON_ISP_DIAG_AUX;
 }
 static neon_camera_result_t poll(void *device, neon_isp_session_observation_t *o)

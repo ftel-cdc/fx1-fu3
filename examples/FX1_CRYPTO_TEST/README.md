@@ -32,8 +32,9 @@ cmake --preset FX1_FPGA_CAM_DDR && cmake --build build/FX1_FPGA_CAM_DDR --target
 lengths/alignments and authentication failures through the staging buffer with 1- and 16-word bursts, zero-copy
 messages in the DMA window (`.aes_dma`, also in place) with guard bytes after outputs whose length is not a multiple of
 4, the end-of-message interrupt with DMA, and the speed of every path. Turn it off for PDI `profile1_crypto_1512` (no
-AES DMA controller: an access traps). `CONFIG_NEON_MDF_DRIVER_ECDSA_DIGEST_INPUT` (n) is the input kind the ECDSA
-driver claims; the known answers show which one the PDI implements.
+AES DMA controller: an access traps). The ECDSA input kind (Kconfig choice `NEON_MDF_DRIVER_ECDSA_INPUT`) is detected
+by `neon_ecdsa_init()` by default (`_AUTO`: one known-answer signature, the log prints the kind and the init cycles);
+`_DIGEST` / `_MESSAGE` fix it. The known answers below show which one the PDI implements either way.
 
 One FreeRTOS task runs the groups in this order (AES-GCM last: it is the only engine whose data window can
 stall the bus if the engine misbehaves) and returns the verdict to the monitor (`FX1 APP EXIT`, 0x5555 =
@@ -49,11 +50,14 @@ the speed baseline; its bignum/ECP/SHA-256 code runs from the ISRAM as in the TL
 
 ## Engine findings (RTL reading, checked on the board where noted)
 
-- **ECDSA input kind.** The IP's "prehash" form still hashes the 32-byte input block (`u_ec` gets no form
-  input; the ECDSA ROM programs always hash the message area, 028_Digital_Signature 675a965): it signs
-  SHA-256(input). A standard ECDSA-SHA256 signature therefore needs a 32-byte message, and the engine cannot
-  sign or verify the hash of a longer message (TLS, X.509): `neon_ecdsa_get_input_kind()` reports
-  `NEON_ECDSA_INPUT_MESSAGE` and `neon_tls` leaves ECDSA in software. No key generation in this build.
+- **ECDSA input kind.** Up to PDI `profile1_crypto_1712` the IP's "prehash" form still hashes the 32-byte input
+  block (`u_ec` gets no form input; the ECDSA ROM programs always hash the message area, 028_Digital_Signature
+  675a965): it signs SHA-256(input), so it cannot sign or verify the hash of a longer message (TLS, X.509):
+  `NEON_ECDSA_INPUT_MESSAGE`, `neon_tls` leaves ECDSA in software. digital_signature `dev` `14674c6` ("bypass
+  internal hash in ECDSA mode", PDI `profile1_1812`) wires the form to the EC engine: for ECDSA in the prehash form
+  the hash steps of the ROM (e and the RFC 6979 h1) read the 32-byte block from the buffer as the digest, so
+  e = input (`NEON_ECDSA_INPUT_DIGEST`) and `neon_tls` signs and verifies P-256 on the engine; any other form of
+  ECDSA sign/verify is refused (ERR.OPUNS). No key generation in this build.
 - **AES-GCM.** Decryption is policy A: two passes over the ciphertext (verify, then decrypt). The tag length is
   latched by `key_new` (CFG first). The AXI output window waits without timeout for output that never comes:
   the driver writes at most 128 bytes ahead and checks FIFOSTS before reading; the PIO path never stalls.

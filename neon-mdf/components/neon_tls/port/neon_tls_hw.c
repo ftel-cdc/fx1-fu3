@@ -5,8 +5,11 @@
  *          (other FX1 images: init returns NEON_NOT_SUPPORTED) is never tried again. Locking:
  *            - ChaCha20: one block takes a few microseconds, done inside a critical section (a mutex per block
  *              would cost more than the block);
- *            - AES-GCM, SHA-256, ECDSA: one FreeRTOS mutex (waits at most NEON_TLS_HW_LOCK_WAIT_MS, then the
- *              operation runs in software); bare metal: no lock (one caller).
+ *            - AES-GCM, SHA-256: one FreeRTOS mutex (waits at most NEON_TLS_HW_LOCK_WAIT_MS, then the operation runs
+ *              in software);
+ *            - ECDSA: its own mutex (an operation takes 17-32 ms and must not hold SRTP's AES-GCM back), waits at
+ *              most NEON_TLS_HW_ECDSA_LOCK_WAIT_MS; bare metal: no lock (one caller).
+ *          ECDSA is used only when the engine takes the digest (neon_ecdsa_get_input_kind() after init).
  *          Fallback rules: an engine error leads to the software code, except when the engine may already have
  *          overwritten an in-place buffer (AES-GCM with output overlapping input): the call then fails
  *          (MBEDTLS_ERR_PLATFORM_HW_ACCEL_FAILED, or MBEDTLS_ERR_GCM_AUTH_FAILED for a decryption) rather than
@@ -48,6 +51,8 @@
 *                                        DEFINES AND MACROS
 ==================================================================================================*/
 #define NEON_TLS_HW_LOCK_WAIT_MS 20U
+/* ECDSA: one engine operation takes up to ~32 ms, the software one ~0.7 s: wait longer before falling back. */
+#define NEON_TLS_HW_ECDSA_LOCK_WAIT_MS 250U
 
 #if !defined(CONFIG_NEON_MDF_TLS_HW_GCM_MIN_BYTES)
 #define CONFIG_NEON_MDF_TLS_HW_GCM_MIN_BYTES 0
@@ -71,6 +76,9 @@ typedef enum {
 static neon_tls_hw_stats_t hw_stats;
 #if !defined(CONFIG_NEON_MDF_NET_NO_SYS)
 static SemaphoreHandle_t hw_mutex;
+#if defined(CONFIG_NEON_MDF_TLS_HW_ECDSA)
+static SemaphoreHandle_t hw_ecdsa_mutex; /* own lock: an ECDSA operation must not hold AES-GCM (SRTP) back */
+#endif
 #endif
 
 static const int hw_suites_all[] = {
@@ -116,6 +124,15 @@ static int hw_overlap(const void *a, const void *b, size_t size_bytes) __attribu
 static int hw_below(size_t size_bytes, uint32_t minimum) __attribute__((unused));
 #if defined(CONFIG_NEON_MDF_TLS_HW_AES_GCM)
 static void hw_gcm_open(void);
+#endif
+#if defined(CONFIG_NEON_MDF_TLS_HW_ECDSA)
+static int hw_ecdsa_lock(void);
+static void hw_ecdsa_unlock(void);
+static int hw_ecdsa_open(void);
+#endif
+#if !defined(CONFIG_NEON_MDF_NET_NO_SYS)
+static int hw_mutex_take(SemaphoreHandle_t *mutex, uint32_t wait_ms) __attribute__((unused));
+static void hw_mutex_give(SemaphoreHandle_t mutex) __attribute__((unused));
 #endif
 
 /*==================================================================================================
@@ -379,9 +396,9 @@ int neon_tls_hw_ecdsa_verify(const struct mbedtls_ecp_group *grp, const unsigned
                              const struct mbedtls_ecp_point *Q, const struct mbedtls_mpi *r,
                              const struct mbedtls_mpi *s) {
 #if defined(CONFIG_NEON_MDF_TLS_HW_ECDSA)
-    /* The engine verifies e = input only with NEON_ECDSA_INPUT_DIGEST; the current IP re-hashes its input. */
+    /* The engine serves only when it takes the digest (input kind DIGEST, checked when hw_ecdsa_open() opens it). */
     if (grp == NULL || grp->id != MBEDTLS_ECP_DP_SECP256R1 || blen != NEON_ECDSA_P256_INPUT_BYTES ||
-        neon_ecdsa_get_input_kind(NULL) != NEON_ECDSA_INPUT_DIGEST || hw_ecdsa_engine == HW_ENGINE_ABSENT) {
+        hw_ecdsa_engine == HW_ENGINE_ABSENT) {
         ++hw_stats.ecdsa_verify_sw;
         return NEON_TLS_HW_NOT_HANDLED;
     }
@@ -397,23 +414,18 @@ int neon_tls_hw_ecdsa_verify(const struct mbedtls_ecp_group *grp, const unsigned
         mbedtls_mpi_write_binary(s, &signature[NEON_ECDSA_P256_BYTES], NEON_ECDSA_P256_BYTES) != 0) {
         return MBEDTLS_ERR_ECP_VERIFY_FAILED; /* r or s >= 2^256: out of range */
     }
-    if (!hw_lock()) {
+    if (!hw_ecdsa_lock()) {
         ++hw_stats.ecdsa_verify_sw;
         return NEON_TLS_HW_NOT_HANDLED;
     }
     const uint32_t start = hw_cycles();
-    neon_status_t status = NEON_OK;
+    neon_status_t status = NEON_NOT_SUPPORTED;
     uint32_t valid = 0U;
-    if (hw_ecdsa_engine == HW_ENGINE_UNKNOWN) {
-        hw_ecdsa_engine = neon_ecdsa_init(&hw_ecdsa, NEON_ECDSA_0) == NEON_OK ? HW_ENGINE_READY : HW_ENGINE_ABSENT;
-    }
-    if (hw_ecdsa_engine != HW_ENGINE_READY) {
-        status = NEON_NOT_SUPPORTED;
-    } else {
+    if (hw_ecdsa_open()) {
         status = neon_ecdsa_verify(&hw_ecdsa, NEON_ECDSA_CURVE_P256, &point[1], buf, signature, &valid);
     }
     hw_stats.hw_cycles += hw_cycles() - start;
-    hw_unlock();
+    hw_ecdsa_unlock();
     if (status == NEON_OK) {
         ++hw_stats.ecdsa_verify_hw;
         return valid != 0U ? 0 : MBEDTLS_ERR_ECP_VERIFY_FAILED;
@@ -434,7 +446,7 @@ int neon_tls_hw_ecdsa_sign(const struct mbedtls_ecp_group *grp, struct mbedtls_m
                            const struct mbedtls_mpi *d, const unsigned char *buf, size_t blen) {
 #if defined(CONFIG_NEON_MDF_TLS_HW_ECDSA)
     if (grp == NULL || grp->id != MBEDTLS_ECP_DP_SECP256R1 || blen != NEON_ECDSA_P256_INPUT_BYTES ||
-        neon_ecdsa_get_input_kind(NULL) != NEON_ECDSA_INPUT_DIGEST || hw_ecdsa_engine == HW_ENGINE_ABSENT) {
+        hw_ecdsa_engine == HW_ENGINE_ABSENT) {
         ++hw_stats.ecdsa_sign_sw;
         return NEON_TLS_HW_NOT_HANDLED;
     }
@@ -445,24 +457,19 @@ int neon_tls_hw_ecdsa_sign(const struct mbedtls_ecp_group *grp, struct mbedtls_m
         ++hw_stats.ecdsa_sign_sw; /* out of range: software reports the error */
         return NEON_TLS_HW_NOT_HANDLED;
     }
-    if (!hw_lock()) {
+    if (!hw_ecdsa_lock()) {
         mbedtls_platform_zeroize(key, sizeof(key));
         ++hw_stats.ecdsa_sign_sw;
         return NEON_TLS_HW_NOT_HANDLED;
     }
     const uint32_t start = hw_cycles();
-    neon_status_t status = NEON_OK;
-    if (hw_ecdsa_engine == HW_ENGINE_UNKNOWN) {
-        hw_ecdsa_engine = neon_ecdsa_init(&hw_ecdsa, NEON_ECDSA_0) == NEON_OK ? HW_ENGINE_READY : HW_ENGINE_ABSENT;
-    }
-    if (hw_ecdsa_engine != HW_ENGINE_READY) {
-        status = NEON_NOT_SUPPORTED;
-    } else {
+    neon_status_t status = NEON_NOT_SUPPORTED;
+    if (hw_ecdsa_open()) {
         status = neon_ecdsa_sign(&hw_ecdsa, NEON_ECDSA_CURVE_P256, key, buf, signature);
     }
     mbedtls_platform_zeroize(key, sizeof(key));
     hw_stats.hw_cycles += hw_cycles() - start;
-    hw_unlock();
+    hw_ecdsa_unlock();
     if (status == NEON_OK) {
         int ret = mbedtls_mpi_read_binary(r, signature, NEON_ECDSA_P256_BYTES);
         if (ret == 0) {
@@ -491,23 +498,10 @@ static uint32_t hw_cycles(void) {
     return value;
 }
 
-/* Take the AES-GCM/SHA/ECDSA mutex (created on first use); 0 when another task keeps it too long. */
+/* Take the AES-GCM/SHA mutex (created on first use); 0 when another task keeps it too long. */
 static int hw_lock(void) {
 #if !defined(CONFIG_NEON_MDF_NET_NO_SYS)
-    if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED) {
-        return 1;
-    }
-    if (hw_mutex == NULL) {
-        vTaskSuspendAll();
-        if (hw_mutex == NULL) {
-            hw_mutex = xSemaphoreCreateMutex();
-        }
-        (void)xTaskResumeAll();
-        if (hw_mutex == NULL) {
-            return 0;
-        }
-    }
-    return xSemaphoreTake(hw_mutex, pdMS_TO_TICKS(NEON_TLS_HW_LOCK_WAIT_MS)) == pdTRUE;
+    return hw_mutex_take(&hw_mutex, NEON_TLS_HW_LOCK_WAIT_MS);
 #else
     return 1;
 #endif
@@ -515,11 +509,71 @@ static int hw_lock(void) {
 
 static void hw_unlock(void) {
 #if !defined(CONFIG_NEON_MDF_NET_NO_SYS)
-    if (hw_mutex != NULL && xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) {
-        (void)xSemaphoreGive(hw_mutex);
-    }
+    hw_mutex_give(hw_mutex);
 #endif
 }
+
+#if !defined(CONFIG_NEON_MDF_NET_NO_SYS)
+/* Take *mutex, creating it on first use; 1 before the scheduler runs (one caller). */
+static int hw_mutex_take(SemaphoreHandle_t *mutex, uint32_t wait_ms) {
+    if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED) {
+        return 1;
+    }
+    if (*mutex == NULL) {
+        vTaskSuspendAll();
+        if (*mutex == NULL) {
+            *mutex = xSemaphoreCreateMutex();
+        }
+        (void)xTaskResumeAll();
+        if (*mutex == NULL) {
+            return 0;
+        }
+    }
+    return xSemaphoreTake(*mutex, pdMS_TO_TICKS(wait_ms)) == pdTRUE;
+}
+
+static void hw_mutex_give(SemaphoreHandle_t mutex) {
+    if (mutex != NULL && xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) {
+        (void)xSemaphoreGive(mutex);
+    }
+}
+#endif
+
+#if defined(CONFIG_NEON_MDF_TLS_HW_ECDSA)
+/* Take the ECDSA mutex (the engine is independent of AES-GCM/SHA). */
+static int hw_ecdsa_lock(void) {
+#if !defined(CONFIG_NEON_MDF_NET_NO_SYS)
+    return hw_mutex_take(&hw_ecdsa_mutex, NEON_TLS_HW_ECDSA_LOCK_WAIT_MS);
+#else
+    return 1;
+#endif
+}
+
+static void hw_ecdsa_unlock(void) {
+#if !defined(CONFIG_NEON_MDF_NET_NO_SYS)
+    hw_mutex_give(hw_ecdsa_mutex);
+#endif
+}
+
+/* First use (ECDSA lock held): open the engine. It serves mbedTLS only when it takes the digest (input kind DIGEST,
+ * which neon_ecdsa_init() detects by default); an engine that re-hashes its input is closed again and ECDSA stays in
+ * software. 1 when ready. */
+static int hw_ecdsa_open(void) {
+    if (hw_ecdsa_engine == HW_ENGINE_UNKNOWN) {
+        /* Set once the init (and its input-kind probe) is over: other tasks test the state without the lock. */
+        hw_engine_t engine = HW_ENGINE_ABSENT;
+        if (neon_ecdsa_init(&hw_ecdsa, NEON_ECDSA_0) == NEON_OK) {
+            if (neon_ecdsa_get_input_kind(&hw_ecdsa) == NEON_ECDSA_INPUT_DIGEST) {
+                engine = HW_ENGINE_READY;
+            } else {
+                (void)neon_ecdsa_deinit(&hw_ecdsa);
+            }
+        }
+        hw_ecdsa_engine = engine;
+    }
+    return hw_ecdsa_engine == HW_ENGINE_READY ? 1 : 0;
+}
+#endif
 
 static int hw_overlap(const void *a, const void *b, size_t size_bytes) {
     const uintptr_t x = (uintptr_t)a;

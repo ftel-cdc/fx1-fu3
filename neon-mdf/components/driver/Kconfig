@@ -169,20 +169,34 @@ config NEON_MDF_DRIVER_ECDSA
         Profile 1 (ECDSA P-256, digest supplied by software, deterministic
         nonce): sign and verify, polled or interrupt driven.
 
-config NEON_MDF_DRIVER_ECDSA_DIGEST_INPUT
-    bool "ECDSA engine takes the 32-byte digest (needs the dsig prehash RTL fix)"
+choice NEON_MDF_DRIVER_ECDSA_INPUT
+    prompt "What the ECDSA engine signs for its 32-byte input"
     depends on NEON_MDF_DRIVER_ECDSA
-    default n
+    default NEON_MDF_DRIVER_ECDSA_INPUT_AUTO
     help
-        y: the engine signs/verifies e = the 32-byte input (SHA-256 computed
-        by the CPU or the SHA engine), the driver reports
-        NEON_ECDSA_INPUT_DIGEST and TLS/X.509 hooks use it.
-        n (default): the engine computes e = SHA-256(input) again even in the
-        prehash form (NEON_ECDSA_INPUT_MESSAGE). FX1_CRYPTO_TEST known
-        answers on the board: PDI profile1_crypto_1512 (2026-12-16) and
-        profile1_crypto_1712 (2026-12-17) both re-hash; the IP repository
-        fx1-ip/digital/digital_signature has no change since 2026-12-09.
-        The engine's VERSION register (0x00010000) does not tell them apart.
+        The prehash form of the signature IP takes e = the 32-byte input
+        (the SHA-256 digest, the usual "sign a hash" interface of TLS,
+        X.509 and mbedTLS) only from digital_signature dev 14674c6
+        ("bypass internal hash in ECDSA mode", PDI profile1_1812 on).
+        Older builds (PDI profile1_crypto_1512 and _1712) compute
+        e = SHA-256(input) again. The VERSION register (0x00010000) is the
+        same for both, so the driver either detects the kind or is told.
+
+config NEON_MDF_DRIVER_ECDSA_INPUT_AUTO
+    bool "Detect at init (one known-answer signature, about 17 ms)"
+    help
+        neon_ecdsa_init() signs the RFC 6979 A.2.5 test vector once and
+        compares the signature with the answer of each kind; an answer
+        that matches neither fails the init (NEON_ERROR). One firmware
+        then runs right on every Profile 1 PDI.
+
+config NEON_MDF_DRIVER_ECDSA_INPUT_DIGEST
+    bool "Digest: e = input (digital_signature 14674c6, PDI profile1_1812 on)"
+
+config NEON_MDF_DRIVER_ECDSA_INPUT_MESSAGE
+    bool "Message: e = SHA-256(input) (PDI profile1_crypto_1512 and _1712)"
+
+endchoice
 
 endmenu
 

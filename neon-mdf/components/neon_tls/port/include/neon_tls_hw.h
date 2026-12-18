@@ -7,8 +7,9 @@
  *                            mbedtls_gcm_auth_decrypt() with a 96-bit IV and a 12..16-byte tag -> aes_gcm driver
  *            chacha20.c      every 64-byte keystream block -> chacha20 driver (Poly1305 stays in software)
  *            sha256.c        one-shot mbedtls_sha256() (also mbedtls_md() of a buffer) -> sha driver
- *            ecdsa.c         mbedtls_ecdsa_verify() on P-256 with a 32-byte hash -> ecdsa driver, only when the
- *                            engine takes a digest (neon_ecdsa_get_input_kind())
+ *            ecdsa.c         mbedtls_ecdsa_verify() and mbedtls_ecdsa_sign*() on P-256 with a 32-byte hash ->
+ *                            ecdsa driver, only when the engine takes a digest (neon_ecdsa_get_input_kind() after
+ *                            the first init: PDI profile1_1812 on)
  *          Everything else stays in software, and so does an operation whose engine is absent, busy (another
  *          task holds it) or fails. The counters of neon_tls_hw_get_stats() tell what ran where.
  *
@@ -16,8 +17,9 @@
  *          neon_tls_hw_ciphersuites() through neon_tls_altcp_set_ciphersuites() (lwIP altcp clients) or
  *          mbedtls_ssl_conf_ciphersuites(). Servers that prefer AES-256-GCM (EMQX does) otherwise pick a suite
  *          the engines cannot run.
- * @note    The engines are shared: one mutex (FreeRTOS) serializes the hooks; bare metal has one caller. Calls
- *          poll the engines (no interrupt), the longest is an ECDSA verification (about 6 ms).
+ * @note    The engines are shared: one mutex (FreeRTOS) serializes the AES-GCM and SHA hooks, another the ECDSA
+ *          hooks; bare metal has one caller. Calls poll the engines (no interrupt), the longest is an ECDSA
+ *          verification (about 32 ms on the 50 MHz engine of PDI profile1_crypto_1712).
  */
 #ifndef __NEON_TLS_HW_H__
 #define __NEON_TLS_HW_H__

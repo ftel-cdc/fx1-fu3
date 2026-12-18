@@ -7,7 +7,8 @@
  *   (fx1_v2_fpga camera_bringup/rtl/m_fpt_fx1_profile1_ecdsa_p256.sv): P-256 sign and verify only, "prehash"
  *   form with SHA-256, deterministic nonce (RFC 6979 section 3.2, HMAC-SHA-256 DRBG inside the engine, no
  *   entropy input), private key in the write-only key registers, operands in the 1 KiB buffer behind the
- *   APB window. Engine clock 50 MHz: about 3 ms per signature, 5.4 ms per verification.
+ *   APB window. Engine clock 50 MHz; board (PDI profile1_crypto_1712, CPU cycles): 16.7 ms per signature, 31.8 ms
+ *   per verification.
  *
  * Input block: every operation takes one 32-byte input block. What the engine signs depends on the IP
  * revision and is reported by neon_ecdsa_get_input_kind():
@@ -16,8 +17,10 @@
  *                             (PDIs profile1_crypto_1512 and _1712: the prehash form is not wired to the EC
  *                             engine, whose ECDSA programs always hash the message area).
  *   NEON_ECDSA_INPUT_DIGEST   the engine uses the block as the digest: e = input = SHA-256(message), the
- *                             usual "sign a hash" interface (TLS, X.509, mbedTLS). Needs the RTL fix
- *                             (CONFIG_NEON_MDF_DRIVER_ECDSA_DIGEST_INPUT).
+ *                             usual "sign a hash" interface (TLS, X.509, mbedTLS): digital_signature
+ *                             14674c6 "bypass internal hash in ECDSA mode", PDI profile1_1812 on.
+ * The kind is detected by neon_ecdsa_init() (CONFIG_NEON_MDF_DRIVER_ECDSA_INPUT_AUTO, default: one
+ * known-answer signature) or fixed by CONFIG_NEON_MDF_DRIVER_ECDSA_INPUT_DIGEST / _MESSAGE.
  * Do not pass a SHA-256 digest of a longer message while the kind is NEON_ECDSA_INPUT_MESSAGE: the
  * signature would be over SHA-256(SHA-256(message)) and no standard verifier accepts it.
  *
@@ -130,12 +133,15 @@ typedef struct neon_ecdsa_handle_s {
 *                                       FUNCTION PROTOTYPES
 ==================================================================================================*/
 /**
- * @brief Initialize ECDSA: claim the instance, check the engine capabilities, enable P-256, polled mode.
+ * @brief Initialize ECDSA: claim the instance, check the engine capabilities, enable P-256, polled mode. With
+ *        CONFIG_NEON_MDF_DRIVER_ECDSA_INPUT_AUTO it also signs a known-answer vector once (one signature time,
+ *        polled) to find the input kind.
  * @param[out] hecdsa Handle to initialize (caller-owned storage).
  * @param[in] instance NEON_ECDSA_0.
  * @return NEON_OK, NEON_INVALID_PARAM, NEON_BUSY when another handle owns the instance, NEON_NOT_SUPPORTED
  *         when the platform has no engine or the engine lacks P-256 sign/verify, NEON_TIMEOUT when the engine
- *         stays busy.
+ *         stays busy, NEON_ERROR when the known-answer signature matches neither input kind (the instance is
+ *         released again).
  */
 neon_status_t neon_ecdsa_init(neon_ecdsa_handle_t *hecdsa, neon_ecdsa_t instance);
 
@@ -156,7 +162,8 @@ neon_status_t neon_ecdsa_set_config(neon_ecdsa_handle_t *hecdsa, const neon_ecds
 
 /**
  * @brief Report what the engine signs and verifies for the input block (see the file description).
- * @param[in] hecdsa Handle (may be NULL).
+ * @param[in] hecdsa Initialized handle, or NULL: then the kind the last neon_ecdsa_init() of NEON_ECDSA_0 found
+ *            (before any init: the build choice, NEON_ECDSA_INPUT_MESSAGE with auto detection).
  * @return NEON_ECDSA_INPUT_MESSAGE or NEON_ECDSA_INPUT_DIGEST for this IP revision.
  */
 neon_ecdsa_input_t neon_ecdsa_get_input_kind(const neon_ecdsa_handle_t *hecdsa);

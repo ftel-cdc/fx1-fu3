@@ -4,9 +4,11 @@
  *          A.2.5), which input kind the engine implements, verify verdicts, mbedTLS cross-checks in both
  *          directions, error paths, interrupt-driven operation (PLIC FX1_FPGA_IRQ_ECDSA) and speed.
  * @details The engine signs one 32-byte input block. The driver reports whether it signs SHA-256(block)
- *          (NEON_ECDSA_INPUT_MESSAGE, current RTL) or the block itself (NEON_ECDSA_INPUT_DIGEST); the known
- *          answers below exist for both, so the test shows what the PDI really does and checks the driver
- *          claims the same. mbedTLS cross-checks hash the block first when the kind is MESSAGE.
+ *          (NEON_ECDSA_INPUT_MESSAGE, PDI profile1_crypto_1512/1712) or the block itself (NEON_ECDSA_INPUT_DIGEST,
+ *          PDI profile1_1812 on: dsig "bypass internal hash in ECDSA mode"); by default its init finds out with one
+ *          known-answer signature. The known answers below exist for both, so the test shows what the PDI really
+ *          does and checks the driver claims the same. mbedTLS cross-checks hash the block first when the kind is
+ *          MESSAGE.
  */
 #include <string.h>
 
@@ -318,10 +320,15 @@ uint32_t test_ecdsa(void) {
 
     ct_log("--- ECDSA P-256 (ecdsa/neon_ecdsa.h) ---");
     fx1_log_hex("[CRYPTO] ecdsa VERSION", fx1_read32(FX1_FPGA_ECDSA_CSR_BASE));
+    const uint32_t init_start = ct_cycles();
     neon_status_t status = neon_ecdsa_init(&hecdsa, NEON_ECDSA_0);
+    const uint32_t init_cycles = ct_cycles() - init_start;
     if (!ct_check(status == NEON_OK, "ecdsa init", status)) {
         return ct_failures() - failures;
     }
+    ct_log(neon_ecdsa_get_input_kind(&hecdsa) == NEON_ECDSA_INPUT_DIGEST ? "ecdsa driver input kind: DIGEST (e = input)"
+                                                                         : "ecdsa driver input kind: MESSAGE");
+    ct_log_value("ecdsa init cycles (incl. input-kind probe)", init_cycles);
     neon_ecdsa_handle_t second;
     ct_check(neon_ecdsa_init(&second, NEON_ECDSA_0) == NEON_BUSY, "ecdsa second owner refused", 0U);
     mbedtls_ecp_group_init(&ecdsa_group);

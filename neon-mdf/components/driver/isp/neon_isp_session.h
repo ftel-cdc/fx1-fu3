@@ -96,6 +96,9 @@ typedef struct {
     bool ingress_ready; /* Output ownership armed; STREAM gate actually enabled. */
     uint32_t stats_status[3], stats_drop[3];
     uint32_t lsc_error, ee_status, stream_error, stream_error_seen, stream_drops;
+    /* AUX, fox_isp hcmut counters (0 on older RTL): frames admitted without CH2 because every RGB slot was held
+     * (CH2 with a YUV channel), CH1-primary input frames dropped for want of a CH1 slot (live stream with DROP). */
+    uint32_t ch2_drops, ch1_no_buf_drops;
     uint32_t lsc_profile_status,lsc_load_status,profile_load_stage,tune_mode;
     uint32_t recovery_live_status, recovery_live_sequence;
     uint32_t recovery_status, recovery_sequence, recovery_count;

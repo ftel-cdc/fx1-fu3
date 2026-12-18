@@ -135,10 +135,11 @@ config NEON_MDF_TLS_HW_ECDSA
         mbedtls_ecdsa_sign*() and mbedtls_ecdsa_verify() of a 32-byte hash
         on P-256 (key exchange signatures, certificates, DTLS of WebRTC).
         Used only when the engine takes the digest
-        (neon_ecdsa_get_input_kind() == NEON_ECDSA_INPUT_DIGEST: PDI
-        profile1_crypto_1712 on, CONFIG_NEON_MDF_DRIVER_ECDSA_DIGEST_INPUT);
-        otherwise both stay in software and the statistics count them as
-        such. Signatures use the engine's deterministic nonce (RFC 6979).
+        (neon_ecdsa_get_input_kind() == NEON_ECDSA_INPUT_DIGEST after the
+        first init: PDI profile1_1812 on, detected by the driver with
+        CONFIG_NEON_MDF_DRIVER_ECDSA_INPUT_AUTO); otherwise both stay in
+        software and the statistics count them as such. Signatures use the
+        engine's deterministic nonce (RFC 6979).
 
 endif
 

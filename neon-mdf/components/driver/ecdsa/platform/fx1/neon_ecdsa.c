@@ -25,14 +25,17 @@
  * Completion: IRQ_RAW.done (or .err), then STS.busy = 0 (the window reads 0 while busy). An abort raises no
  * event: the driver polls busy after it. Verify reports an invalid key/signature as sigok = 0 without error.
  *
- * Input kind: the RTL computes e = SHA-256(buffer[OFF_MSG..+32]) in the prehash form as well: the wrapper builds the
- * prehash form only (PARA_EN_PURE 0, PARA_EN_PREHASH 1), the controller then only requires LEN_MSG = 32, but the EC
- * engine has no form input (its prehash flag is set for Ed25519ph/Ed448ph only) and the ECDSA ROM programs always run
- * HGO over the message area (IP fx1-ip digital_signature 589d6be = 028_Digital_Signature 675a965, ec_progs.py
- * prog_ecdsa): NEON_ECDSA_INPUT_MESSAGE, board KAT on PDI profile1_crypto_1512 (2026-12-16) and
- * profile1_crypto_1712 (2026-12-17). With the RTL fix the engine takes the 32-byte digest as e
- * (NEON_ECDSA_INPUT_DIGEST). VERSION is 0x00010000 either way, so the kind is a build choice
- * (CONFIG_NEON_MDF_DRIVER_ECDSA_DIGEST_INPUT, default n); the FX1_CRYPTO_TEST known answers show what a PDI does.
+ * Input kind (what e is for the 32-byte block at OFF_MSG; the wrapper builds the prehash form only, PARA_EN_PURE 0,
+ * PARA_EN_PREHASH 1, and the controller requires LEN_MSG = 32):
+ *   - fx1-ip digital_signature 589d6be (= 028_Digital_Signature 675a965), PDIs profile1_crypto_1512 and _1712: the EC
+ *     engine has no form input and the ECDSA ROM programs run HGO over the message area, e = SHA-256(block)
+ *     (NEON_ECDSA_INPUT_MESSAGE; board KAT 2026-12-16 and 2026-12-17).
+ *   - digital_signature dev 14674c6 "bypass internal hash in ECDSA mode" (PDI profile1_1812): the form reaches the EC
+ *     engine; for ECDSA (curves 2..5) in the prehash form an HGO over the message without a head reads the LEN_MSG
+ *     bytes at OFF_MSG straight from the buffer as the digest, for e and for the RFC 6979 h1, so e = block
+ *     (NEON_ECDSA_INPUT_DIGEST); the controller now rejects ECDSA sign/verify in any other form (ERR.OPUNS).
+ * VERSION is 0x00010000 for both. CONFIG_NEON_MDF_DRIVER_ECDSA_INPUT_AUTO (default) signs the RFC 6979 A.2.5 vector
+ * once in neon_ecdsa_init() and keeps the kind whose known answer matches; _DIGEST/_MESSAGE fix it at build time.
  */
 
 /*==================================================================================================
@@ -48,7 +51,8 @@
 *                                        DEFINES AND MACROS
 ==================================================================================================*/
 #define ECDSA_HANDLE_MAGIC 0x45434453UL /* "ECDS": set by init, cleared by deinit. */
-#if defined(CONFIG_NEON_MDF_DRIVER_ECDSA_DIGEST_INPUT)
+/* Input kind of the build; with auto detection the conservative one until an init measured it. */
+#if defined(CONFIG_NEON_MDF_DRIVER_ECDSA_INPUT_DIGEST)
 #define ECDSA_INPUT_KIND NEON_ECDSA_INPUT_DIGEST
 #else
 #define ECDSA_INPUT_KIND NEON_ECDSA_INPUT_MESSAGE
@@ -109,9 +113,10 @@
 ==================================================================================================*/
 /** Backend state of one engine. */
 typedef struct {
-    neon_ecdsa_handle_t *owner; /* Handle that owns the instance, NULL when free. */
-    uintptr_t base;             /* CSR base, 0 when the platform has no engine. */
-    neon_ecdsa_config_t config; /* Wait strategy of the owner. */
+    neon_ecdsa_handle_t *owner;     /* Handle that owns the instance, NULL when free. */
+    uintptr_t base;                 /* CSR base, 0 when the platform has no engine. */
+    neon_ecdsa_config_t config;     /* Wait strategy of the owner. */
+    neon_ecdsa_input_t input_kind;  /* What the engine signs; kept after deinit. */
 } ecdsa_context_t;
 
 /*==================================================================================================
@@ -119,11 +124,37 @@ typedef struct {
 ==================================================================================================*/
 static ecdsa_context_t ecdsa_contexts[NEON_ECDSA_INSTANCE_COUNT] = {
 #if defined(FX1_FPGA_ECDSA_CSR_BASE)
-    {NULL, (uintptr_t)FX1_FPGA_ECDSA_CSR_BASE, {0U, NULL, NULL, NULL, NULL, NULL}},
+    {NULL, (uintptr_t)FX1_FPGA_ECDSA_CSR_BASE, {0U, NULL, NULL, NULL, NULL, NULL}, ECDSA_INPUT_KIND},
 #else
-    {NULL, 0U, {0U, NULL, NULL, NULL, NULL, NULL}},
+    {NULL, 0U, {0U, NULL, NULL, NULL, NULL, NULL}, ECDSA_INPUT_KIND},
 #endif
 };
+
+#if defined(CONFIG_NEON_MDF_DRIVER_ECDSA_INPUT_AUTO)
+/* Input-kind probe: RFC 6979 A.2.5 private key and input block SHA-256("sample"). */
+static const uint8_t ecdsa_probe_key[NEON_ECDSA_P256_BYTES] = {
+    0xC9U, 0xAFU, 0xA9U, 0xD8U, 0x45U, 0xBAU, 0x75U, 0x16U, 0x6BU, 0x5CU, 0x21U, 0x57U, 0x67U, 0xB1U, 0xD6U, 0x93U,
+    0x4EU, 0x50U, 0xC3U, 0xDBU, 0x36U, 0xE8U, 0x9BU, 0x12U, 0x7BU, 0x8AU, 0x62U, 0x2BU, 0x12U, 0x0FU, 0x67U, 0x21U,
+};
+static const uint8_t ecdsa_probe_input[NEON_ECDSA_P256_INPUT_BYTES] = {
+    0xAFU, 0x2BU, 0xDBU, 0xE1U, 0xAAU, 0x9BU, 0x6EU, 0xC1U, 0xE2U, 0xADU, 0xE1U, 0xD6U, 0x94U, 0xF4U, 0x1FU, 0xC7U,
+    0x1AU, 0x83U, 0x1DU, 0x02U, 0x68U, 0xE9U, 0x89U, 0x15U, 0x62U, 0x11U, 0x3DU, 0x8AU, 0x62U, 0xADU, 0xD1U, 0xBFU,
+};
+/* r || s with e = input: the RFC 6979 A.2.5 answer for "sample" with SHA-256. */
+static const uint8_t ecdsa_probe_digest_rs[NEON_ECDSA_P256_SIGNATURE_BYTES] = {
+    0xEFU, 0xD4U, 0x8BU, 0x2AU, 0xACU, 0xB6U, 0xA8U, 0xFDU, 0x11U, 0x40U, 0xDDU, 0x9CU, 0xD4U, 0x5EU, 0x81U, 0xD6U,
+    0x9DU, 0x2CU, 0x87U, 0x7BU, 0x56U, 0xAAU, 0xF9U, 0x91U, 0xC3U, 0x4DU, 0x0EU, 0xA8U, 0x4EU, 0xAFU, 0x37U, 0x16U,
+    0xF7U, 0xCBU, 0x1CU, 0x94U, 0x2DU, 0x65U, 0x7CU, 0x41U, 0xD4U, 0x36U, 0xC7U, 0xA1U, 0xB6U, 0xE2U, 0x9FU, 0x65U,
+    0xF3U, 0xE9U, 0x00U, 0xDBU, 0xB9U, 0xAFU, 0xF4U, 0x06U, 0x4DU, 0xC4U, 0xABU, 0x2FU, 0x84U, 0x3AU, 0xCDU, 0xA8U,
+};
+/* r || s with e = SHA-256(input) (host deterministic ECDSA; board answer of PDI 1512 and 1712). */
+static const uint8_t ecdsa_probe_message_rs[NEON_ECDSA_P256_SIGNATURE_BYTES] = {
+    0x44U, 0xBEU, 0xFEU, 0x56U, 0xCAU, 0x0DU, 0x17U, 0xDEU, 0xD1U, 0x9BU, 0xA8U, 0xDCU, 0x1FU, 0x0AU, 0xF3U, 0x2AU,
+    0xB3U, 0x43U, 0xB7U, 0x5DU, 0xF0U, 0x2EU, 0xB3U, 0x8FU, 0x79U, 0xEEU, 0xD2U, 0x18U, 0x2BU, 0xD9U, 0x68U, 0xD6U,
+    0xD6U, 0xB9U, 0xD0U, 0x3DU, 0x93U, 0xF6U, 0xC3U, 0x14U, 0xFAU, 0x40U, 0x1FU, 0x5CU, 0xA9U, 0x5BU, 0xF1U, 0xBBU,
+    0xA2U, 0x97U, 0x34U, 0xEEU, 0x4DU, 0x1EU, 0x5AU, 0xA0U, 0x18U, 0xE5U, 0x68U, 0xEDU, 0x48U, 0x83U, 0x2BU, 0xDDU,
+};
+#endif
 
 /*==================================================================================================
 *                                   PRIVATE FUNCTION PROTOTYPES
@@ -136,6 +167,10 @@ static neon_status_t ecdsa_prepare(ecdsa_context_t *context);
 static void ecdsa_write_window(uintptr_t base, uint32_t address, const uint8_t *data, uint32_t size_bytes);
 static neon_status_t ecdsa_run(neon_ecdsa_handle_t *hecdsa, ecdsa_context_t *context);
 static void ecdsa_finish(uintptr_t base);
+#if defined(CONFIG_NEON_MDF_DRIVER_ECDSA_INPUT_AUTO)
+static uint32_t ecdsa_equal(const uint8_t *a, const uint8_t *b, uint32_t size_bytes);
+static neon_status_t ecdsa_probe_input_kind(neon_ecdsa_handle_t *hecdsa, ecdsa_context_t *context);
+#endif
 
 /*==================================================================================================
 *                                         GLOBAL FUNCTIONS
@@ -183,6 +218,13 @@ neon_status_t neon_ecdsa_init(neon_ecdsa_handle_t *hecdsa, neon_ecdsa_t instance
     hecdsa->interrupts = 0U;
     hecdsa->private_context = ECDSA_HANDLE_MAGIC;
     hecdsa->state = NEON_ECDSA_STATE_READY;
+#if defined(CONFIG_NEON_MDF_DRIVER_ECDSA_INPUT_AUTO)
+    const neon_status_t probe = ecdsa_probe_input_kind(hecdsa, context);
+    if (probe != NEON_OK) {
+        (void)neon_ecdsa_deinit(hecdsa);
+        return probe;
+    }
+#endif
     return NEON_OK;
 }
 
@@ -225,8 +267,9 @@ neon_status_t neon_ecdsa_set_config(neon_ecdsa_handle_t *hecdsa, const neon_ecds
 
 /** @copydoc neon_ecdsa_get_input_kind */
 neon_ecdsa_input_t neon_ecdsa_get_input_kind(const neon_ecdsa_handle_t *hecdsa) {
-    (void)hecdsa;
-    return ECDSA_INPUT_KIND;
+    const ecdsa_context_t *context = ecdsa_context(hecdsa);
+    /* NULL or closed handle: what the last init of instance 0 found (the build kind before any init). */
+    return context != NULL ? context->input_kind : ecdsa_contexts[0].input_kind;
 }
 
 /** @copydoc neon_ecdsa_sign */
@@ -452,3 +495,32 @@ static void ecdsa_finish(uintptr_t base) {
     }
     fx1_write32(base + ECDSA_IRQ_RAW, ECDSA_IRQ_ALL);
 }
+
+#if defined(CONFIG_NEON_MDF_DRIVER_ECDSA_INPUT_AUTO)
+static uint32_t ecdsa_equal(const uint8_t *a, const uint8_t *b, uint32_t size_bytes) {
+    uint32_t diff = 0U;
+    for (uint32_t i = 0U; i < size_bytes; ++i) {
+        diff |= (uint32_t)a[i] ^ (uint32_t)b[i];
+    }
+    return diff == 0U ? 1U : 0U;
+}
+
+/* Sign the known-answer vector once (deterministic nonce): the signature shows which e the engine takes. NEON_ERROR
+ * when it matches neither answer (faulty engine). */
+static neon_status_t ecdsa_probe_input_kind(neon_ecdsa_handle_t *hecdsa, ecdsa_context_t *context) {
+    uint8_t signature[NEON_ECDSA_P256_SIGNATURE_BYTES];
+    const neon_status_t status =
+        neon_ecdsa_sign(hecdsa, NEON_ECDSA_CURVE_P256, ecdsa_probe_key, ecdsa_probe_input, signature);
+    if (status != NEON_OK) {
+        return status;
+    }
+    if (ecdsa_equal(signature, ecdsa_probe_digest_rs, sizeof(signature)) != 0U) {
+        context->input_kind = NEON_ECDSA_INPUT_DIGEST;
+    } else if (ecdsa_equal(signature, ecdsa_probe_message_rs, sizeof(signature)) != 0U) {
+        context->input_kind = NEON_ECDSA_INPUT_MESSAGE;
+    } else {
+        return NEON_ERROR;
+    }
+    return NEON_OK;
+}
+#endif
