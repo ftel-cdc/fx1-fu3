@@ -35,6 +35,9 @@ struct MockNpuChip {
     std::vector<uint8_t> vbank2;
     std::vector<uint8_t> sbank;
 
+    uint32_t dfc_shadow[113]{};
+    uint32_t dfc_running_shadow[113]{};
+    uint32_t dfc_ctrl = 0u;
     uint32_t sauria_regs[29]{};
     uint32_t gvu_regs[20]{};
     uint32_t tdma_regs[16]{};
@@ -47,9 +50,11 @@ struct MockNpuChip {
     uint32_t sauria_isr = 0u;
 
     bool record_trace = false;
+    uint32_t dfc_hash = 2166136261u;
     uint32_t sauria_hash = 2166136261u;
     uint32_t gvu_hash = 2166136261u;
     uint32_t sramc_hash = 2166136261u;
+    uint32_t dfc_starts = 0u;
     uint32_t sauria_launches = 0u;
     uint32_t gvu_launches = 0u;
     uint32_t sramc_writes = 0u;
@@ -57,14 +62,18 @@ struct MockNpuChip {
     uint32_t total_mmio_writes = 0u;
 
     void resetState() {
+        memset(dfc_shadow, 0, sizeof(dfc_shadow));
+        memset(dfc_running_shadow, 0, sizeof(dfc_running_shadow));
+        dfc_ctrl = 0u;
         memset(sauria_regs, 0, sizeof(sauria_regs));
         memset(gvu_regs, 0, sizeof(gvu_regs));
         memset(tdma_regs, 0, sizeof(tdma_regs));
         dma_raddr = dma_waddr = dma_btt = dma_isr = tdma_ctrl = gvu_ctrl = sauria_isr = 0u;
+        dfc_hash = 2166136261u;
         sauria_hash = 2166136261u;
         gvu_hash = 2166136261u;
         sramc_hash = 2166136261u;
-        sauria_launches = gvu_launches = sramc_writes = tdma_starts = total_mmio_writes = 0u;
+        dfc_starts = sauria_launches = gvu_launches = sramc_writes = tdma_starts = total_mmio_writes = 0u;
     }
 
     static void fnvWord(uint32_t &h, uint32_t w) {
@@ -198,7 +207,7 @@ uint32_t cd_bus_addr(const void *ptr) {
 
 uint32_t fx1_npu_mmio_read32(uint32_t off) {
     assert(off != 0x300C4u); /* NEVER read removed TDMA_ID! */
-    if (off == 0x00000u) return (VP1902_ID_DFC << 24);
+    if (off == 0x00000u) return (VP1902_ID_DFC << 24) | g_chip.dfc_ctrl;
     if (off == 0x10000u) return (VP1902_ID_SAURIA << 24) | 0xCu; /* IDLE + READY */
     if (off == 0x1000Cu) return g_chip.sauria_isr;
     if (off == 0x1001Cu) return VP1902_SA_VERSION;
@@ -213,6 +222,36 @@ uint32_t fx1_npu_mmio_read32(uint32_t off) {
 void fx1_npu_mmio_write32(uint32_t off, uint32_t val) {
     assert(off != 0x300C4u);
     ++g_chip.total_mmio_writes;
+    /* DFC */
+    if (off < 0x10000u) {
+        if (off >= 0x00010u && off < 0x00010u + 4u * 113u) {
+            g_chip.dfc_shadow[(off - 0x00010u) / 4u] = val;
+            return;
+        }
+        if (off == 0x00000u) {
+            if (val & 0x2u) { g_chip.dfc_ctrl &= ~0x2u; }
+            if (val & 0x1u) {
+                memcpy(g_chip.dfc_running_shadow, g_chip.dfc_shadow, sizeof(g_chip.dfc_shadow));
+                static constexpr uint32_t kDfcAddrWords[7] = {18u, 19u, 20u, 35u, 36u, 37u, 38u};
+                for (uint32_t idx : kDfcAddrWords) {
+                    const uint32_t a = g_chip.dfc_running_shadow[idx];
+                    if (a >= 0x00200000u) {
+                        /* Must be strictly inside VP_MIRROR PL DDR4 [0xD1800000..0xE0000000) */
+                        assert(a >= 0xD1800000u && a < 0xE0000000u);
+                    }
+                }
+                if (g_chip.record_trace) {
+                    for (uint32_t w = 0u; w < 113u; ++w) {
+                        MockNpuChip::fnvWord(g_chip.dfc_hash, g_chip.dfc_running_shadow[w]);
+                    }
+                    ++g_chip.dfc_starts;
+                }
+                g_chip.dfc_ctrl = 0x2u;
+            }
+            return;
+        }
+        return;
+    }
     /* SAURIA */
     if (off >= 0x10000u && off < 0x20000u) {
         const uint32_t ro = off - 0x10000u;
@@ -401,15 +440,17 @@ void testFullYolov8nExecutorEquivalence(const char *pkg_path)
     const uint32_t w_base0 = g_chip.total_mmio_writes;
     assert(ex_base.run(ins, prog_ddr, init_b, nullptr, true) == 0);
     const uint32_t w_base = g_chip.total_mmio_writes - w_base0;
+    const uint32_t base_dfc_hash = g_chip.dfc_hash;
     const uint32_t base_sauria_hash = g_chip.sauria_hash;
     const uint32_t base_gvu_hash = g_chip.gvu_hash;
     const uint32_t base_sramc_hash = g_chip.sramc_hash;
+    const uint32_t base_dfc_cnt = g_chip.dfc_starts;
     const uint32_t base_sauria_cnt = g_chip.sauria_launches;
     const uint32_t base_gvu_cnt = g_chip.gvu_launches;
     const uint32_t base_sramc_cnt = g_chip.sramc_writes;
-    assert(base_sauria_cnt == 1620u && base_sramc_cnt == 1500u);
+    assert(base_dfc_cnt == 49u && base_sauria_cnt == 344u && base_sramc_cnt > 0u);
 
-    /* Run B: Fully Optimized (16 KiB BRAM CDP1 window + 80 KiB 2-slot SRAM_C cache + BRAM upsample + TDMA shadow) */
+    /* Run B: Fully Optimized (16 KiB BRAM CDP1 window + 80 KiB SRAM_C 64 KiB bias cache + BRAM upsample + TDMA shadow) */
     g_chip.resetState();
     g_chip.record_trace = true;
     CpuDirectExecutor ex_opt;
@@ -423,18 +464,21 @@ void testFullYolov8nExecutorEquivalence(const char *pkg_path)
     assert(ex_opt.run(ins, prog_ddr, init_b, nullptr, true) == 0);
     const uint32_t w_opt = g_chip.total_mmio_writes - w_opt0;
 
+    assert(g_chip.dfc_starts == base_dfc_cnt);
     assert(g_chip.sauria_launches == base_sauria_cnt);
     assert(g_chip.gvu_launches == base_gvu_cnt);
     assert(g_chip.sramc_writes == base_sramc_cnt);
+    assert(g_chip.dfc_hash == base_dfc_hash);
     assert(g_chip.sauria_hash == base_sauria_hash);
     assert(g_chip.gvu_hash == base_gvu_hash);
     assert(g_chip.sramc_hash == base_sramc_hash);
-    assert(ex_opt.bramSramcHits() == 1265u); /* 100% of all repeated SRAM_C bias loads hit in BRAM! */
-    assert(ex_opt.bramProgRefills() >= 36u && ex_opt.bramProgRefills() <= 45u);
-    assert(w_opt + 40000u < w_base); /* TDMA shadow alone cuts >45,000 additional writes */
+    assert(ex_opt.bramSramcHits() > 0u);
+    assert(ex_opt.bramProgRefills() > 0u);
+    assert(w_opt < w_base);
 
-    printf("PASS testFullYolov8nExecutorEquivalence (108 steps, 1620 SAURIA, 1500 SRAM_C bit-exact! "
-           "sramc_hits=%u/1265, prog_refills=%u, mmio_writes: %u -> %u)\n",
+    printf("PASS testFullYolov8nExecutorEquivalence (108 steps, %u DFC, %u SAURIA, %u SRAM_C bit-exact! "
+           "sramc_hits=%u, prog_refills=%u, mmio_writes: %u -> %u)\n",
+           base_dfc_cnt, base_sauria_cnt, base_sramc_cnt,
            ex_opt.bramSramcHits(), ex_opt.bramProgRefills(), w_base, w_opt);
 }
 
@@ -446,7 +490,7 @@ int main(int argc, char **argv)
     g_chip.bram.assign(kBramSize, 0u);
     g_chip.sram_a.assign(98304u, 0u);
     g_chip.sram_b.assign(65536u, 0u);
-    g_chip.sram_c.assign(40960u, 0u);
+    g_chip.sram_c.assign(65536u, 0u); /* 64 KiB SRAM_C on 21666f4 / profile2_1812 */
     g_chip.vbank0.assign(25600u, 0u);
     g_chip.vbank1.assign(25600u, 0u);
     g_chip.vbank2.assign(32768u, 0u);

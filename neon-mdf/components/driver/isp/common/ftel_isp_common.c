@@ -24,7 +24,7 @@ void isp_memory_barrier(void)
 isp_status_t isp_check_abi(void)
 {
     const uint32_t required = FX1_ISP_TUNE_CAPS_INPUT_PAD_MASK | FX1_ISP_TUNE_CAPS_INPUT_STREAM_MASK;
-    return (REG_RD(R_COMMON_VER_ID) == ISP_ABI_VERSION &&
+    return (FX1_ISP_VER_ID_SUPPORTED(REG_RD(R_COMMON_VER_ID)) &&
             (REG_RD(R_TUNE_CAPS) & required) == required)
            ? ISP_OK : ISP_E_BAD_ABI;
 }

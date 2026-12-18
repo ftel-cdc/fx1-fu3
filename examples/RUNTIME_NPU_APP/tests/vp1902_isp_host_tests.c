@@ -84,12 +84,11 @@ static void retire_ch2_frame(isp_mmio_t *m, uint8_t slot, uint32_t frame_id, uin
     ++m->reg[R(INPUT_STREAM_FRAME_COUNT) / 4];
 }
 
-int main(void)
+static void run_isp_contract_for_ver(uint32_t ver_id)
 {
-    (void)mmio_port;
-    (void)mmio_admit;
-    (void)mmio_retire;
     mmio_init(&g_mmio);
+    g_mmio.reg[R(COMMON_VER_ID) / 4] = ver_id;
+    g_mmio.reg[R(TUNE_REV) / 4] = ver_id;
     g_cycles = 0u;
     g_ch2_done_writes = 0u;
     g_ch2_free_writes = 0u;
@@ -163,11 +162,42 @@ int main(void)
     Vp1902IspStatus st;
     vp1902_isp_get_status(&br, &st);
     assert(st.started && st.output_enable == 4u && st.total_frames == 5u);
+    assert(st.common_ver_id == ver_id && st.tune_rev == ver_id);
     assert(vp1902_isp_stop(&br));
     assert(!br.started);
     assert(neon_isp_device_available_to(&br));
+}
 
-    printf("PASS vp1902_isp_host_tests (CH2-only init, CSR frame ID latest=12, "
-           "stale recycle=2, DONE/FREE lock/unlock verified, clean stop)\n");
+int main(void)
+{
+    (void)mmio_port;
+    (void)mmio_admit;
+    (void)mmio_retire;
+
+    /* Verify BOTH ISP v1.07 (0x00010007) and ISP v1.08 (0x00010008, profile2_1812 PDI) pass cleanly. */
+    run_isp_contract_for_ver(0x00010007u);
+    run_isp_contract_for_ver(0x00010008u);
+
+    /* Verify unsupported ISP versions (0x00010006, 0x00010009) are still strictly rejected. */
+    const uint32_t bad_vers[2] = {0x00010006u, 0x00010009u};
+    for (unsigned i = 0u; i < 2u; ++i) {
+        mmio_init(&g_mmio);
+        g_mmio.reg[R(COMMON_VER_ID) / 4] = bad_vers[i];
+        Vp1902IspPort port = {
+            .io = {&g_mmio, host_rd, host_wr, host_bar},
+            .cycles = host_cycles,
+            .cycles_user = NULL,
+            .cpu_hz = 100000000u,
+            .ch2_rgb_base = 0xD1000000u,
+            .ch2_rgb_stride = 0x0012C000u,
+        };
+        Vp1902IspBridge br;
+        assert(vp1902_isp_init(&br, &port) == -3);
+        assert(br.fault == 0xF101u);
+        assert(!br.started);
+    }
+
+    printf("PASS vp1902_isp_host_tests (ISP v1.07 + v1.08 accepted, unsupported rejected; "
+           "CH2-only init, CSR frame ID latest=12, stale recycle=2, DONE/FREE lock/unlock verified, clean stop)\n");
     return 0;
 }

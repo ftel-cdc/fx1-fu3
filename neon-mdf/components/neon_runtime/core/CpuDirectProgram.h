@@ -58,6 +58,11 @@ enum NeonCdpOp : uint8_t {
                           // if wait_after, polls GVU+0x000 bit1==1 and writes 0xC.
   CDP_HOST_FALLBACK = 0x30, // [op, kind, 0, 0] ... CPU reference kernel (e.g. 2-stage ADD when
                             // scales overflow 32-bit RESIDUAL, or NearestUpsample without opgen).
+  CDP_DFC_LOAD    = 0x41, // [op, n_relocs, n, mode] VP1902 only: writes DFC shadow words
+  CDP_DFC_START   = 0x42, // [op, 0, 0, 0] VP1902 only: starts loaded shadow image
+  CDP_DFC_WAIT    = 0x43, // [op, 0, 0, 0] VP1902 only: polls DFC DONE and clears stale flags
+  CDP_BASES       = 0x44, // [op, mask, kind, 0] [popcount(mask) x base] VP1902 whole-graph streams
+  CDP_TRACE       = 0x45, // [op, space, 0, 0] [off] [len] [slot] VP1902 whole-graph streams
   CDP_END         = 0xFF, // [op, 0, 0, 0]
 };
 
@@ -65,7 +70,12 @@ enum NeonCdHostKernel : uint8_t {
   CD_HOST_ADD2       = 1, // 2-stage ADD: [in0_off, in1_off, out_off, n, zpA, zpB, zpO, SA, SB, SO, sA, sB, sO]
   CD_HOST_UPSAMPLE2X = 2, // 2x nearest:  [in0_off, out_off, C, H, W]
   CD_HOST_ROWSTACK   = 3, // ROWSTACK X': [C, H, W, pt, pl, s, rp, J, Hq, Wp, len, izp]
+  CD_HOST_LUT8       = 4, // i8 table:    [in0_off, out_off, n, lut_const_off]
+  CD_HOST_PP_YOLOV8  = 5, // YOLOv8n post-process (VP1902 graph streams)
 };
+
+static constexpr uint8_t CD_KIND_GRAPH      = 6u;
+static constexpr uint8_t CD_KIND_LUT_DIRECT = 7u;
 
 #pragma pack(push, 1)
 // 56-byte NSM instruction payload for opcode CD_PROGRAM (0x0B).

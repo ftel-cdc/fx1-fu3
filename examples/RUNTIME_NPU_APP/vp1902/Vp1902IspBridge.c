@@ -391,7 +391,10 @@ int vp1902_isp_init(Vp1902IspBridge *br, const Vp1902IspPort *port)
         record_fault(br, 0xF100u);
         return -2;
     }
-    if (isp_rd(br, R(COMMON_VER_ID)) != FX1_ISP_TARGET_COMMON_VER_ID ||
+    const uint32_t ver_id = isp_rd(br, R(COMMON_VER_ID));
+    const bool ver_ok = (ver_id == 0x00010007u || ver_id == 0x00010008u ||
+                         ver_id == FX1_ISP_TARGET_COMMON_VER_ID);
+    if (!ver_ok ||
         isp_rd(br, R(TUNE_ID)) != FX1_ISP_TUNE_ID_RESET) {
         record_fault(br, 0xF101u);
         return -3;
@@ -553,6 +556,7 @@ void vp1902_isp_get_status(const Vp1902IspBridge *br, Vp1902IspStatus *st)
     memset(st, 0, sizeof(*st));
     st->common_ver_id = isp_rd(br, R(COMMON_VER_ID));
     st->tune_id = isp_rd(br, R(TUNE_ID));
+    st->tune_rev = isp_rd(br, R(TUNE_REV));
     st->output_enable = isp_rd(br, R(OUTPUT_ENABLE));
     st->common_status = isp_rd(br, R(COMMON_STATUS));
     st->dma_ctrl = isp_rd(br, R(DMA_CTRL));

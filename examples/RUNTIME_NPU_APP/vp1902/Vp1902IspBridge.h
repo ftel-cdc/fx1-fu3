@@ -39,6 +39,7 @@ typedef struct {
 typedef struct {
     uint32_t common_ver_id;
     uint32_t tune_id;
+    uint32_t tune_rev;
     uint32_t output_enable;
     uint32_t common_status;
     uint32_t dma_ctrl;

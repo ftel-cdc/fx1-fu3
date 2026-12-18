@@ -9,6 +9,7 @@
 #include "Vp1902ModelPkg.h"
 #include "Vp1902OutputRing.h"
 #include "Vp1902Preprocess.h"
+#include "Vp1902YoloPostproc.h"
 #include "fx1_isp/fx1_isp_csr.h"
 
 namespace {
@@ -23,6 +24,13 @@ alignas(64) uint8_t  g_bram_work_buf[81920];
 Vp1902GraphRunner g_runner;
 Vp1902MemoryRegions g_regions{};
 Vp1902NpuDmaPort g_npu_dma_port{};
+Vp1902YoloPostprocPort g_pp_port{};
+Vp1902YoloPostprocConfig g_pp_cfg{};
+Vp1902YoloCoordMode g_pp_coord_mode = VP1902_COORD_ISP_CROP_1920X1080;
+uint32_t g_pp_conf_pct = 25u;
+bool g_pp_npu_hybrid_ok = false;
+bool g_pp_npu_n1_ddr_ok = false;
+bool g_pp_cpu_bram_ok = false;
 Vp1902OutputRing g_out_ring{};
 Vp1902PreprocMode g_preproc_mode = VP1902_PREPROC_NPU_SAURIA_GVU;
 bool g_isp_ok = false;
@@ -30,12 +38,16 @@ bool g_npu_ok = false;
 bool g_bram_dma_ok = false;
 bool g_bram_accel_on = false;
 bool g_tdma_shadow_ok = false;
-bool g_step_log = true; /* per-step timing CSV over UART every inference */
+bool g_step_log = false; /* per-step timing CSV off by default (enable with `steplog on`) */
+bool g_dfc_sauria_ok = false;
+uint32_t g_dfc_flags = VP1902_SAURIA_VBANK2_FULL;
 bool g_sauria_gvu_ok = false;
+uint32_t g_sauria_flags = VP1902_SAURIA_FLAG_NO_PRELOAD | VP1902_SAURIA_FLAG_AGU_SCATTER;
 bool g_sram_gvu_ok = false;
 bool g_sram_ok = false;
 bool g_gvu_xor_ok = false;
 bool g_use_gvu_xor = false;
+bool g_archive_infer_rgb = false;
 bool g_rgb_archive_valid = false;
 bool g_last_infer_valid = false;
 uint32_t g_last_pump_cycles = 0u;
@@ -44,11 +56,16 @@ uint32_t g_infer_count = 0u;
 Vp1902IspFrame g_last_frame{};
 Vp1902RunStats g_last_stats{};
 Vp1902PreprocStats g_last_pre_stats{};
+Vp1902YoloPostprocStats g_last_pp_stats{};
 Vp1902OutSlotHandle g_last_published{};
+uint32_t g_last_reg_fnv = 0u;
+uint32_t g_last_cls_fnv = 0u;
 
-/* Safe scratch inside 64 MiB NPU_WORK (above STAGE 256 KiB + ROWSTK ~1.5 MiB + PP 6 KiB). */
-constexpr uint32_t kGvuLutScratchAddr  = FX1_VP1902_NPU_WORK_BASE + 0x001D0000u; /* 8 KiB scratch (LUT+WEI+SBANK) */
-constexpr uint32_t kGvuTestScratchAddr = FX1_VP1902_NPU_WORK_BASE + 0x001D2000u; /* 128 B */
+/* Safe scratch inside 64 MiB NPU_WORK (safely above STAGE 256 KiB + Q5 ROWSTK ~1.65 MiB -> 0xD81D2880
+ * and above RAW_REG 0xD8400000 / RAW_CLS 0xD8490000 / PP_SCRATCH 0xD84A0000). */
+constexpr uint32_t kGvuLutScratchAddr  = FX1_VP1902_NPU_WORK_BASE + 0x004C0000u; /* 8 KiB scratch (LUT+WEI+SBANK) */
+constexpr uint32_t kGvuTestScratchAddr = FX1_VP1902_NPU_WORK_BASE + 0x004C2000u; /* 128 B */
+constexpr uint32_t kDfcScratchAddr     = FX1_VP1902_NPU_WORK_BASE + 0x004D0000u; /* 64 KiB DFC scratch (LUT+WEI+SBANK+40KiB START_C) */
 constexpr uint32_t kUploadChunk = 1024u;
 constexpr uint32_t kRxTimeoutCycles = 5u * FX1_VP1902_CLOCK_HZ;
 constexpr uint32_t kAcquireTimeoutCycles = 2u * FX1_VP1902_CLOCK_HZ;
@@ -93,6 +110,42 @@ void copyWordsWithPump(uint32_t dst_addr, uint32_t src_addr, uint32_t bytes)
     __asm__ volatile("fence iorw, iorw" ::: "memory");
 }
 
+void copyDdrFast(uint32_t dst_addr, uint32_t src_addr, uint32_t bytes)
+{
+    if (g_npu_ok && (bytes & 15u) == 0u) {
+        g_npu_dma_port.npu_write32(g_npu_dma_port.user, 0x30004u, 0u);
+        uint32_t rem = bytes;
+        uint32_t s = src_addr;
+        uint32_t d = dst_addr;
+        bool ok = true;
+        while (rem > 0u) {
+            const uint32_t chunk = (rem > 65536u) ? 65536u : rem;
+            g_npu_dma_port.npu_write32(g_npu_dma_port.user, 0x30010u, s);
+            g_npu_dma_port.npu_write32(g_npu_dma_port.user, 0x30020u, d);
+            g_npu_dma_port.npu_write32(g_npu_dma_port.user, 0x30030u, chunk);
+            g_npu_dma_port.npu_write32(g_npu_dma_port.user, 0x30000u, 0x3u);
+            bool done = false;
+            for (uint32_t k = 0u; k < 2000000u; ++k) {
+                if ((g_npu_dma_port.npu_read32(g_npu_dma_port.user, 0x3000Cu) & 0x3u) == 0x3u) {
+                    g_npu_dma_port.npu_write32(g_npu_dma_port.user, 0x3000Cu, 0x3u);
+                    done = true;
+                    break;
+                }
+            }
+            if (!done) { ok = false; break; }
+            s += chunk;
+            d += chunk;
+            rem -= chunk;
+            ispPumpCb(nullptr);
+        }
+        if (ok) {
+            __asm__ volatile("fence iorw, iorw" ::: "memory");
+            return;
+        }
+    }
+    copyWordsWithPump(dst_addr, src_addr, bytes);
+}
+
 bool parseU32Dec(const char *s, uint32_t *out)
 {
     if (!s || !*s || !out) return false;
@@ -129,6 +182,7 @@ bool parseU32Hex(const char *s, uint32_t *out)
 
 const char *preprocModeName(Vp1902PreprocMode m)
 {
+    if (m == VP1902_PREPROC_NPU_DFC_SAURIA) return "npu_dfc_sauria";
     if (m == VP1902_PREPROC_NPU_SAURIA_GVU) return "npu_sauria_gvu";
     if (m == VP1902_PREPROC_NPU_SRAM_GVU) return "npu_sram_gvu";
     if (m == VP1902_PREPROC_NPU_SRAM) return "npu_sram";
@@ -136,13 +190,87 @@ const char *preprocModeName(Vp1902PreprocMode m)
     return "cpu_packed32";
 }
 
+const char *dfcCModeName(uint32_t f)
+{
+    if ((f & VP1902_DFC_FLAG_ONCHIP_CONST) && (f & VP1902_DFC_FLAG_MINI_C4)) return "oc_m4";
+    if (f & VP1902_DFC_FLAG_ONCHIP_CONST) return "oc_m32";
+    if (f & VP1902_DFC_FLAG_MINI_C4) return "mini4";
+    if (f & VP1902_DFC_FLAG_MINI_C) return "mini";
+    if (f & VP1902_DFC_FLAG_ONCHIP_C) return "onchip";
+    return "ddr";
+}
+
+const char *coordModeName(Vp1902YoloCoordMode m)
+{
+    if (m == VP1902_COORD_ISP_CROP_1920X1080) return "isp";
+    if (m == VP1902_COORD_DIRECT_1920X1080) return "1920";
+    return "640";
+}
+
+void applyPostprocCoordMode(Vp1902YoloCoordMode mode)
+{
+    g_pp_coord_mode = mode;
+    if (mode == VP1902_COORD_ISP_CROP_1920X1080) {
+        if (g_isp_ok) {
+            const uint32_t c_ctrl = *(volatile const uint32_t *)(uintptr_t)(
+                FX1_VP1902_ISP_BASE + FX1_ISP_CH2_CROP_CTRL_OFFSET);
+            const uint32_t c_orig = *(volatile const uint32_t *)(uintptr_t)(
+                FX1_VP1902_ISP_BASE + FX1_ISP_CH2_CROP_ORIGIN_OFFSET);
+            const uint32_t c_size = *(volatile const uint32_t *)(uintptr_t)(
+                FX1_VP1902_ISP_BASE + FX1_ISP_CH2_CROP_SIZE_OFFSET);
+            const bool crop_en = (c_ctrl & 1u) != 0u;
+            const uint32_t cx = c_orig & 0xFFFFu;
+            const uint32_t cy = (c_orig >> 16) & 0xFFFFu;
+            const uint32_t cw = c_size & 0xFFFFu;
+            const uint32_t ch = (c_size >> 16) & 0xFFFFu;
+            vp1902_yolo_postproc_set_coord_from_isp(&g_pp_cfg, 1920u, 1080u, crop_en, cx, cy, cw, ch);
+        } else {
+            vp1902_yolo_postproc_set_coord_from_isp(&g_pp_cfg, 1920u, 1080u, true, 420u, 0u, 1080u, 1080u);
+        }
+    } else if (mode == VP1902_COORD_DIRECT_1920X1080) {
+        vp1902_yolo_postproc_set_coord_from_isp(&g_pp_cfg, 1920u, 1080u, false, 0u, 0u, 1920u, 1080u);
+    } else {
+        vp1902_yolo_postproc_set_coord_from_isp(&g_pp_cfg, 640u, 640u, false, 0u, 0u, 640u, 640u);
+    }
+}
+
+/* Prints non-negative IEEE-754 binary32 bits with 3 fractional digits using pure integer math (0 FPU). */
+void uartPutF32Fixed3(uint32_t bits)
+{
+    if ((bits << 1) == 0u) {
+        uart_puts("0.000");
+        return;
+    }
+    const int32_t exp = static_cast<int32_t>((bits >> 23) & 0xFFu) - 127;
+    const uint64_t mant24 = static_cast<uint64_t>((bits & 0x007FFFFFu) | 0x00800000u);
+    uint64_t scaled = mant24 * 1000u;
+    uint32_t millis = 0u;
+    if (exp >= 23) {
+        const uint32_t sh = static_cast<uint32_t>(exp - 23);
+        millis = (sh < 20u) ? static_cast<uint32_t>(scaled << sh) : 999999999u;
+    } else {
+        const uint32_t rsh = static_cast<uint32_t>(23 - exp);
+        if (rsh < 40u) {
+            millis = static_cast<uint32_t>((scaled + (1ULL << (rsh - 1u))) >> rsh);
+        }
+    }
+    const uint32_t ip = millis / 1000u;
+    const uint32_t fp = millis % 1000u;
+    uart_put_u32("", ip, ".");
+    if (fp < 100u) uart_puts("0");
+    if (fp < 10u) uart_puts("0");
+    uart_put_u32("", fp, "");
+}
+
 void printHelp(void)
 {
-    uart_puts("VP1902 ISP+NPU READY (CDG1/MDP2): help | probe | status | prof | ring | claim | "
-              "release <slot> <gen> | verify | upload <addr> <len> <crc> | baud <div> | "
-              "preproc <npu_sauria_gvu|npu_sram_gvu|npu_sram|npu_dma|cpu> | bram <on|off> | "
-              "xor <gvu|cpu> | fnv <on|off> | steplog <on|off> | test dma | snap | infer [N] | stream | "
-              "dump rgb | dump out <0|1> | exit\r\n");
+    uart_puts("VP1902 ISP+NPU READY (CDG1/MDP2 + BBoxSlot): help | probe | status | prof | ring | "
+              "claim [last_fid_hex] | release <epoch> <slot> <seq> | verify | upload <addr> <len> <crc> | "
+              "baud <div> | preproc <npu_dfc_sauria|npu_sauria_gvu|npu_sram_gvu|npu_sram|npu_dma|cpu> | "
+              "dfc_c <ddr|mini|mini4|oc_m32|oc_m4|onchip> | postproc <npu_hybrid|npu_n1_ddr|cpu_bram|cpu_only> | "
+              "postcoord <isp|1920|640> | postconf <1..99> | archive <on|off> | drawbbox | bram <on|off> | "
+              "xor <gvu|cpu> | fnv <on|off> | steplog <on|off> | test dma | test postproc | snap | infer [N] | "
+              "stream | dump rgb | dump bbox [slot] | dump out <0|1> | exit\r\n");
 }
 
 bool probeBramDmaSelfTest(void)
@@ -220,16 +348,24 @@ bool probeGvuXorSelfTest(void)
 
 void probeFastPreprocSelfTests(void)
 {
+    g_dfc_sauria_ok = false;
+    g_dfc_flags = VP1902_SAURIA_VBANK2_FULL;
     g_sauria_gvu_ok = false;
     g_sram_gvu_ok = false;
     g_sram_ok = false;
+    vp1902_npu_dfc_invalidate_cache();
     if (!g_npu_ok) {
         g_preproc_mode = VP1902_PREPROC_NPU_DMA;
         uart_puts("[PREPROC] NPU probe unavailable; selected=npu_dma\r\n");
         return;
     }
 
-    constexpr uint32_t kW = 64u, kH = 64u, kBytes = kW * kH * 3u;
+    /* Use 320x40 (= 12,800 px = 4 full production 3,200-px tiles = 38,400 B) under LIVE ISP CH2
+     * PL DDR4 traffic so boot self-test validates exact production c_in=10, w_sub=320 SAURIA geometry,
+     * VBANK2 ping-pong swap, direct VBANK2->PL DDR4, and DFC 1-shot n_spatial=4>2 (defeating
+     * errata_dfc_send_c_spill via preload_en=0!) across 3 back-to-back passes = 115,200 B! */
+    constexpr uint32_t kW = 320u, kH = 40u, kBytes = kW * kH * 3u;
+    constexpr uint32_t kCycPerUs = FX1_VP1902_CLOCK_HZ / 1000000u;
     constexpr uint32_t kSrcAddr  = FX1_VP1902_NCHW_BASE + 0x00200000u;
     constexpr uint32_t kDstAddr  = FX1_VP1902_NCHW_BASE + 0x00220000u;
     constexpr uint32_t kGoldAddr = FX1_VP1902_NCHW_BASE + 0x00240000u;
@@ -237,8 +373,11 @@ void probeFastPreprocSelfTests(void)
     uint8_t *dst = reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(kDstAddr));
     uint8_t *gold = reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(kGoldAddr));
 
+    /* Non-repeating LCG pattern across all 38,400 B so any 16-B Errata-1 duplication fails immediately. */
+    uint32_t lcg = 0x13579BDFu;
     for (uint32_t i = 0u; i < kBytes; ++i) {
-        src[i] = static_cast<uint8_t>((i * 37u + 13u) & 0xFFu);
+        lcg = lcg * 1664525u + 1013904223u;
+        src[i] = static_cast<uint8_t>((lcg >> 24) ^ (i & 0xFFu));
     }
     (void)vp1902_rgb888_to_nchw(src, gold, kW, kH, VP1902_INPUT_ENC_INT8_M128, nullptr, nullptr);
     __asm__ volatile("fence iorw, iorw" ::: "memory");
@@ -246,18 +385,175 @@ void probeFastPreprocSelfTests(void)
     Vp1902NpuDmaPort probe_port = g_npu_dma_port;
     probe_port.poll_limit = 2000000u;
 
-    /* 0. Ultra-fast systolic SAURIA 1x3 stride-3 + GVU GEMM_FUSED (^0x80) + 32-B TDMA path. */
+    /* 0. Ultra-fast systolic SAURIA v5 (CpuDirect anchor):
+     *    First test DIRECT VBANK2->PL DDR4 (3 passes under live ISP CH2 traffic), then fall back
+     *    to on-chip VBANK2->SRAM_B burst ladder. Record warm pass-3 cycles for fair DFC comparison. */
+    g_sauria_flags = 0u;
+    uint32_t probed_seg = 0u;
+    uint32_t v5_4t_cyc = 0xFFFFFFFFu;
     if (g_runner.opgenReady() && g_gvu_xor_ok) {
-        memset(dst, 0x5Au, kBytes);
-        __asm__ volatile("fence iorw, iorw" ::: "memory");
-        Vp1902PreprocStats st{};
-        if (vp1902_npu_sauria_gvu_hwc_to_nchw_int8(&probe_port, kSrcAddr, kDstAddr, kW, kH, kW * 3u,
-                                                   kGvuLutScratchAddr, nullptr, nullptr, nullptr, &st) == 0) {
+        constexpr uint32_t kBase = VP1902_SAURIA_FLAG_NO_PRELOAD | VP1902_SAURIA_FLAG_AGU_SCATTER;
+        constexpr uint32_t kPP   = kBase | VP1902_SAURIA_FLAG_PINGPONG;
+        constexpr uint32_t kDir  = kPP | VP1902_SAURIA_FLAG_VBANK2_DIRECT;
+        static constexpr uint32_t kFlagCandidates[19] = {
+            kDir  | VP1902_SAURIA_VBANK2_FULL,
+            kDir  | VP1902_SAURIA_VBANK2_1600B,
+            kDir  | VP1902_SAURIA_VBANK2_640B,
+            kDir  | VP1902_SAURIA_VBANK2_320B,
+            kDir  | VP1902_SAURIA_VBANK2_128B,
+            kDir  | VP1902_SAURIA_VBANK2_64B,
+            kPP   | VP1902_SAURIA_VBANK2_FULL,
+            kPP   | VP1902_SAURIA_VBANK2_1600B,
+            kPP   | VP1902_SAURIA_VBANK2_640B,
+            kPP   | VP1902_SAURIA_VBANK2_320B,
+            kPP   | VP1902_SAURIA_VBANK2_128B,
+            kPP   | VP1902_SAURIA_VBANK2_64B,
+            kBase | VP1902_SAURIA_VBANK2_FULL,
+            kBase | VP1902_SAURIA_VBANK2_1600B,
+            kBase | VP1902_SAURIA_VBANK2_640B,
+            kBase | VP1902_SAURIA_VBANK2_320B,
+            kBase | VP1902_SAURIA_VBANK2_64B,
+            VP1902_SAURIA_FLAG_NO_PRELOAD,
+            0u
+        };
+        for (uint32_t fi = 0u; fi < 19u; ++fi) {
+            const uint32_t cand = kFlagCandidates[fi];
+            const uint32_t reps = (cand & VP1902_SAURIA_FLAG_VBANK2_DIRECT) ? 3u : 1u;
             bool ok = true;
-            for (uint32_t i = 0u; i < kBytes; ++i) {
-                if (dst[i] != gold[i]) { ok = false; break; }
+            uint32_t seg_got = 0u;
+            uint32_t last_cyc = 0xFFFFFFFFu;
+            for (uint32_t rep = 0u; rep < reps && ok; ++rep) {
+                ispPumpTrampoline();
+                memset(dst, 0x5Au, kBytes);
+                __asm__ volatile("fence iorw, iorw" ::: "memory");
+                Vp1902PreprocStats st{};
+                if (vp1902_npu_sauria_gvu_hwc_to_nchw_int8_ex(&probe_port, kSrcAddr, kDstAddr, kW, kH, kW * 3u,
+                                                              kGvuLutScratchAddr, nullptr, cand,
+                                                              nullptr, nullptr, &st) != 0) {
+                    ok = false;
+                    break;
+                }
+                seg_got = st.segment_bytes;
+                last_cyc = st.dma_cycles;
+                for (uint32_t i = 0u; i < kBytes; ++i) {
+                    if (dst[i] != gold[i]) { ok = false; break; }
+                }
             }
-            g_sauria_gvu_ok = ok;
+            if (ok) {
+                g_sauria_gvu_ok = true;
+                g_sauria_flags = cand;
+                probed_seg = seg_got;
+                v5_4t_cyc = last_cyc;
+                break;
+            }
+        }
+    }
+
+    /* 0b. 1-shot autonomous 113-word DFC GEMM_FUSED probe (zero per-tile CVA6 MMIO!):
+     *     Tests spec-baseline full_ddr -> mini_c (128 B C-DMA) -> onchip_c (SRAM_A tail),
+     *     each for 3 back-to-back passes on 4 tiles (> 2, proves preload_en=0 immunity to
+     *     errata_dfc_send_c_spill!), and auto-selects DFC only if bit-exact AND faster than v5. */
+    uint32_t dfc_probed_seg = 0u;
+    uint32_t dfc_4t_cyc = 0xFFFFFFFFu;
+    uint32_t dfc_best_est128 = 0xFFFFFFFFu;
+    if (g_runner.dfcWords() >= 113u && g_runner.opgenReady() && g_gvu_xor_ok) {
+        auto runDfcProbe = [&](uint32_t cand, uint32_t *out_seg, uint32_t *out_cyc, uint32_t *out_wait) -> bool {
+            uint32_t seg_got = 0u;
+            uint32_t last_cyc = 0xFFFFFFFFu;
+            uint32_t last_wait = 0xFFFFFFFFu;
+            for (uint32_t rep = 0u; rep < 3u; ++rep) {
+                ispPumpTrampoline();
+                memset(dst, 0x5Au, kBytes);
+                __asm__ volatile("fence iorw, iorw" ::: "memory");
+                Vp1902PreprocStats st{};
+                if (vp1902_npu_dfc_sauria_hwc_to_nchw_int8(&probe_port, kSrcAddr, kDstAddr, kW, kH, kW * 3u,
+                                                           kDfcScratchAddr, nullptr, cand,
+                                                           nullptr, nullptr, &st) != 0) {
+                    return false;
+                }
+                seg_got = st.segment_bytes;
+                last_cyc = st.dma_cycles;
+                last_wait = st.compute_wait_cycles;
+                for (uint32_t i = 0u; i < kBytes; ++i) {
+                    if (dst[i] != gold[i]) return false;
+                }
+            }
+            if (out_seg) *out_seg = seg_got;
+            if (out_cyc) *out_cyc = last_cyc;
+            if (out_wait) *out_wait = last_wait;
+            return true;
+        };
+
+        uart_puts("[PREPROC] probing DFC 1-shot (4 tiles)...\r\n");
+        static constexpr uint32_t kSegTiers[5] = {
+            VP1902_SAURIA_VBANK2_FULL,
+            VP1902_SAURIA_VBANK2_1600B,
+            VP1902_SAURIA_VBANK2_640B,
+            VP1902_SAURIA_VBANK2_320B,
+            VP1902_SAURIA_VBANK2_64B
+        };
+        uint32_t best_seg_tier = 0u;
+        uint32_t ddr_cyc = 0xFFFFFFFFu;
+        for (uint32_t si = 0u; si < 5u; ++si) {
+            uint32_t seg_got = 0u;
+            uint32_t cyc_got = 0xFFFFFFFFu;
+            uint32_t wait_got = 0xFFFFFFFFu;
+            if (runDfcProbe(kSegTiers[si], &seg_got, &cyc_got, &wait_got)) {
+                g_dfc_sauria_ok = true;
+                best_seg_tier = kSegTiers[si];
+                g_dfc_flags = best_seg_tier;
+                dfc_probed_seg = seg_got;
+                ddr_cyc = cyc_got;
+                dfc_4t_cyc = cyc_got;
+                dfc_best_est128 = (cyc_got - wait_got) + 32u * wait_got;
+                break;
+            }
+        }
+        if (g_dfc_sauria_ok) {
+            uart_put_u32("[PREPROC] DFC ddr PASS seg=", dfc_probed_seg, "B 4t_us=");
+            uart_put_u32("", ddr_cyc / kCycPerUs, "; probing mini/mini4/oc...\r\n");
+            struct DfcOpt { const char *name; uint32_t flag; };
+            static constexpr DfcOpt kOpts[3] = {
+                {"mini",   VP1902_DFC_FLAG_MINI_C},
+                {"mini4",  VP1902_DFC_FLAG_MINI_C4},
+                {"oc_m4",  VP1902_DFC_FLAG_ONCHIP_CONST | VP1902_DFC_FLAG_MINI_C4}
+            };
+            bool oc_m4_ok = false;
+            for (uint32_t oi = 0u; oi < 3u; ++oi) {
+                uint32_t c_cyc = 0xFFFFFFFFu;
+                uint32_t c_wait = 0xFFFFFFFFu;
+                const uint32_t cand = best_seg_tier | kOpts[oi].flag;
+                if (runDfcProbe(cand, nullptr, &c_cyc, &c_wait)) {
+                    const uint32_t est128 = (c_cyc - c_wait) + 32u * c_wait;
+                    uart_puts("[PREPROC] DFC ");
+                    uart_puts(kOpts[oi].name);
+                    uart_put_u32(" PASS 4t_us=", c_cyc / kCycPerUs, " wait_us=");
+                    uart_put_u32("", c_wait / kCycPerUs, " est128_us=");
+                    uart_put_u32("", est128 / kCycPerUs, "\r\n");
+                    if (oi == 2u) oc_m4_ok = true;
+                    if (est128 < dfc_best_est128) {
+                        dfc_best_est128 = est128;
+                        dfc_4t_cyc = c_cyc;
+                        g_dfc_flags = cand;
+                    }
+                }
+            }
+            if (!oc_m4_ok) {
+                uint32_t c_cyc = 0xFFFFFFFFu;
+                uint32_t c_wait = 0xFFFFFFFFu;
+                const uint32_t cand = best_seg_tier | VP1902_DFC_FLAG_ONCHIP_CONST | VP1902_DFC_FLAG_MINI_C;
+                if (runDfcProbe(cand, nullptr, &c_cyc, &c_wait)) {
+                    const uint32_t est128 = (c_cyc - c_wait) + 32u * c_wait;
+                    uart_put_u32("[PREPROC] DFC oc_m32 PASS 4t_us=", c_cyc / kCycPerUs, " wait_us=");
+                    uart_put_u32("", c_wait / kCycPerUs, " est128_us=");
+                    uart_put_u32("", est128 / kCycPerUs, "\r\n");
+                    if (est128 < dfc_best_est128) {
+                        dfc_best_est128 = est128;
+                        dfc_4t_cyc = c_cyc;
+                        g_dfc_flags = cand;
+                    }
+                }
+            }
         }
     }
 
@@ -307,7 +603,9 @@ void probeFastPreprocSelfTests(void)
         }
     }
 
-    if (g_sauria_gvu_ok) {
+    if (g_dfc_sauria_ok && (!g_sauria_gvu_ok || dfc_4t_cyc < v5_4t_cyc)) {
+        g_preproc_mode = VP1902_PREPROC_NPU_DFC_SAURIA;
+    } else if (g_sauria_gvu_ok) {
         g_preproc_mode = VP1902_PREPROC_NPU_SAURIA_GVU;
     } else if (g_sram_gvu_ok) {
         g_preproc_mode = VP1902_PREPROC_NPU_SRAM_GVU;
@@ -317,14 +615,284 @@ void probeFastPreprocSelfTests(void)
         g_preproc_mode = VP1902_PREPROC_NPU_DMA;
     }
 
+    vp1902_npu_dfc_invalidate_cache();
     g_runner.resetLutCache();
     g_runner.resetHwShadow();
-    uart_put_u32("[PREPROC] sauria_gvu=", g_sauria_gvu_ok ? 1u : 0u, " sram_gvu=");
+    uart_put_u32("[PREPROC] dfc_sauria=", g_dfc_sauria_ok ? 1u : 0u, "(flags=0x");
+    uart_put_hex(g_dfc_flags);
+    uart_put_u32(",seg=", dfc_probed_seg, "B,c=");
+    uart_puts(dfcCModeName(g_dfc_flags));
+    uart_put_u32(",4t_us=", g_dfc_sauria_ok ? (dfc_4t_cyc / kCycPerUs) : 0u, ") sauria_gvu=");
+    uart_put_u32("", g_sauria_gvu_ok ? 1u : 0u, "(flags=0x");
+    uart_put_hex(g_sauria_flags);
+    uart_put_u32(",seg=", probed_seg, "B,dir=");
+    uart_put_u32("", (g_sauria_flags & VP1902_SAURIA_FLAG_VBANK2_DIRECT) ? 1u : 0u, ",4t_us=");
+    uart_put_u32("", g_sauria_gvu_ok ? (v5_4t_cyc / kCycPerUs) : 0u, ") sram_gvu=");
     uart_put_u32("", g_sram_gvu_ok ? 1u : 0u, " sram=");
     uart_put_u32("", g_sram_ok ? 1u : 0u, " npu_dma=");
     uart_put_u32("", npu_dma_ok ? 1u : 0u, " selected=");
     uart_puts(preprocModeName(g_preproc_mode));
     uart_puts("\r\n");
+}
+
+/* Populates deterministic multi-scale (stride 8, 16, 32), 2-class (HEAD & PERSON) synthetic
+ * cls [1,2,8400] and active-anchor reg [1,64,8400] tensors for bit-exact NPU vs CPU self-tests
+ * and microsecond post-processing benchmarks. */
+void fillSyntheticYoloScene(uint32_t cls_addr, uint32_t reg_addr, uint32_t target_k)
+{
+    volatile uint32_t *cls_w = reinterpret_cast<volatile uint32_t *>(static_cast<uintptr_t>(cls_addr));
+    constexpr uint32_t kFillNeg128 = 0x80808080u;
+    for (uint32_t w = 0u; w < (VP1902_YOLO_CLS_BYTES >> 2); ++w) {
+        cls_w[w] = kFillNeg128;
+    }
+    if (target_k == 0u) {
+        __asm__ volatile("fence iorw, iorw" ::: "memory");
+        return;
+    }
+
+    /* Anchor clusters across all 3 FPN heads (stride 8: r<80, stride 16: 80..99, stride 32: 100..104)
+     * with 4 overlapping anchors per cluster so C3 NMS exercises real suppression + tie-breaks. */
+    static constexpr uint16_t kClusterSeeds[16] = {
+        412u, 1137u, 2260u, 3385u, 4512u, 5638u,
+        6412u, 6785u, 7124u, 7560u, 7892u,
+        8012u, 8115u, 8218u, 8305u, 8374u
+    };
+    volatile uint8_t *cls_b = reinterpret_cast<volatile uint8_t *>(static_cast<uintptr_t>(cls_addr));
+    volatile uint8_t *reg_b = reinterpret_cast<volatile uint8_t *>(static_cast<uintptr_t>(reg_addr));
+
+    uint32_t placed = 0u;
+    for (uint32_t pass = 0u; placed < target_k && pass < 16u; ++pass) {
+        for (uint32_t ci = 0u; ci < 16u && placed < target_k; ++ci) {
+            const uint32_t base_a = static_cast<uint32_t>(kClusterSeeds[ci]) + pass * 17u;
+            const uint32_t a = (base_a < VP1902_YOLO_ANCHORS) ? base_a : (base_a % VP1902_YOLO_ANCHORS);
+            const uint32_t k_cls = (ci + pass) & 1u;
+            const int8_t q_hi = static_cast<int8_t>(116 + ((ci * 3u + pass * 5u) % 12u)); /* 116..127 */
+            const int8_t q_lo = static_cast<int8_t>(q_hi - 3);
+            cls_b[0u * VP1902_YOLO_ANCHORS + a] = static_cast<uint8_t>(k_cls == 0u ? q_hi : q_lo);
+            cls_b[1u * VP1902_YOLO_ANCHORS + a] = static_cast<uint8_t>(k_cls == 1u ? q_hi : q_lo);
+
+            /* Peak DFL bins around 2..7 on all 4 sides so decoded boxes are well-formed and finite. */
+            for (uint32_t side = 0u; side < 4u; ++side) {
+                const uint32_t peak = 2u + ((ci + side + pass) % 6u);
+                for (uint32_t bin = 0u; bin < 16u; ++bin) {
+                    const uint32_t dist = (bin > peak) ? (bin - peak) : (peak - bin);
+                    const int32_t v = 64 - static_cast<int32_t>(dist) * 14;
+                    const int8_t qv = static_cast<int8_t>(v < -120 ? -120 : v);
+                    reg_b[(side * 16u + bin) * VP1902_YOLO_ANCHORS + a] = static_cast<uint8_t>(qv);
+                }
+            }
+            ++placed;
+        }
+    }
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+}
+
+void probePostprocSelfTest(void)
+{
+    g_pp_npu_hybrid_ok = false;
+    g_pp_npu_n1_ddr_ok = false;
+    g_pp_cpu_bram_ok = false;
+
+    constexpr uint32_t kCycPerUs = FX1_VP1902_CLOCK_HZ / 1000000u;
+    constexpr uint32_t kGoldBoxAddr = FX1_VP1902_PP_SCRATCH_BASE + 0x00008000u;
+    constexpr uint32_t kTestBoxAddr = FX1_VP1902_PP_SCRATCH_BASE + 0x0000C000u;
+
+    fillSyntheticYoloScene(FX1_VP1902_RAW_CLS_BASE, FX1_VP1902_RAW_REG_BASE, 36u);
+    ispPumpTrampoline();
+
+    Vp1902YoloPostprocBuffers gold_bufs{};
+    gold_bufs.cls_bus_addr = FX1_VP1902_RAW_CLS_BASE;
+    gold_bufs.reg_bus_addr = FX1_VP1902_RAW_REG_BASE;
+    gold_bufs.boxes_dst_bus_addr = kGoldBoxAddr;
+    gold_bufs.ddr_scratch_bus_addr = FX1_VP1902_PP_SCRATCH_BASE;
+
+    Vp1902YoloPostprocConfig cfg = g_pp_cfg;
+    cfg.mode = VP1902_POSTPROC_CPU_ONLY;
+    Vp1902YoloPostprocStats gold_st{};
+    if (vp1902_yolo_postproc_run(&g_pp_port, &cfg, &gold_bufs, ispPumpCb, nullptr, &gold_st) != 0 ||
+        gold_st.bbox_count == 0u) {
+        g_pp_cfg.mode = VP1902_POSTPROC_CPU_ONLY;
+        uart_puts("[POSTPROC] golden self-test failed; selected=cpu_only\r\n");
+        return;
+    }
+
+    auto verifyMode = [&](Vp1902YoloPostprocMode m, bool with_bram, uint32_t vpr, uint32_t lpt,
+                          Vp1902YoloPostprocStats *out_st) -> bool {
+        Vp1902YoloPostprocBuffers b = gold_bufs;
+        b.boxes_dst_bus_addr = kTestBoxAddr;
+        if (with_bram && g_bram_dma_ok) {
+            b.bram_work_bus_addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bram_work_buf));
+            b.bram_work_bytes = sizeof(g_bram_work_buf);
+        }
+        memset(reinterpret_cast<void *>(static_cast<uintptr_t>(kTestBoxAddr)), 0x5Au,
+               gold_st.bbox_count * VP1902_BBOX_RECORD_SIZE);
+        __asm__ volatile("fence iorw, iorw" ::: "memory");
+
+        Vp1902YoloPostprocConfig c = g_pp_cfg;
+        c.mode = m;
+        c.vpr = vpr;
+        c.lpt = lpt;
+        Vp1902YoloPostprocStats st{};
+        if (vp1902_yolo_postproc_run(&g_pp_port, &c, &b, ispPumpCb, nullptr, &st) != 0) {
+            return false;
+        }
+        if (st.mode_used != m || st.bbox_count != gold_st.bbox_count || st.truncated != gold_st.truncated) {
+            return false;
+        }
+        const uint8_t *gptr = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(kGoldBoxAddr));
+        const uint8_t *tptr = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(kTestBoxAddr));
+        if (memcmp(gptr, tptr, gold_st.bbox_count * VP1902_BBOX_RECORD_SIZE) != 0) {
+            return false;
+        }
+        if (out_st) *out_st = st;
+        return true;
+    };
+
+    /* Auto-detect bitstream GVU MAXPOOL 4x4 s=4 summary layout: packed (1,32) on 509ede1, or tile (3,8). */
+    static constexpr uint32_t kLayouts[2][2] = {{1u, 32u}, {3u, 8u}};
+    Vp1902YoloPostprocStats hyb_st{};
+    if (g_npu_ok && g_runner.opgenReady() && g_bram_dma_ok) {
+        for (uint32_t li = 0u; li < 2u; ++li) {
+            if (verifyMode(VP1902_POSTPROC_NPU_HYBRID, true, kLayouts[li][0], kLayouts[li][1], &hyb_st)) {
+                g_pp_npu_hybrid_ok = true;
+                g_pp_cfg.vpr = kLayouts[li][0];
+                g_pp_cfg.lpt = kLayouts[li][1];
+                break;
+            }
+        }
+    }
+    if (g_npu_ok && g_runner.opgenReady()) {
+        if (g_pp_npu_hybrid_ok) {
+            g_pp_npu_n1_ddr_ok = verifyMode(VP1902_POSTPROC_NPU_N1_DDR, false, g_pp_cfg.vpr, g_pp_cfg.lpt, nullptr);
+        } else {
+            for (uint32_t li = 0u; li < 2u; ++li) {
+                if (verifyMode(VP1902_POSTPROC_NPU_N1_DDR, false, kLayouts[li][0], kLayouts[li][1], nullptr)) {
+                    g_pp_npu_n1_ddr_ok = true;
+                    g_pp_cfg.vpr = kLayouts[li][0];
+                    g_pp_cfg.lpt = kLayouts[li][1];
+                    break;
+                }
+            }
+        }
+    }
+    if (g_npu_ok && g_bram_dma_ok) {
+        g_pp_cpu_bram_ok = verifyMode(VP1902_POSTPROC_CPU_BRAM, true, g_pp_cfg.vpr, g_pp_cfg.lpt, nullptr);
+    }
+
+    if (g_pp_npu_hybrid_ok) g_pp_cfg.mode = VP1902_POSTPROC_NPU_HYBRID;
+    else if (g_pp_npu_n1_ddr_ok) g_pp_cfg.mode = VP1902_POSTPROC_NPU_N1_DDR;
+    else if (g_pp_cpu_bram_ok) g_pp_cfg.mode = VP1902_POSTPROC_CPU_BRAM;
+    else g_pp_cfg.mode = VP1902_POSTPROC_CPU_ONLY;
+
+    g_runner.resetLutCache();
+    g_runner.resetHwShadow();
+
+    uart_put_u32("[POSTPROC] npu_hybrid=", g_pp_npu_hybrid_ok ? 1u : 0u, " npu_n1_ddr=");
+    uart_put_u32("", g_pp_npu_n1_ddr_ok ? 1u : 0u, " cpu_bram=");
+    uart_put_u32("", g_pp_cpu_bram_ok ? 1u : 0u, " n1_layout=");
+    uart_puts(g_pp_cfg.vpr == 1u ? "packed" : "tile");
+    uart_puts(" selected=");
+    uart_puts(vp1902_yolo_postproc_mode_name(g_pp_cfg.mode));
+    uart_puts(" coord=");
+    uart_puts(coordModeName(g_pp_coord_mode));
+    uart_put_u32(" boxes=", gold_st.bbox_count, " hybrid_us=");
+    uart_put_u32("", g_pp_npu_hybrid_ok ? (hyb_st.total_cycles / kCycPerUs) : 0u, " cpu_us=");
+    uart_put_u32("", gold_st.total_cycles / kCycPerUs, "\r\n");
+}
+
+void cmdTestPostproc(void)
+{
+    constexpr uint32_t kCycPerUs = FX1_VP1902_CLOCK_HZ / 1000000u;
+    constexpr uint32_t kGoldBoxAddr = FX1_VP1902_PP_SCRATCH_BASE + 0x00008000u;
+    constexpr uint32_t kTestBoxAddr = FX1_VP1902_PP_SCRATCH_BASE + 0x0000C000u;
+
+    struct CaseSpec { const char *name; uint32_t target_k; };
+    static constexpr CaseSpec kCases[3] = {
+        {"empty_k0", 0u},
+        {"typical_k64", 64u},
+        {"crowded_k256", 256u}
+    };
+    static constexpr Vp1902YoloPostprocMode kModes[4] = {
+        VP1902_POSTPROC_NPU_HYBRID,
+        VP1902_POSTPROC_NPU_N1_DDR,
+        VP1902_POSTPROC_CPU_BRAM,
+        VP1902_POSTPROC_CPU_ONLY
+    };
+
+    uart_puts("POSTPROC_BENCH (bit-exact vs cpu_only, 100 MHz us):\r\n");
+    bool all_ok = true;
+    for (uint32_t ci = 0u; ci < 3u; ++ci) {
+        fillSyntheticYoloScene(FX1_VP1902_RAW_CLS_BASE, FX1_VP1902_RAW_REG_BASE, kCases[ci].target_k);
+        ispPumpTrampoline();
+
+        Vp1902YoloPostprocBuffers gold_bufs{};
+        gold_bufs.cls_bus_addr = FX1_VP1902_RAW_CLS_BASE;
+        gold_bufs.reg_bus_addr = FX1_VP1902_RAW_REG_BASE;
+        gold_bufs.boxes_dst_bus_addr = kGoldBoxAddr;
+        gold_bufs.ddr_scratch_bus_addr = FX1_VP1902_PP_SCRATCH_BASE;
+
+        Vp1902YoloPostprocConfig gcfg = g_pp_cfg;
+        gcfg.mode = VP1902_POSTPROC_CPU_ONLY;
+        Vp1902YoloPostprocStats gold_st{};
+        const int grc = vp1902_yolo_postproc_run(&g_pp_port, &gcfg, &gold_bufs, ispPumpCb, nullptr, &gold_st);
+        if (grc != 0) {
+            uart_puts("POSTPROC_TEST_FAIL golden run error\r\n");
+            all_ok = false;
+            break;
+        }
+
+        for (uint32_t mi = 0u; mi < 4u; ++mi) {
+            const Vp1902YoloPostprocMode m = kModes[mi];
+            if (m == VP1902_POSTPROC_NPU_HYBRID && (!g_npu_ok || !g_runner.opgenReady() || !g_bram_dma_ok)) continue;
+            if (m == VP1902_POSTPROC_NPU_N1_DDR && (!g_npu_ok || !g_runner.opgenReady())) continue;
+            if (m == VP1902_POSTPROC_CPU_BRAM && (!g_npu_ok || !g_bram_dma_ok)) continue;
+
+            Vp1902YoloPostprocBuffers b = gold_bufs;
+            b.boxes_dst_bus_addr = kTestBoxAddr;
+            if ((m == VP1902_POSTPROC_NPU_HYBRID || m == VP1902_POSTPROC_CPU_BRAM) && g_bram_dma_ok) {
+                b.bram_work_bus_addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bram_work_buf));
+                b.bram_work_bytes = sizeof(g_bram_work_buf);
+            }
+            if (gold_st.bbox_count > 0u) {
+                memset(reinterpret_cast<void *>(static_cast<uintptr_t>(kTestBoxAddr)), 0x5Au,
+                       gold_st.bbox_count * VP1902_BBOX_RECORD_SIZE);
+                __asm__ volatile("fence iorw, iorw" ::: "memory");
+            }
+            Vp1902YoloPostprocConfig c = g_pp_cfg;
+            c.mode = m;
+            Vp1902YoloPostprocStats st{};
+            const int rc = vp1902_yolo_postproc_run(&g_pp_port, &c, &b, ispPumpCb, nullptr, &st);
+            bool match = (rc == 0 && st.bbox_count == gold_st.bbox_count && st.truncated == gold_st.truncated);
+            if (match && gold_st.bbox_count > 0u) {
+                const uint8_t *gp = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(kGoldBoxAddr));
+                const uint8_t *tp = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(kTestBoxAddr));
+                match = (memcmp(gp, tp, gold_st.bbox_count * VP1902_BBOX_RECORD_SIZE) == 0);
+            }
+            if (!match) all_ok = false;
+
+            uart_puts("  ");
+            uart_puts(kCases[ci].name);
+            uart_puts(" mode=");
+            uart_puts(vp1902_yolo_postproc_mode_name(st.mode_used));
+            uart_puts(match ? " PASS" : " FAIL");
+            uart_put_u32(" total_us=", st.total_cycles / kCycPerUs, " n1_us=");
+            uart_put_u32("", st.n1_npu_cycles / kCycPerUs, " cls_dma_us=");
+            uart_put_u32("", st.cls_dma_cycles / kCycPerUs, " c1_us=");
+            uart_put_u32("", st.c1_scan_cycles / kCycPerUs, " c2_dma_us=");
+            uart_put_u32("", st.c2_dma_cycles / kCycPerUs, " c2_dfl_us=");
+            uart_put_u32("", st.c2_dfl_cycles / kCycPerUs, " c3_us=");
+            uart_put_u32("", st.c3_nms_cycles / kCycPerUs, " c4_us=");
+            uart_put_u32("", st.c4_emit_cycles / kCycPerUs, " cand=");
+            uart_put_u32("", st.candidates, " boxes=");
+            uart_put_u32("", st.bbox_count, " hits=");
+            uart_put_u32("", st.n1_hits, " reg_desc=");
+            uart_put_u32("", st.reg_dma_descs, "\r\n");
+        }
+    }
+    g_runner.resetLutCache();
+    g_runner.resetHwShadow();
+    uart_puts(all_ok ? "POSTPROC_TEST_PASS all modes 0-mismatch\r\n"
+                     : "POSTPROC_TEST_FAIL mismatch detected\r\n");
 }
 
 void cmdProf(void)
@@ -334,6 +902,7 @@ void cmdProf(void)
         return;
     }
     constexpr uint32_t kCycPerMs = FX1_VP1902_CLOCK_HZ / 1000u;
+    constexpr uint32_t kCycPerUs = FX1_VP1902_CLOCK_HZ / 1000000u;
     const uint32_t pre_dma_ms = g_last_pre_stats.dma_cycles / kCycPerMs;
     const uint32_t pre_xor_ms = g_last_pre_stats.xor_cycles / kCycPerMs;
     const uint32_t conv_ms = g_last_stats.conv_cycles / kCycPerMs;
@@ -343,28 +912,46 @@ void cmdProf(void)
     const uint32_t up_ms = g_last_stats.upsample_cycles / kCycPerMs;
     const uint32_t lut_ms = g_last_stats.lut_direct_cycles / kCycPerMs;
     const uint32_t npu_ms = g_last_stats.total_cycles / kCycPerMs;
+    const uint32_t post_us = g_last_pp_stats.total_cycles / kCycPerUs;
+    const uint32_t post_ms = g_last_pp_stats.total_cycles / kCycPerMs;
     const uint32_t fnv_ms = g_last_stats.fnv_cycles / kCycPerMs;
     const uint32_t slow_ms = g_last_stats.slowest_step_cycles / kCycPerMs;
-    const uint32_t total_ms = pre_dma_ms + pre_xor_ms + npu_ms + fnv_ms;
+    const uint32_t total_ms = pre_dma_ms + pre_xor_ms + npu_ms + post_ms + fnv_ms;
 
     uart_puts("PROF pre_mode=");
     uart_puts(preprocModeName(g_last_pre_stats.mode_used));
     if (g_last_pre_stats.mode_used == VP1902_PREPROC_CPU_PACKED32) {
         uart_puts(" xor=fused");
-    } else if (g_last_pre_stats.mode_used == VP1902_PREPROC_NPU_SAURIA_GVU ||
+    } else if (g_last_pre_stats.mode_used == VP1902_PREPROC_NPU_DFC_SAURIA ||
+               g_last_pre_stats.mode_used == VP1902_PREPROC_NPU_SAURIA_GVU ||
                g_last_pre_stats.mode_used == VP1902_PREPROC_NPU_SRAM_GVU ||
                g_last_pre_stats.xor_used_gvu) {
         uart_puts(" xor=gvu");
     } else {
         uart_puts(" xor=cpu");
     }
+    uart_puts(" post_mode=");
+    uart_puts(vp1902_yolo_postproc_mode_name(g_last_pp_stats.mode_used));
     uart_puts(g_runner.bramAccelEnabled() ? " bram=on" : " bram=off");
     uart_puts(g_runner.tdmaShadowEnabled() ? " tdma_sh=on" : " tdma_sh=off");
-    uart_put_u32(" pre_dma_ms=", pre_dma_ms, " pre_xor_ms=");
-    uart_put_u32("", pre_xor_ms, " npu_ms=");
+    uart_put_u32(" pre_us=", (g_last_pre_stats.dma_cycles + g_last_pre_stats.xor_cycles) / kCycPerUs, " post_us=");
+    uart_put_u32("", post_us, " npu_ms=");
     uart_put_u32("", npu_ms, " fnv_ms=");
     uart_put_u32("", fnv_ms, " total_ms=");
     uart_put_u32("", total_ms, "\r\n");
+
+    uart_put_u32("  POSTPROC_US total=", post_us, " n1=");
+    uart_put_u32("", g_last_pp_stats.n1_npu_cycles / kCycPerUs, " cls_dma=");
+    uart_put_u32("", g_last_pp_stats.cls_dma_cycles / kCycPerUs, " c1=");
+    uart_put_u32("", g_last_pp_stats.c1_scan_cycles / kCycPerUs, " c2_dma=");
+    uart_put_u32("", g_last_pp_stats.c2_dma_cycles / kCycPerUs, " c2_dfl=");
+    uart_put_u32("", g_last_pp_stats.c2_dfl_cycles / kCycPerUs, " c3=");
+    uart_put_u32("", g_last_pp_stats.c3_nms_cycles / kCycPerUs, " c4=");
+    uart_put_u32("", g_last_pp_stats.c4_emit_cycles / kCycPerUs, " boxes=");
+    uart_put_u32("", g_last_pp_stats.bbox_count, " cand=");
+    uart_put_u32("", g_last_pp_stats.candidates, " hits=");
+    uart_put_u32("", g_last_pp_stats.n1_hits, " reg_desc=");
+    uart_put_u32("", g_last_pp_stats.reg_dma_descs, "\r\n");
 
     uart_put_u32("  BREAKDOWN conv_ms=", conv_ms, " add_ms=");
     uart_put_u32("", add_ms, " pool_ms=");
@@ -381,6 +968,17 @@ void cmdProf(void)
     uart_put_u32("", g_last_stats.bram_prog_refills, " slowest_step=");
     uart_put_u32("", g_last_stats.slowest_step_idx, " slowest_ms=");
     uart_put_u32("", slow_ms, "\r\n");
+
+    if (g_last_pre_stats.mode_used == VP1902_PREPROC_NPU_SAURIA_GVU ||
+        g_last_pre_stats.mode_used == VP1902_PREPROC_NPU_DFC_SAURIA) {
+        uart_put_u32("  PREPROC_US total=", g_last_pre_stats.dma_cycles / kCycPerUs, " setup=");
+        uart_put_u32("", g_last_pre_stats.setup_cycles / kCycPerUs, " vbank2=");
+        uart_put_u32("", g_last_pre_stats.vbank2_cycles / kCycPerUs, " ddr_io=");
+        uart_put_u32("", g_last_pre_stats.ddr_io_cycles / kCycPerUs, " sa_wait=");
+        uart_put_u32("", g_last_pre_stats.compute_wait_cycles / kCycPerUs, " seg=");
+        uart_put_u32("", g_last_pre_stats.segment_bytes, "B segs=");
+        uart_put_u32("", g_last_pre_stats.segment_count, "\r\n");
+    }
 }
 
 void cmdRingStatus(void)
@@ -389,7 +987,8 @@ void cmdRingStatus(void)
     uart_put_hex(g_out_ring.ring_bus_base);
     uart_puts(" stride=0x");
     uart_put_hex(g_out_ring.slot_stride);
-    uart_put_u32(" ready=", g_out_ring.ready_count, " published=");
+    uart_put_u32(" epoch=", g_out_ring.epoch, " ready=");
+    uart_put_u32("", g_out_ring.ready_count, " published=");
     uart_put_u32("", g_out_ring.total_published, " drop_oldest=");
     uart_put_u32("", g_out_ring.dropped_oldest_count, " host_slot=");
     if (g_out_ring.host_reading_slot < 0) uart_puts("none\r\n");
@@ -403,42 +1002,57 @@ void cmdRingStatus(void)
         uart_put_hex(base);
         uart_puts(" state=");
         uart_puts(vp1902_slot_state_name(h.state));
-        uart_put_u32(" seq=", h.seq, " gen=");
-        uart_put_u32("", g_out_ring.generation[s], " isp_fid=0x");
-        uart_put_hex(h.isp_frame_id);
-        uart_puts(" reg@0x");
-        uart_put_hex(base + h.reg_offset);
-        uart_puts(" cls@0x");
-        uart_put_hex(base + h.cls_offset);
+        uart_put_u32(" bbox_count=", h.bbox_count, " seq=");
+        uart_put_u32("", h.seq, " frame_id=0x");
+        uart_put_hex(h.frame_id);
+        uart_puts(" flags=0x");
+        uart_put_hex(h.flags);
+        uart_puts(" boxes@0x");
+        uart_put_hex(base + VP1902_OUT_SLOT_HEADER_BYTES);
         uart_puts("\r\n");
     }
 }
 
-void cmdClaim(void)
+void cmdClaim(const char *args)
 {
+    uint32_t last_fid = 0u;
+    if (args) {
+        while (*args == ' ') ++args;
+        if (*args && !parseU32Hex(args, &last_fid)) {
+            uart_puts("CLAIM_FAIL usage: claim [last_frame_id_hex]\r\n");
+            return;
+        }
+    }
     Vp1902OutSlotHandle h{};
-    const int rc = vp1902_out_ring_claim_latest(&g_out_ring, &h);
-    if (rc != 0) {
+    const int rc = vp1902_out_ring_claim_latest(&g_out_ring, last_fid, &h);
+    if (rc == VP1902_CLAIM_NO_NEW_DATA) {
+        uart_puts("CLAIM_NO_NEW_DATA\r\n");
+        return;
+    }
+    if (rc != VP1902_CLAIM_OK && rc != VP1902_CLAIM_BUSY_HELD) {
         uart_put_u32("CLAIM_FAIL rc=-", static_cast<uint32_t>(-rc), "\r\n");
         return;
     }
-    uart_put_u32("CLAIM_OK slot=", h.slot_id, " gen=");
-    uart_put_u32("", h.generation, " seq=");
-    uart_put_u32("", h.seq, " addr=0x");
+    uart_puts(rc == VP1902_CLAIM_BUSY_HELD ? "CLAIM_BUSY_HELD epoch=" : "CLAIM_OK epoch=");
+    uart_put_u32("", h.epoch, " slot=");
+    uart_put_u32("", h.slot_id, " seq=");
+    uart_put_u32("", h.seq, " frame_id=0x");
+    uart_put_hex(h.frame_id);
+    uart_put_u32(" bbox_count=", h.bbox_count, " flags=0x");
+    uart_put_hex(h.flags);
+    uart_puts(" addr=0x");
     uart_put_hex(h.slot_bus_addr);
-    uart_puts(" reg=0x");
-    uart_put_hex(h.reg_bus_addr);
-    uart_puts(" cls=0x");
-    uart_put_hex(h.cls_bus_addr);
+    uart_puts(" boxes=0x");
+    uart_put_hex(h.boxes_bus_addr);
     uart_puts("\r\n");
 }
 
 void cmdRelease(const char *args)
 {
-    char tok[2][16];
+    char tok[3][16];
     unsigned ti = 0u;
     const char *p = args;
-    while (*p && ti < 2u) {
+    while (*p && ti < 3u) {
         while (*p == ' ') ++p;
         if (!*p) break;
         unsigned len = 0u;
@@ -449,17 +1063,23 @@ void cmdRelease(const char *args)
         tok[ti][len] = '\0';
         ++ti;
     }
-    uint32_t sid = 0u, gen = 0u;
-    if (ti != 2u || !parseU32Dec(tok[0], &sid) || !parseU32Dec(tok[1], &gen)) {
-        uart_puts("RELEASE_FAIL usage: release <slot_dec> <gen_dec>\r\n");
+    uint32_t epoch = 0u, sid = 0u, seq = 0u;
+    if (ti != 3u || !parseU32Dec(tok[0], &epoch) || !parseU32Dec(tok[1], &sid) || !parseU32Dec(tok[2], &seq)) {
+        uart_puts("RELEASE_FAIL usage: release <epoch_dec> <slot_dec> <seq_dec>\r\n");
         return;
     }
-    const int rc = vp1902_out_ring_release(&g_out_ring, sid, gen);
-    if (rc != 0) {
+    const int rc = vp1902_out_ring_release(&g_out_ring, epoch, sid, seq);
+    if (rc == VP1902_RELEASE_OK) {
+        uart_put_u32("RELEASE_OK epoch=", epoch, " slot=");
+        uart_put_u32("", sid, " seq=");
+        uart_put_u32("", seq, " state=FREE\r\n");
+    } else if (rc == VP1902_RELEASE_STALE) {
+        uart_put_u32("RELEASE_STALE epoch=", epoch, " slot=");
+        uart_put_u32("", sid, " seq=");
+        uart_put_u32("", seq, "\r\n");
+    } else {
         uart_put_u32("RELEASE_FAIL rc=-", static_cast<uint32_t>(-rc), "\r\n");
-        return;
     }
-    uart_put_u32("RELEASE_OK slot=", sid, " state=FREE\r\n");
 }
 
 void printModelPlan(void)
@@ -525,6 +1145,7 @@ void cmdStatus(void)
     vp1902_isp_get_status(&g_isp, &st);
 
     logHex("ISP_COMMON_VER_ID", st.common_ver_id);
+    logHex("ISP_TUNE_REV", st.tune_rev);
     logHex("ISP_OUTPUT_ENABLE", st.output_enable);
     logHex("ISP_DMA_CTRL", st.dma_ctrl);
     logHex("ISP_DMA_STAT", st.dma_stat);
@@ -556,6 +1177,8 @@ void cmdStatus(void)
     logHex("MAP_NCHW_BASE", FX1_VP1902_NCHW_BASE);
     logHex("MAP_OUT_BASE", FX1_VP1902_OUT_BASE);
     logHex("MAP_NPU_WORK_BASE", FX1_VP1902_NPU_WORK_BASE);
+    logHex("MAP_RAW_REG_BASE", FX1_VP1902_RAW_REG_BASE);
+    logHex("MAP_RAW_CLS_BASE", FX1_VP1902_RAW_CLS_BASE);
     logHex("MAP_MODEL_BLOB_BASE", FX1_VP1902_MODEL_DDR_BASE);
     logHex("MAP_ARENA_BASE", FX1_VP1902_ARENA_BASE);
 
@@ -563,6 +1186,12 @@ void cmdStatus(void)
     uart_put_u32("NPU_DFC_WORDS=", g_runner.dfcWords(), " ");
     uart_puts("PREPROC_MODE=");
     uart_puts(preprocModeName(g_preproc_mode));
+    uart_puts(" POSTPROC_MODE=");
+    uart_puts(vp1902_yolo_postproc_mode_name(g_pp_cfg.mode));
+    uart_puts(" COORD=");
+    uart_puts(coordModeName(g_pp_coord_mode));
+    uart_put_u32(" CONF=", g_pp_conf_pct, "%(qmin=");
+    uart_put_u32("", static_cast<uint32_t>(g_pp_cfg.q_min), ")");
     uart_puts(g_runner.bramAccelEnabled() ? " BRAM=on" : " BRAM=off");
     uart_puts(g_runner.tdmaShadowEnabled() ? " TDMA_SH=on" : " TDMA_SH=off");
     uart_puts(g_use_gvu_xor ? " XOR=gvu " : " XOR=cpu ");
@@ -642,31 +1271,50 @@ void cmdTestDma(void)
         }
     }
 
-    /* Benchmark systolic SAURIA 1x3 stride-3 + GVU GEMM_FUSED (^0x80) + 32-B TDMA. */
+    /* Benchmark systolic SAURIA v2 (C_in=10/8 + GVU GEMM_FUSED ^0x80 + AGU scatter + SRAM_B batch). */
     memset(dma_dst, 0x5Au, kBytes);
     __asm__ volatile("fence iorw, iorw" ::: "memory");
     Vp1902PreprocStats sauria_st{};
-    const int sauria_rc = vp1902_npu_sauria_gvu_hwc_to_nchw_int8(&g_npu_dma_port, kSrcAddr, kDmaDst,
-                                                                 kW, kH, kW * 3u, kGvuLutScratchAddr, nullptr,
-                                                                 ispPumpCb, nullptr, &sauria_st);
+    const int sauria_rc = vp1902_npu_sauria_gvu_hwc_to_nchw_int8_ex(&g_npu_dma_port, kSrcAddr, kDmaDst,
+                                                                    kW, kH, kW * 3u, kGvuLutScratchAddr, nullptr,
+                                                                    g_sauria_flags, ispPumpCb, nullptr, &sauria_st);
     uint32_t sauria_mism = 0u;
     if (sauria_rc == 0 && crc == 0) {
         for (uint32_t i = 0u; i < kBytes; ++i) {
             if (dma_dst[i] != cpu_dst[i]) ++sauria_mism;
         }
     }
+    /* Benchmark 1-shot autonomous 113-word DFC GEMM_FUSED when available. */
+    Vp1902PreprocStats dfc_st{};
+    int dfc_rc = 0;
+    uint32_t dfc_mism = 0u;
+    if (g_dfc_sauria_ok) {
+        memset(dma_dst, 0x5Au, kBytes);
+        __asm__ volatile("fence iorw, iorw" ::: "memory");
+        dfc_rc = vp1902_npu_dfc_sauria_hwc_to_nchw_int8(&g_npu_dma_port, kSrcAddr, kDmaDst,
+                                                        kW, kH, kW * 3u, kDfcScratchAddr, nullptr,
+                                                        g_dfc_flags, ispPumpCb, nullptr, &dfc_st);
+        if (dfc_rc == 0 && crc == 0) {
+            for (uint32_t i = 0u; i < kBytes; ++i) {
+                if (dma_dst[i] != cpu_dst[i]) ++dfc_mism;
+            }
+        }
+    }
+    vp1902_npu_dfc_invalidate_cache();
     g_runner.resetLutCache();
     g_runner.resetHwShadow();
 
     if (drc != 0 || xrc != 0 || crc != 0 || mism != 0u || src_rc != 0 || gxrc != 0 || sram_mism != 0u ||
-        sgvu_rc != 0 || sgvu_mism != 0u || sauria_rc != 0 || sauria_mism != 0u) {
+        sgvu_rc != 0 || sgvu_mism != 0u || sauria_rc != 0 || sauria_mism != 0u || dfc_rc != 0 || dfc_mism != 0u) {
         uart_put_u32("DMA_TEST_FAIL mism=", mism, " sram_mism=");
         uart_put_u32("", sram_mism, " sgvu_mism=");
         uart_put_u32("", sgvu_mism, " sauria_mism=");
-        uart_put_u32("", sauria_mism, "\r\n");
+        uart_put_u32("", sauria_mism, " dfc_mism=");
+        uart_put_u32("", dfc_mism, "\r\n");
         return;
     }
-    uart_put_u32("DMA_TEST_PASS bytes=", kBytes, " mism=0 sauria_gvu_cyc=");
+    uart_put_u32("DMA_TEST_PASS bytes=", kBytes, " mism=0 dfc_sauria_cyc=");
+    uart_put_u32("", dfc_st.dma_cycles, " sauria_gvu_cyc=");
     uart_put_u32("", sauria_st.dma_cycles, " sram_gvu_cyc=");
     uart_put_u32("", sgvu_st.dma_cycles, " sram_cyc=");
     uart_put_u32("", sram_st.dma_cycles, " gvu_xor_cyc=");
@@ -745,29 +1393,57 @@ bool runOneInference(uint32_t iter_idx)
         return false;
     }
 
-    /* Reserve a slot in the 4-slot FIFO output ring (0xD2000000..0xD3FFFFFF, 8 MiB/slot):
+    /* Reserve a slot in the 4-slot BBoxSlot FIFO ring (0xD2000000..0xD3FFFFFF, 8 MiB/slot):
      * prefers FREE, otherwise reclaims oldest READY; NEVER overwrites HOST_READING. */
     Vp1902OutSlotHandle out_h{};
-    const uint64_t isp_ts = (static_cast<uint64_t>(fr.frame_id) << 32) | static_cast<uint64_t>(fr.sof_ts);
-    if (vp1902_out_ring_reserve(&g_out_ring, fr.frame_id, isp_ts, &out_h) != 0) {
+    if (vp1902_out_ring_reserve(&g_out_ring, fr.frame_id, &out_h) != 0) {
         (void)vp1902_isp_release_frame(&g_isp, &fr);
         uart_puts("INFER_FAIL no writable output ring slot\r\n");
         return false;
     }
+
+    /* Optional exact-frame RGB888 snapshot while CH2 slot is locked (zero tearing, ~1 ms via NPU DMA_1D). */
+    if (g_archive_infer_rgb) {
+        copyDdrFast(FX1_VP1902_RGB_ARCHIVE_BASE, fr.rgb_addr, FX1_VP1902_CH2_RGB_BYTES);
+        g_rgb_archive_valid = true;
+        g_rgb_archive_frame = fr.frame_id;
+    }
+
+    /* Frame-level NCHW Double Buffering inside the 8 MiB NCHW window [0xD1800000..0xD1FFFFFF]:
+     *   - Slot 0: 0xD1800000..0xD192BFFF (1.17 MiB)
+     *   - Slot 1: 0xD1C00000..0xD1D2BFFF (1.17 MiB, disjoint from 0xD1980000 LUT scratch & boot probe) */
+    static constexpr uint32_t kNchwPingPong[2] = {
+        FX1_VP1902_NCHW_BASE,
+        FX1_VP1902_NCHW_BASE + 0x00400000u
+    };
+    static uint32_t s_nchw_buf_idx = 0u;
+    const uint32_t nchw_dst_addr = kNchwPingPong[s_nchw_buf_idx];
+    s_nchw_buf_idx ^= 1u;
 
     Vp1902PreprocStats pre_st{};
     int pre_rc = 0;
     int rel_rc = 0;
     const uint32_t input_enc = g_runner.plan().input_encoding;
 
-    if (g_preproc_mode == VP1902_PREPROC_NPU_SAURIA_GVU && g_runner.opgenReady() &&
+    if (g_preproc_mode == VP1902_PREPROC_NPU_DFC_SAURIA && g_runner.dfcWords() >= 113u &&
+        g_runner.opgenReady() && g_gvu_xor_ok && input_enc == VP1902_INPUT_ENC_INT8_M128) {
+        /* 1-shot autonomous 113-word DFC GEMM_FUSED (zero per-tile CVA6 MMIO, ct=32 WALIGNED=1). */
+        pre_rc = vp1902_npu_dfc_sauria_hwc_to_nchw_int8(
+            &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
+            FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
+            kDfcScratchAddr, nullptr, g_dfc_flags, ispPumpCb, nullptr, &pre_st);
+        g_runner.resetLutCache();
+        g_runner.resetHwShadow();
+        rel_rc = vp1902_isp_release_frame(&g_isp, &fr);
+    } else if (g_preproc_mode == VP1902_PREPROC_NPU_SAURIA_GVU && g_runner.opgenReady() &&
         g_gvu_xor_ok && input_enc == VP1902_INPUT_ENC_INT8_M128) {
-        /* Ultra-fast 100% NPU systolic HWC->NCHW + fused ^0x80 (32-B TDMA segments, zero BRAM DMA). */
-        pre_rc = vp1902_npu_sauria_gvu_hwc_to_nchw_int8(
-            &g_npu_dma_port, fr.rgb_addr, FX1_VP1902_NCHW_BASE,
+        /* Ultra-fast 100% NPU systolic v5: C_in=10 K_til=30 + NO_PRELOAD + AGU_SCATTER + VBANK2 PINGPONG
+         * + Direct PL DDR4 + Async Non-Blocking DMA_1D Prefetch + Double-Buffered NCHW_BUF[0/1]! */
+        pre_rc = vp1902_npu_sauria_gvu_hwc_to_nchw_int8_ex(
+            &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
             FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
             g_runner.plan().gvu_lut_scratch_base ? g_runner.plan().gvu_lut_scratch_base : kGvuLutScratchAddr,
-            nullptr, ispPumpCb, nullptr, &pre_st);
+            nullptr, g_sauria_flags, ispPumpCb, nullptr, &pre_st);
         g_runner.resetLutCache();
         g_runner.resetHwShadow();
         rel_rc = vp1902_isp_release_frame(&g_isp, &fr);
@@ -775,7 +1451,7 @@ bool runOneInference(uint32_t iter_idx)
                g_gvu_xor_ok && input_enc == VP1902_INPUT_ENC_INT8_M128) {
         /* Zero-BRAM fused on-chip NPU pipeline: DDR -> SRAM_A -> SRAM_B -> VBANK0 -> GVU -> VBANK2 -> SRAM_A -> DDR. */
         pre_rc = vp1902_npu_sram_gvu_hwc_to_nchw_int8(
-            &g_npu_dma_port, fr.rgb_addr, FX1_VP1902_NCHW_BASE,
+            &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
             FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
             g_runner.plan().gvu_lut_scratch_base ? g_runner.plan().gvu_lut_scratch_base : kGvuLutScratchAddr,
             nullptr, ispPumpCb, nullptr, &pre_st);
@@ -788,11 +1464,11 @@ bool runOneInference(uint32_t iter_idx)
          * HWC RGB888 [640,640,3] (ISP CH2 slot) -> NCHW [1,3,640,640]. */
         pre_rc = (g_preproc_mode == VP1902_PREPROC_NPU_SRAM && g_runner.opgenReady())
             ? vp1902_npu_dma_sram_hwc_to_nchw(
-                &g_npu_dma_port, fr.rgb_addr, FX1_VP1902_NCHW_BASE,
+                &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
                 FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
                 ispPumpCb, nullptr, &pre_st)
             : vp1902_npu_dma_hwc_to_nchw(
-                &g_npu_dma_port, fr.rgb_addr, FX1_VP1902_NCHW_BASE,
+                &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
                 FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
                 ispPumpCb, nullptr, &pre_st);
 
@@ -805,7 +1481,7 @@ bool runOneInference(uint32_t iter_idx)
             if (g_use_gvu_xor && g_gvu_xor_ok) {
                 uint32_t gvu_cyc = 0u;
                 pre_rc = vp1902_npu_gvu_xor_msb(
-                    &g_npu_dma_port, FX1_VP1902_NCHW_BASE, FX1_VP1902_CH2_RGB_BYTES,
+                    &g_npu_dma_port, nchw_dst_addr, FX1_VP1902_CH2_RGB_BYTES,
                     g_runner.plan().gvu_lut_scratch_base ? g_runner.plan().gvu_lut_scratch_base : kGvuLutScratchAddr,
                     nullptr, ispPumpCb, nullptr, &gvu_cyc);
                 g_runner.resetLutCache();
@@ -814,7 +1490,7 @@ bool runOneInference(uint32_t iter_idx)
             } else {
                 const uint32_t t_xor0 = fx1_cycles();
                 pre_rc = vp1902_nchw_xor_msb_inplace(
-                    reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(FX1_VP1902_NCHW_BASE)),
+                    reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(nchw_dst_addr)),
                     FX1_VP1902_CH2_RGB_BYTES,
                     ispPumpCb,
                     nullptr);
@@ -826,7 +1502,7 @@ bool runOneInference(uint32_t iter_idx)
         const uint32_t t_pre0 = fx1_cycles();
         pre_rc = vp1902_rgb888_to_nchw(
             reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fr.rgb_addr)),
-            reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(FX1_VP1902_NCHW_BASE)),
+            reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(nchw_dst_addr)),
             FX1_ISP_CH2_RGB_WIDTH,
             FX1_ISP_CH2_RGB_HEIGHT,
             input_enc,
@@ -843,18 +1519,22 @@ bool runOneInference(uint32_t iter_idx)
         return false;
     }
 
-    /* Map NPU output tensors directly into the reserved NPU_WRITING ring slot (zero copy!). */
+    /* Redirect raw YOLOv8n output tensors into NPU_WORK (0xD8400000 reg, 0xD8490000 cls)
+     * so CDC_NPU_OUT0 (0xD2000000..0xD3FFFFFF) remains 100% pure BBoxSlot[4] per README_Consumer_BBox.md. */
     const Vp1902WorkspacePlan &pl = g_runner.plan();
-    uint32_t slot_out_bases[VP1902_PKG_MAX_OUTPUTS]{};
+    uint32_t raw_out_bases[VP1902_PKG_MAX_OUTPUTS]{};
     for (uint32_t k = 0u; k < pl.num_outputs; ++k) {
-        if (k == pl.reg_output_idx) slot_out_bases[k] = out_h.reg_bus_addr;
-        else if (k == pl.cls_output_idx) slot_out_bases[k] = out_h.cls_bus_addr;
-        else slot_out_bases[k] = out_h.slot_bus_addr + VP1902_OUT_SLOT_HEADER_BYTES;
+        if (k == pl.reg_output_idx) raw_out_bases[k] = FX1_VP1902_RAW_REG_BASE;
+        else if (k == pl.cls_output_idx) raw_out_bases[k] = FX1_VP1902_RAW_CLS_BASE;
+        else raw_out_bases[k] = FX1_VP1902_PP_SCRATCH_BASE;
     }
 
     Vp1902RunStats st{};
-    const int npu_rc = g_runner.runToOutputs(FX1_VP1902_NCHW_BASE, slot_out_bases,
+    const int npu_rc = g_runner.runToOutputs(nchw_dst_addr, raw_out_bases,
                                              ispPumpCb, nullptr, &st);
+    /* Whole-graph Q5 models execute DFC jobs that overwrite DFC shadow 0x0010..0x01D0;
+     * invalidate preprocess DFC shadow cache so next frame's npu_dfc_sauria reloads cleanly. */
+    vp1902_npu_dfc_invalidate_cache();
     if (npu_rc != 0) {
         (void)vp1902_out_ring_abort(&g_out_ring, &out_h);
         uart_put_u32("INFER_FAIL step=", st.steps_run, " rc=-");
@@ -862,28 +1542,61 @@ bool runOneInference(uint32_t iter_idx)
         return false;
     }
 
+    /* Hybrid NPU+CPU YOLOv8n Post-Processing:
+     *   [1,2,8400] cls @ 0xD8490000 + [1,64,8400] reg @ 0xD8400000 -> BBoxRecord[] @ out_h.boxes_bus_addr. */
+    Vp1902YoloPostprocBuffers pp_bufs{};
+    pp_bufs.cls_bus_addr = FX1_VP1902_RAW_CLS_BASE;
+    pp_bufs.reg_bus_addr = FX1_VP1902_RAW_REG_BASE;
+    pp_bufs.boxes_dst_bus_addr = out_h.boxes_bus_addr;
+    pp_bufs.ddr_scratch_bus_addr = FX1_VP1902_PP_SCRATCH_BASE;
+    if (g_bram_accel_on && g_bram_dma_ok) {
+        pp_bufs.bram_work_bus_addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bram_work_buf));
+        pp_bufs.bram_work_bytes = sizeof(g_bram_work_buf);
+    }
+
+    Vp1902YoloPostprocStats pp_st{};
+    const int pp_rc = vp1902_yolo_postproc_run(&g_pp_port, &g_pp_cfg, &pp_bufs,
+                                               ispPumpCb, nullptr, &pp_st);
+    if (pp_st.used_npu_n1) {
+        /* N1 only touches ReDMA + GVU (never DFC shadow 0x0010..0x01D0 or kDfcScratchAddr),
+         * so keep DFC warm-shadow cache intact for 2-word hot-path preprocess (~5.57 ms)! */
+        g_runner.resetLutCache();
+        g_runner.resetHwShadow();
+    }
+    if (pp_rc != 0) {
+        (void)vp1902_out_ring_abort(&g_out_ring, &out_h);
+        uart_put_u32("INFER_FAIL postproc rc=-", static_cast<uint32_t>(pp_rc < 0 ? -pp_rc : pp_rc), "\r\n");
+        return false;
+    }
+
     const uint32_t reg_fnv = st.output_fnv1a[pl.reg_output_idx];
     const uint32_t cls_fnv = st.output_fnv1a[pl.cls_output_idx];
-    /* Publish NPU_WRITING -> READY with full fence iorw, iorw ordering! */
-    if (vp1902_out_ring_publish(&g_out_ring, &out_h, reg_fnv, cls_fnv, 0u, 0u) != 0) {
+    /* Publish NPU_WRITING -> READY with full fence iorw, iorw ordering per README_Consumer_BBox.md! */
+    if (vp1902_out_ring_publish(&g_out_ring, &out_h, pp_st.bbox_count, pp_st.truncated) != 0) {
         (void)vp1902_out_ring_abort(&g_out_ring, &out_h);
         uart_puts("INFER_FAIL ring publish error\r\n");
         return false;
     }
+    out_h.bbox_count = pp_st.bbox_count;
+    out_h.flags = pp_st.truncated ? VP1902_BBOX_FLAG_TRUNCATED : 0u;
 
     ++g_infer_count;
     g_last_frame = fr;
     g_last_stats = st;
     g_last_pre_stats = pre_st;
+    g_last_pp_stats = pp_st;
     g_last_published = out_h;
+    g_last_reg_fnv = reg_fnv;
+    g_last_cls_fnv = cls_fnv;
     g_last_infer_valid = true;
 
-    const uint32_t kCycPerMs = FX1_VP1902_CLOCK_HZ / 1000u;
-    const uint32_t dma_ms = pre_st.dma_cycles / kCycPerMs;
-    const uint32_t xor_ms = pre_st.xor_cycles / kCycPerMs;
+    constexpr uint32_t kCycPerMs = FX1_VP1902_CLOCK_HZ / 1000u;
+    constexpr uint32_t kCycPerUs = FX1_VP1902_CLOCK_HZ / 1000000u;
+    const uint32_t pre_us = (pre_st.dma_cycles + pre_st.xor_cycles) / kCycPerUs;
+    const uint32_t post_us = pp_st.total_cycles / kCycPerUs;
     const uint32_t npu_ms = st.total_cycles / kCycPerMs;
-    const uint32_t fnv_ms = st.fnv_cycles / kCycPerMs;
-    const uint32_t total_ms = dma_ms + xor_ms + npu_ms + fnv_ms;
+    const uint32_t total_ms = (pre_st.dma_cycles + pre_st.xor_cycles + st.total_cycles +
+                               pp_st.total_cycles + st.fnv_cycles) / kCycPerMs;
     uart_put_u32("INFER_OK iter=", iter_idx, " seq=");
     uart_put_u32("", out_h.seq, " out_slot=");
     uart_put_u32("", out_h.slot_id, "@0x");
@@ -895,30 +1608,27 @@ bool runOneInference(uint32_t iter_idx)
     if (pre_st.mode_used == VP1902_PREPROC_NPU_DMA || pre_st.mode_used == VP1902_PREPROC_NPU_SRAM) {
         uart_puts(pre_st.xor_used_gvu ? "+gvu_xor" : "+cpu_xor");
     }
-    uart_put_u32(" dma_ms=", dma_ms, " xor_ms=");
-    uart_put_u32("", xor_ms, " npu_ms=");
-    uart_put_u32("", npu_ms, " fnv_ms=");
-    uart_put_u32("", fnv_ms, " total_ms=");
+    uart_put_u32(" pre_us=", pre_us, " post_mode=");
+    uart_puts(vp1902_yolo_postproc_mode_name(pp_st.mode_used));
+    uart_put_u32(" post_us=", post_us, " boxes=");
+    uart_put_u32("", pp_st.bbox_count, " cand=");
+    uart_put_u32("", pp_st.candidates, " hits=");
+    uart_put_u32("", pp_st.n1_hits, " n1_us=");
+    uart_put_u32("", pp_st.n1_npu_cycles / kCycPerUs, " c1_us=");
+    uart_put_u32("", pp_st.c1_scan_cycles / kCycPerUs, " c2_dma_us=");
+    uart_put_u32("", pp_st.c2_dma_cycles / kCycPerUs, " c2_dfl_us=");
+    uart_put_u32("", pp_st.c2_dfl_cycles / kCycPerUs, " c3_us=");
+    uart_put_u32("", pp_st.c3_nms_cycles / kCycPerUs, " c4_us=");
+    uart_put_u32("", pp_st.c4_emit_cycles / kCycPerUs, " npu_ms=");
+    uart_put_u32("", npu_ms, " total_ms=");
     uart_put_u32("", total_ms, "");
-    if (pre_st.mode_used == VP1902_PREPROC_NPU_DMA ||
-        pre_st.mode_used == VP1902_PREPROC_NPU_SRAM ||
-        pre_st.mode_used == VP1902_PREPROC_NPU_SRAM_GVU ||
-        pre_st.mode_used == VP1902_PREPROC_NPU_SAURIA_GVU) {
-        uart_puts(" dma_src=0x");
-        uart_put_hex(pre_st.source_bus_addr);
-        uart_puts(" dma_dst=0x");
-        uart_put_hex(pre_st.destination_bus_addr);
-        uart_put_u32(" dma_desc=", pre_st.descriptors_issued, " rd_logical=");
-        uart_put_u32("", pre_st.source_bytes, " wr_logical=");
-        uart_put_u32("", pre_st.destination_bytes, " segment=");
-        uart_put_u32("", pre_st.segment_bytes, "B tdma_segments=");
-        uart_put_u32("", pre_st.segment_count, " shape=640x640x3 poll_reads=");
-        uart_put_u32("", pre_st.poll_reads, " axi_data_bits=128");
+    if (pp_st.truncated) uart_puts(" TRUNC=1");
+    if (g_runner.computeFnv()) {
+        uart_puts(" reg_fnv=0x");
+        uart_put_hex(reg_fnv);
+        uart_puts(" cls_fnv=0x");
+        uart_put_hex(cls_fnv);
     }
-    uart_puts(" reg_fnv=0x");
-    uart_put_hex(reg_fnv);
-    uart_puts(" cls_fnv=0x");
-    uart_put_hex(cls_fnv);
     uart_puts("\r\n");
     if (g_step_log) printStepLog(iter_idx, out_h.seq, fr.frame_id, st, pre_st);
     return true;
@@ -1043,8 +1753,8 @@ void cmdDumpOut(uint32_t idx)
         return;
     }
     const uint32_t bytes = pl.output_bytes[idx];
-    const uint32_t addr = (idx == pl.reg_output_idx) ? g_last_published.reg_bus_addr
-                        : (idx == pl.cls_output_idx) ? g_last_published.cls_bus_addr
+    const uint32_t addr = (idx == pl.reg_output_idx) ? FX1_VP1902_RAW_REG_BASE
+                        : (idx == pl.cls_output_idx) ? FX1_VP1902_RAW_CLS_BASE
                         : pl.output_bases[idx];
     uart_put_u32("TENSOR OUT", idx, " ");
     uart_put_u32("", bytes, "\r\n");
@@ -1061,6 +1771,151 @@ void cmdDumpOut(uint32_t idx)
     uart_puts("\r\n");
 }
 
+void cmdDumpBbox(const char *args)
+{
+    uint32_t slot_id = (g_out_ring.last_published_slot >= 0)
+        ? static_cast<uint32_t>(g_out_ring.last_published_slot)
+        : 0u;
+    if (args) {
+        while (*args == ' ') ++args;
+        if (*args && (!parseU32Dec(args, &slot_id) || slot_id >= VP1902_OUT_RING_SLOT_COUNT)) {
+            uart_puts("BBOX_FAIL usage: dump bbox [0..3]\r\n");
+            return;
+        }
+    }
+    Vp1902OutSlotHeader h{};
+    if (vp1902_out_ring_read_header(&g_out_ring, slot_id, &h) != 0) {
+        uart_puts("BBOX_FAIL header read error\r\n");
+        return;
+    }
+    const uint32_t base = g_out_ring.ring_bus_base + slot_id * g_out_ring.slot_stride;
+    uart_put_u32("BBOX_SLOT slot=", slot_id, " addr=0x");
+    uart_put_hex(base);
+    uart_puts(" state=");
+    uart_puts(vp1902_slot_state_name(h.state));
+    uart_put_u32(" bbox_count=", h.bbox_count, " frame_id=0x");
+    uart_put_hex(h.frame_id);
+    uart_put_u32(" seq=", h.seq, " flags=0x");
+    uart_put_hex(h.flags);
+    uart_puts(" coord=");
+    uart_puts(coordModeName(g_pp_coord_mode));
+    uart_puts("\r\n");
+
+    const uint32_t show = (h.bbox_count <= VP1902_BBOX_MAX_PER_SLOT) ? h.bbox_count : VP1902_BBOX_MAX_PER_SLOT;
+    const volatile uint32_t *bp = reinterpret_cast<const volatile uint32_t *>(
+        static_cast<uintptr_t>(base + VP1902_OUT_SLOT_HEADER_BYTES));
+    for (uint32_t i = 0u; i < show; ++i) {
+        const uint32_t cid  = bp[6u * i + 0u];
+        const uint32_t conf = bp[6u * i + 1u];
+        const uint32_t x1   = bp[6u * i + 2u];
+        const uint32_t y1   = bp[6u * i + 3u];
+        const uint32_t x2   = bp[6u * i + 4u];
+        const uint32_t y2   = bp[6u * i + 5u];
+        uart_put_u32("  [", i, "] cls=");
+        uart_puts(cid == VP1902_YOLO_LABEL_HEAD ? "HEAD(0)" : (cid == VP1902_YOLO_LABEL_PERSON ? "PERSON(1)" : "UNK"));
+        uart_puts(" conf=");
+        uartPutF32Fixed3(conf);
+        uart_puts("(0x");
+        uart_put_hex(conf);
+        uart_puts(") box=(");
+        uartPutF32Fixed3(x1);
+        uart_puts(",");
+        uartPutF32Fixed3(y1);
+        uart_puts(",");
+        uartPutF32Fixed3(x2);
+        uart_puts(",");
+        uartPutF32Fixed3(y2);
+        uart_puts(")\r\n");
+    }
+    uart_puts("BBOX_END\r\n");
+}
+
+/* Converts non-negative IEEE-754 binary32 bits to rounded Q4 fixed-point (0 FPU, 0 soft-float). */
+int32_t f32BitsToQ4(uint32_t bits)
+{
+    if ((bits << 1) == 0u || (bits >> 31) != 0u) return 0;
+    const int32_t exp = static_cast<int32_t>((bits >> 23) & 0xFFu) - 127;
+    const uint32_t mant24 = (bits & 0x007FFFFFu) | 0x00800000u;
+    const int32_t shift = exp + 4 - 23;
+    if (shift >= 0) {
+        return (shift < 7) ? static_cast<int32_t>(mant24 << shift) : 65535;
+    }
+    const uint32_t rsh = static_cast<uint32_t>(-shift);
+    if (rsh >= 25u) return 0;
+    return static_cast<int32_t>((mant24 + (1u << (rsh - 1u))) >> rsh);
+}
+
+/* Draws 2-px colored rectangles from the last published BBoxSlot directly onto the archived
+ * 640x640 RGB888 frame at FX1_VP1902_RGB_ARCHIVE_BASE (HEAD=cyan, PERSON=lime; 0 FPU). */
+void cmdDrawBbox(void)
+{
+    if (!g_rgb_archive_valid || !g_last_infer_valid) {
+        uart_puts("DRAWBBOX_FAIL run archive on + infer 1 first\r\n");
+        return;
+    }
+    const uint32_t slot_id = g_last_published.slot_id;
+    Vp1902OutSlotHeader h{};
+    if (vp1902_out_ring_read_header(&g_out_ring, slot_id, &h) != 0) {
+        uart_puts("DRAWBBOX_FAIL header read error\r\n");
+        return;
+    }
+    if (g_rgb_archive_frame != h.frame_id) {
+        uart_puts("DRAWBBOX_FAIL archived frame_id mismatch (run archive on before infer 1)\r\n");
+        return;
+    }
+    volatile uint8_t *img = reinterpret_cast<volatile uint8_t *>(
+        static_cast<uintptr_t>(FX1_VP1902_RGB_ARCHIVE_BASE));
+    const uint32_t base = g_out_ring.ring_bus_base + slot_id * g_out_ring.slot_stride;
+    const volatile uint32_t *bp = reinterpret_cast<const volatile uint32_t *>(
+        static_cast<uintptr_t>(base + VP1902_OUT_SLOT_HEADER_BYTES));
+    const uint32_t n = (h.bbox_count <= VP1902_BBOX_MAX_PER_SLOT) ? h.bbox_count : VP1902_BBOX_MAX_PER_SLOT;
+
+    auto to640 = [](int32_t v_q4, int32_t crop_q4, int32_t m_q16) -> int32_t {
+        if (m_q16 <= 0) return 0;
+        const int64_t num = static_cast<int64_t>(v_q4 - crop_q4) * 65536LL;
+        int32_t px_q4 = static_cast<int32_t>((num + (num >= 0 ? (m_q16 / 2) : -(m_q16 / 2))) / m_q16);
+        int32_t px = (px_q4 + 8) >> 4;
+        if (px < 0) px = 0;
+        if (px > 639) px = 639;
+        return px;
+    };
+    auto setPx = [&](int32_t x, int32_t y, uint8_t r, uint8_t g, uint8_t b) {
+        if (x < 0 || x >= 640 || y < 0 || y >= 640) return;
+        const uint32_t off = (static_cast<uint32_t>(y) * 640u + static_cast<uint32_t>(x)) * 3u;
+        img[off + 0u] = r;
+        img[off + 1u] = g;
+        img[off + 2u] = b;
+    };
+
+    for (uint32_t i = 0u; i < n; ++i) {
+        const uint32_t cid = bp[6u * i + 0u];
+        const int32_t x1 = to640(f32BitsToQ4(bp[6u * i + 2u]), g_pp_cfg.crop_x_q4, g_pp_cfg.m_x_q16);
+        const int32_t y1 = to640(f32BitsToQ4(bp[6u * i + 3u]), g_pp_cfg.crop_y_q4, g_pp_cfg.m_y_q16);
+        const int32_t x2 = to640(f32BitsToQ4(bp[6u * i + 4u]), g_pp_cfg.crop_x_q4, g_pp_cfg.m_x_q16);
+        const int32_t y2 = to640(f32BitsToQ4(bp[6u * i + 5u]), g_pp_cfg.crop_y_q4, g_pp_cfg.m_y_q16);
+        if (x2 <= x1 || y2 <= y1) continue;
+        const uint8_t r = (cid == VP1902_YOLO_LABEL_HEAD) ? 0u : 255u;
+        const uint8_t g = 255u;
+        const uint8_t b = (cid == VP1902_YOLO_LABEL_HEAD) ? 255u : 0u;
+        for (int32_t t = 0; t < 2; ++t) {
+            for (int32_t x = x1; x <= x2; ++x) {
+                setPx(x, y1 + t, r, g, b);
+                setPx(x, y2 - t, r, g, b);
+            }
+            for (int32_t y = y1; y <= y2; ++y) {
+                setPx(x1 + t, y, r, g, b);
+                setPx(x2 - t, y, r, g, b);
+            }
+        }
+    }
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+    uart_puts("DRAWBBOX_OK frame_id=0x");
+    uart_put_hex(h.frame_id);
+    uart_put_u32(" boxes=", n, " coord=");
+    uart_puts(coordModeName(g_pp_coord_mode));
+    uart_puts("\r\n");
+}
+
 } // namespace
 
 extern "C" int main(void)
@@ -1073,7 +1928,9 @@ extern "C" int main(void)
     g_runner.reset();
     vp1902_default_memory_regions(&g_regions);
     (void)vp1902_out_ring_init(&g_out_ring, g_regions.out_base,
-                               VP1902_OUT_RING_SLOT_STRIDE, nullptr, nullptr, nullptr);
+                               VP1902_OUT_RING_SLOT_STRIDE, nullptr, 1u, nullptr, nullptr);
+    vp1902_yolo_postproc_default_port(&g_pp_port);
+    vp1902_yolo_postproc_default_config(&g_pp_cfg, g_pp_coord_mode);
     g_npu_ok = g_runner.initNpu();
     vp1902_npu_dma_default_port(&g_npu_dma_port);
     g_bram_dma_ok = probeBramDmaSelfTest();
@@ -1087,25 +1944,23 @@ extern "C" int main(void)
     }
     g_gvu_xor_ok = probeGvuXorSelfTest();
     g_use_gvu_xor = g_gvu_xor_ok;
-    probeFastPreprocSelfTests();
-    uart_put_u32("[NPU] boot_ok=", g_npu_ok ? 1u : 0u, " opgen=");
-    uart_put_u32("", g_runner.opgenReady() ? 1u : 0u, " bitstream=");
-    uart_put_u32("", g_runner.bitstreamId(), " dfc_words=");
-    uart_put_u32("", g_runner.dfcWords(), " bram=");
-    uart_put_u32("", g_bram_dma_ok ? 1u : 0u, " tdma_sh=");
-    uart_put_u32("", g_tdma_shadow_ok ? 1u : 0u, " gvu_xor=");
-    uart_put_u32("", g_gvu_xor_ok ? 1u : 0u, " fnv=");
-    uart_put_u32("", g_runner.computeFnv() ? 1u : 0u, " preproc=");
-    uart_puts(preprocModeName(g_preproc_mode));
-    uart_puts("\r\n");
 
+    /* Start live ISP CH2 stream BEFORE probing preprocess so VBANK2_DIRECT is verified bit-exact
+     * under real ISP ODMA PL DDR4 AXI backpressure! */
     Vp1902IspPort isp_port{};
     vp1902_isp_default_port(&isp_port);
     const int isp_rc = vp1902_isp_init(&g_isp, &isp_port);
     g_isp_ok = (isp_rc == 0);
     if (g_isp_ok) {
         fx1_vp1902_uart_service = ispPumpTrampoline;
-        uart_puts("[ISP] CH2-only 640x640 RGB888 stream active @ 0x");
+        applyPostprocCoordMode(g_pp_coord_mode);
+        Vp1902IspStatus ist{};
+        vp1902_isp_get_status(&g_isp, &ist);
+        uart_puts("[ISP] CH2-only 640x640 RGB888 active ver=0x");
+        uart_put_hex(ist.common_ver_id);
+        uart_puts(" rev=0x");
+        uart_put_hex(ist.tune_rev);
+        uart_puts(" @ 0x");
         uart_put_hex(FX1_VP1902_CH2_RGB_BASE);
         uart_puts(" stride=0x");
         uart_put_hex(FX1_VP1902_CH2_RGB_STRIDE);
@@ -1115,6 +1970,21 @@ extern "C" int main(void)
         uart_put_hex(g_isp.fault);
         uart_puts("\r\n");
     }
+
+    probeFastPreprocSelfTests();
+    probePostprocSelfTest();
+    uart_put_u32("[NPU] boot_ok=", g_npu_ok ? 1u : 0u, " opgen=");
+    uart_put_u32("", g_runner.opgenReady() ? 1u : 0u, " bitstream=");
+    uart_put_u32("", g_runner.bitstreamId(), " dfc_words=");
+    uart_put_u32("", g_runner.dfcWords(), " bram=");
+    uart_put_u32("", g_bram_dma_ok ? 1u : 0u, " tdma_sh=");
+    uart_put_u32("", g_tdma_shadow_ok ? 1u : 0u, " gvu_xor=");
+    uart_put_u32("", g_gvu_xor_ok ? 1u : 0u, " fnv=");
+    uart_put_u32("", g_runner.computeFnv() ? 1u : 0u, " preproc=");
+    uart_puts(preprocModeName(g_preproc_mode));
+    uart_puts(" postproc=");
+    uart_puts(vp1902_yolo_postproc_mode_name(g_pp_cfg.mode));
+    uart_puts("\r\n");
 
     if (g_runner.validateAndPlan(g_regions) == 0) {
         uart_puts("[MODEL] preloaded MDP2 (CDG1 whole-graph) package detected in PL DDR4\r\n");
@@ -1153,11 +2023,47 @@ extern "C" int main(void)
                 } else if (strcmp(cmd, "ring") == 0) {
                     cmdRingStatus();
                 } else if (strcmp(cmd, "claim") == 0) {
-                    cmdClaim();
+                    cmdClaim(nullptr);
+                } else if (strncmp(cmd, "claim ", 6u) == 0) {
+                    cmdClaim(cmd + 6);
                 } else if (strncmp(cmd, "release ", 8u) == 0) {
                     cmdRelease(cmd + 8);
                 } else if (strcmp(cmd, "verify") == 0) {
                     cmdVerify();
+                } else if (strcmp(cmd, "preproc npu_dfc_sauria") == 0) {
+                    if (g_runner.dfcWords() < 113u || !g_runner.opgenReady() || !g_gvu_xor_ok) {
+                        uart_puts("PREPROC_FAIL 113-word DFC or GVU unavailable\r\n");
+                    } else {
+                        g_preproc_mode = VP1902_PREPROC_NPU_DFC_SAURIA;
+                        vp1902_npu_dfc_invalidate_cache();
+                        uart_puts("PREPROC_OK mode=npu_dfc_sauria c=");
+                        uart_puts(dfcCModeName(g_dfc_flags));
+                        uart_puts(" (1-shot 113-word DFC GEMM_FUSED)\r\n");
+                    }
+                } else if (strcmp(cmd, "dfc_c ddr") == 0) {
+                    g_dfc_flags = (g_dfc_flags & 0xFFFFFF00u);
+                    vp1902_npu_dfc_invalidate_cache();
+                    uart_puts("DFC_C_OK mode=ddr (full 40 KiB START_C in PL DDR4)\r\n");
+                } else if (strcmp(cmd, "dfc_c mini") == 0) {
+                    g_dfc_flags = (g_dfc_flags & 0xFFFFFF00u) | VP1902_DFC_FLAG_MINI_C;
+                    vp1902_npu_dfc_invalidate_cache();
+                    uart_puts("DFC_C_OK mode=mini (P_KSTEP=32 / 128 B dummy C-DMA)\r\n");
+                } else if (strcmp(cmd, "dfc_c mini4") == 0) {
+                    g_dfc_flags = (g_dfc_flags & 0xFFFFFF00u) | VP1902_DFC_FLAG_MINI_C4;
+                    vp1902_npu_dfc_invalidate_cache();
+                    uart_puts("DFC_C_OK mode=mini4 (P_KSTEP=4 / 16 B 1-beat C-DMA)\r\n");
+                } else if (strcmp(cmd, "dfc_c oc_m32") == 0) {
+                    g_dfc_flags = (g_dfc_flags & 0xFFFFFF00u) | VP1902_DFC_FLAG_ONCHIP_CONST | VP1902_DFC_FLAG_MINI_C;
+                    vp1902_npu_dfc_invalidate_cache();
+                    uart_puts("DFC_C_OK mode=oc_m32 (dual-bank SRAM_A consts + 128 B C-DMA)\r\n");
+                } else if (strcmp(cmd, "dfc_c oc_m4") == 0) {
+                    g_dfc_flags = (g_dfc_flags & 0xFFFFFF00u) | VP1902_DFC_FLAG_ONCHIP_CONST | VP1902_DFC_FLAG_MINI_C4;
+                    vp1902_npu_dfc_invalidate_cache();
+                    uart_puts("DFC_C_OK mode=oc_m4 (dual-bank SRAM_A consts + 16 B C-DMA)\r\n");
+                } else if (strcmp(cmd, "dfc_c onchip") == 0) {
+                    g_dfc_flags = (g_dfc_flags & 0xFFFFFF00u) | VP1902_DFC_FLAG_ONCHIP_C;
+                    vp1902_npu_dfc_invalidate_cache();
+                    uart_puts("DFC_C_OK mode=onchip (START_C=0x00008000 SRAM_A tail)\r\n");
                 } else if (strcmp(cmd, "preproc npu_sauria_gvu") == 0) {
                     if (!g_runner.opgenReady() || !g_gvu_xor_ok) {
                         uart_puts("PREPROC_FAIL opgen or GVU unavailable\r\n");
@@ -1185,12 +2091,63 @@ extern "C" int main(void)
                 } else if (strcmp(cmd, "preproc cpu") == 0) {
                     g_preproc_mode = VP1902_PREPROC_CPU_PACKED32;
                     uart_puts("PREPROC_OK mode=cpu_packed32 (32-bit word-load fused HWC->NCHW+XOR)\r\n");
+                } else if (strcmp(cmd, "postproc npu_hybrid") == 0) {
+                    if (!g_npu_ok || !g_runner.opgenReady() || !g_bram_dma_ok) {
+                        uart_puts("POSTPROC_FAIL npu_hybrid requires opgen + DATA BRAM DMA\r\n");
+                    } else {
+                        g_pp_cfg.mode = VP1902_POSTPROC_NPU_HYBRID;
+                        uart_puts("POSTPROC_OK mode=npu_hybrid (NPU N1 MAXPOOL + BRAM DMA gather + integer DFL/NMS)\r\n");
+                    }
+                } else if (strcmp(cmd, "postproc npu_n1_ddr") == 0) {
+                    if (!g_npu_ok || !g_runner.opgenReady()) {
+                        uart_puts("POSTPROC_FAIL npu_n1_ddr requires opgen\r\n");
+                    } else {
+                        g_pp_cfg.mode = VP1902_POSTPROC_NPU_N1_DDR;
+                        uart_puts("POSTPROC_OK mode=npu_n1_ddr (NPU N1 MAXPOOL -> DDR scratch + quad CPU)\r\n");
+                    }
+                } else if (strcmp(cmd, "postproc cpu_bram") == 0) {
+                    if (!g_npu_ok || !g_bram_dma_ok) {
+                        uart_puts("POSTPROC_FAIL cpu_bram requires DATA BRAM DMA\r\n");
+                    } else {
+                        g_pp_cfg.mode = VP1902_POSTPROC_CPU_BRAM;
+                        uart_puts("POSTPROC_OK mode=cpu_bram (DMA cls/reg -> DATA BRAM + CPU scan/DFL/NMS)\r\n");
+                    }
+                } else if (strcmp(cmd, "postproc cpu_only") == 0) {
+                    g_pp_cfg.mode = VP1902_POSTPROC_CPU_ONLY;
+                    uart_puts("POSTPROC_OK mode=cpu_only (pure CPU golden fallback on PL DDR4)\r\n");
+                } else if (strcmp(cmd, "postcoord isp") == 0) {
+                    applyPostprocCoordMode(VP1902_COORD_ISP_CROP_1920X1080);
+                    uart_puts("POSTCOORD_OK mode=isp (1920x1080 with active CH2 crop restore)\r\n");
+                } else if (strcmp(cmd, "postcoord 1920") == 0) {
+                    applyPostprocCoordMode(VP1902_COORD_DIRECT_1920X1080);
+                    uart_puts("POSTCOORD_OK mode=1920 (direct stretch 1920x1080)\r\n");
+                } else if (strcmp(cmd, "postcoord 640") == 0) {
+                    applyPostprocCoordMode(VP1902_COORD_MODEL_640X640);
+                    uart_puts("POSTCOORD_OK mode=640 (model input pixels 640x640)\r\n");
+                } else if (strncmp(cmd, "postconf ", 9u) == 0) {
+                    uint32_t pct = 0u;
+                    if (!parseU32Dec(cmd + 9, &pct) || pct < 1u || pct > 99u) {
+                        uart_puts("POSTCONF_FAIL usage: postconf <1..99>\r\n");
+                    } else {
+                        g_pp_conf_pct = pct;
+                        g_pp_cfg.q_min = vp1902_yolo_postproc_qmin_from_conf_pct(pct);
+                        uart_put_u32("POSTCONF_OK conf=", pct, "% q_min=");
+                        uart_put_u32("", static_cast<uint32_t>(g_pp_cfg.q_min), "\r\n");
+                    }
                 } else if (strcmp(cmd, "steplog on") == 0) {
                     g_step_log = true;
                     uart_puts("STEPLOG_OK enabled (ITER/STEP CSV per inference)\r\n");
                 } else if (strcmp(cmd, "steplog off") == 0) {
                     g_step_log = false;
                     uart_puts("STEPLOG_OK disabled\r\n");
+                } else if (strcmp(cmd, "archive on") == 0) {
+                    g_archive_infer_rgb = true;
+                    uart_puts("ARCHIVE_OK enabled (exact ISP RGB888 archived per infer -> dump rgb)\r\n");
+                } else if (strcmp(cmd, "archive off") == 0) {
+                    g_archive_infer_rgb = false;
+                    uart_puts("ARCHIVE_OK disabled\r\n");
+                } else if (strcmp(cmd, "drawbbox") == 0) {
+                    cmdDrawBbox();
                 } else if (strcmp(cmd, "bram on") == 0) {
                     if (!g_bram_dma_ok) {
                         uart_puts("BRAM_FAIL BRAM DMA self-test unavailable\r\n");
@@ -1221,10 +2178,16 @@ extern "C" int main(void)
                     uart_puts("FNV_OK disabled (zero output-hash CPU overhead)\r\n");
                 } else if (strcmp(cmd, "test dma") == 0) {
                     cmdTestDma();
+                } else if (strcmp(cmd, "test postproc") == 0) {
+                    cmdTestPostproc();
                 } else if (strcmp(cmd, "snap") == 0) {
                     cmdSnap();
                 } else if (strcmp(cmd, "dump rgb") == 0) {
                     cmdDumpRgb();
+                } else if (strcmp(cmd, "dump bbox") == 0) {
+                    cmdDumpBbox(nullptr);
+                } else if (strncmp(cmd, "dump bbox ", 10u) == 0) {
+                    cmdDumpBbox(cmd + 10);
                 } else if (strcmp(cmd, "dump out 0") == 0) {
                     cmdDumpOut(0u);
                 } else if (strcmp(cmd, "dump out 1") == 0) {

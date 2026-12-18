@@ -2,7 +2,7 @@
 """Relocate a VP1902 whole-graph CDG1 model (.cdg) into a VP_MIRROR PL DDR4 MDP2 package.
 
 Reads a compiler-produced CDG1 whole-graph image (default:
-examples/RUNTIME_NPU_APP/models/yolov8n_full_integer_quant_cd.cdg) whose original addresses
+examples/RUNTIME_NPU_APP/models/yolov8n_full_integer_quant.cdg) whose original addresses
 targeted Q1's standalone BRAM (0xC0000000) + DDR (0xD0000000), and relocates EVERY segment
 and EVERY CDP_BASES address cleanly into the unified ISP+NPU VP_MIRROR PL DDR4 map:
   - MODEL (BLOB) : 0xDC000000..0xDEFFFFFF (48 MiB) -> MDP2 header + PROG stream + CONST (+ optional PPB)
@@ -100,6 +100,11 @@ CD_KIND_GRAPH = 6
 CD_KIND_LUT_DIRECT = 7
 
 DFC_WORDS_509EDE1 = 113
+# Exact DFC shadow word indices holding DMA data addresses (verified against Q5 fpga/dfc.py):
+#   18=START_A (0x058), 19=START_B (0x05C), 20=START_C (0x060),
+#   35=SB_START (0x09C), 36=V0_START (0x0A0), 37=V1_START (0x0A4), 38=V2_START (0x0A8).
+# Never touch non-address words (e.g. SAURIA packing masks word[54]=0xd0c0b0a0, GVU bias word[79]).
+DFC_ADDR_WORDS = frozenset((18, 19, 20, 35, 36, 37, 38))
 VBANK2_READ_MAX = 64
 VP1902_PLATFORM_ID = 1
 
@@ -297,6 +302,7 @@ def lint_relocated_stream(
         "gvu_regs": 0,
         "dfc_loads": 0,
         "dfc_starts": 0,
+        "dfc_addr_checks": 0,
         "host_fallbacks": {},
         "traces": 0,
     }
@@ -320,6 +326,8 @@ def lint_relocated_stream(
     finals = 0
     dfc_loaded = False
     dfc_running = False
+    dfc_shadow = [0] * dfc_words
+    cur_bases = [0] * 7
     cur_kind = CD_KIND_GRAPH
     saw_end = False
     p = 0
@@ -350,6 +358,7 @@ def lint_relocated_stream(
             for s in range(1, 7):
                 if (b1 >> s) & 1:
                     check_bus_addr(stats["steps"], s, a[k])
+                    cur_bases[s] = a[k]
                     k += 1
             stats["steps"] += 1
         elif op == CDP_GVU_GEMM_GO:
@@ -392,11 +401,36 @@ def lint_relocated_stream(
                 raise AssertionError(f"DFC patch before image load at word {p}")
             if not patch and b2 != dfc_words:
                 raise AssertionError(f"DFC image words={b2} != {dfc_words} at word {p}")
+            if patch:
+                for k in range(b2):
+                    key = a[2 * k]
+                    idx = key & 0xFF
+                    sp = (key >> 8) & 0xFF
+                    if idx >= dfc_words:
+                        raise AssertionError(f"DFC patch idx={idx} >= {dfc_words} at word {p}")
+                    val = a[2 * k + 1]
+                    dfc_shadow[idx] = val if sp == 0 else ((cur_bases[sp] + val) & 0xFFFFFFFF)
+            else:
+                relocs = {}
+                for r in range(b1):
+                    key = a[r]
+                    relocs[key & 0xFF] = (key >> 8) & 0xFF
+                img_w = a[b1 : b1 + b2]
+                for idx in range(b2):
+                    val = img_w[idx]
+                    sp = relocs.get(idx, 0)
+                    dfc_shadow[idx] = val if sp == 0 else ((cur_bases[sp] + val) & 0xFFFFFFFF)
             dfc_loaded = True
         elif op == CDP_DFC_START:
             stats["dfc_starts"] += 1
             if not dfc_loaded or dfc_running:
                 raise AssertionError(f"Invalid CDP_DFC_START at word {p}")
+            for idx in sorted(DFC_ADDR_WORDS):
+                if idx < dfc_words:
+                    v = dfc_shadow[idx]
+                    if v >= 0x00200000:
+                        check_bus_addr(stats["steps"], 100 + idx, v)
+                        stats["dfc_addr_checks"] += 1
             dfc_running = True
         elif op == CDP_DFC_WAIT:
             if not dfc_running:
@@ -530,6 +564,9 @@ def pack_cdg_to_mdp2(
     arena_bytes = align_up(img["arena_bytes"], 64)
     stage_bytes = 262144
     rowstk_bytes = scan_max_rowstk_bytes(kept_slices)
+    if (rowstk_addrs and rowstk_src_min >= 0xD0000000 and const_src_min > rowstk_src_min
+            and (const_src_min - rowstk_src_min) <= 0x01000000):
+        rowstk_bytes = max(rowstk_bytes, align_up(const_src_min - rowstk_src_min, 64))
     pp_out_bytes = align_up(io_pp_out[0]["bytes"], 64) if (has_postproc and io_pp_out) else 0
     ppb_bytes = len(ppb_seg["data"]) if (has_postproc and ppb_seg is not None) else 0
 
@@ -621,6 +658,58 @@ def pack_cdg_to_mdp2(
     prog_offset = align_up(overrides_offset + overrides_bytes, 64)
 
     # First pass to count relocated PROG words (stripping CDP_TRACE unless --keep-trace)
+    def relocate_dfc_addr(orig_a: int, const_dst_base: int, ppb_dst_base: int, step_i: int, word_idx: int) -> int:
+        if orig_a == 0 or orig_a < 0x00200000:
+            return orig_a
+        if stage_src_min <= orig_a < stage_src_min + stage_bytes:
+            return stage_dst_base + (orig_a - stage_src_min)
+        if arena_src_min <= orig_a < arena_src_min + arena_bytes:
+            return arena_base + (orig_a - arena_src_min)
+        if rowstk_bytes > 0 and rowstk_src_min <= orig_a < rowstk_src_min + rowstk_bytes:
+            return rowstk_dst_base + (orig_a - rowstk_src_min)
+        if const_src_min <= orig_a < const_src_max:
+            return const_dst_base + (orig_a - const_src_min)
+        if ppb_src_addr is not None and has_postproc and ppb_src_addr <= orig_a < ppb_src_addr + ppb_bytes:
+            return ppb_dst_base + (orig_a - ppb_src_addr)
+        raise ValueError(
+            f"Step {step_i} DFC shadow word[{word_idx}]=0x{orig_a:08x} outside known Q1 STAGE/ARENA/ROWSTK/CONST ranges"
+        )
+
+    # Guard: ensure no dynamically-overridden IO step runs a DFC job that consumes/produces a
+    # dynamically-overridden IO address (runtime override hooks patch CDP_BASES, not DFC shadows).
+    ovr_steps = {si for (si, _sp) in role_map.keys()}
+    pre_dfc_shadow = [0] * img["dfc_words"]
+    for si, sl in enumerate(kept_slices):
+        p = 0
+        while p < len(sl):
+            w = sl[p]
+            op = w & 0xFF
+            b1 = (w >> 8) & 0xFF
+            b2 = (w >> 16) & 0xFF
+            b3 = (w >> 24) & 0xFF
+            wl = cdp_rec_len(w)
+            a = sl[p + 1 : p + wl]
+            if op == CDP_DFC_LOAD:
+                if b3 == 0:
+                    for idx in range(b2):
+                        pre_dfc_shadow[idx] = a[b1 + idx]
+                else:
+                    for k in range(b2):
+                        idx = a[2 * k] & 0xFF
+                        if ((a[2 * k] >> 8) & 0xFF) == 0:
+                            pre_dfc_shadow[idx] = a[2 * k + 1]
+            elif op == CDP_DFC_START and si in ovr_steps:
+                if si == 0:
+                    for idx in sorted(DFC_ADDR_WORDS):
+                        if pre_dfc_shadow[idx] == in_src_addr:
+                            raise ValueError(f"Step 0 DFC START word[{idx}] directly references dynamic IN0")
+                else:
+                    raise ValueError(
+                        f"Dynamically overridden IO step {si} contains CDP_DFC_START; "
+                        f"runtime override hook cannot patch baked DFC shadow addresses"
+                    )
+            p += wl
+
     def rewrite_prog(const_dst_base: int, ppb_dst_base: int) -> list[int]:
         out_w = list(outer_hdr)
         for si, sl in enumerate(kept_slices):
@@ -629,6 +718,8 @@ def pack_cdg_to_mdp2(
                 w = sl[p]
                 op = w & 0xFF
                 b1 = (w >> 8) & 0xFF
+                b2 = (w >> 16) & 0xFF
+                b3 = (w >> 24) & 0xFF
                 wl = cdp_rec_len(w)
                 if wl <= 0 or p + wl > len(sl):
                     raise ValueError(f"Malformed record in step {si} at local word {p}")
@@ -668,6 +759,32 @@ def pack_cdg_to_mdp2(
                         else:
                             raise ValueError(f"Unexpected space {sp_i}")
                         out_w.append(reloc_a)
+                elif op == CDP_DFC_LOAD:
+                    out_w.append(w)
+                    a = sl[p + 1 : p + wl]
+                    if b3 == 0:
+                        # Mode 0 (full shadow image): [b1 relocs] [b2 shadow words]
+                        reloc_idxs = set()
+                        for r in range(b1):
+                            reloc_idxs.add(a[r] & 0xFF)
+                            out_w.append(a[r])
+                        img_w = a[b1 : b1 + b2]
+                        for idx in range(b2):
+                            val = img_w[idx]
+                            if idx in DFC_ADDR_WORDS and idx not in reloc_idxs:
+                                val = relocate_dfc_addr(val, const_dst_base, ppb_dst_base, si, idx)
+                            out_w.append(val)
+                    else:
+                        # Mode 1 (patch): [b2 pairs of (idx | sp<<8, val)]
+                        for k in range(b2):
+                            key = a[2 * k]
+                            val = a[2 * k + 1]
+                            idx = key & 0xFF
+                            sp = (key >> 8) & 0xFF
+                            if sp == 0 and idx in DFC_ADDR_WORDS:
+                                val = relocate_dfc_addr(val, const_dst_base, ppb_dst_base, si, idx)
+                            out_w.append(key)
+                            out_w.append(val)
                 else:
                     out_w.extend(sl[p : p + wl])
                 p += wl

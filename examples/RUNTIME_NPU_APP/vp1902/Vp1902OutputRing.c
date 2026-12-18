@@ -9,13 +9,23 @@ static inline void ring_mem_fence(void)
 #endif
 }
 
-static inline Vp1902OutSlotHeader *slot_hdr_ptr(const Vp1902OutputRing *ring, uint32_t slot_id)
+static inline Vp1902BBoxSlot *slot_ptr(const Vp1902OutputRing *ring, uint32_t slot_id)
 {
     const uint32_t off = slot_id * ring->slot_stride;
     if (ring->host_base) {
-        return (Vp1902OutSlotHeader *)(void *)(ring->host_base + off);
+        return (Vp1902BBoxSlot *)(void *)(ring->host_base + off);
     }
-    return (Vp1902OutSlotHeader *)(uintptr_t)(ring->ring_bus_base + off);
+    return (Vp1902BBoxSlot *)(uintptr_t)(ring->ring_bus_base + off);
+}
+
+static inline Vp1902OutSlotHeader *slot_hdr_ptr(const Vp1902OutputRing *ring, uint32_t slot_id)
+{
+    return &slot_ptr(ring, slot_id)->header;
+}
+
+static inline bool frame_id_is_newer(uint32_t a, uint32_t b)
+{
+    return (int32_t)(a - b) > 0;
 }
 
 static uint32_t next_gen(uint32_t g)
@@ -35,16 +45,22 @@ static void fill_handle(const Vp1902OutputRing *ring,
                         uint32_t slot_id,
                         uint32_t generation,
                         uint32_t seq,
+                        uint32_t frame_id,
+                        uint32_t bbox_count,
+                        uint32_t flags,
                         bool reclaimed,
                         Vp1902OutSlotHandle *out)
 {
     const uint32_t base = ring->ring_bus_base + slot_id * ring->slot_stride;
+    out->epoch = ring->epoch;
     out->slot_id = slot_id;
     out->generation = generation;
     out->seq = seq;
+    out->frame_id = frame_id;
+    out->bbox_count = bbox_count;
+    out->flags = flags;
     out->slot_bus_addr = base;
-    out->reg_bus_addr = base + VP1902_OUT_SLOT_REG_OFFSET;
-    out->cls_bus_addr = base + VP1902_OUT_SLOT_CLS_OFFSET;
+    out->boxes_bus_addr = base + VP1902_OUT_SLOT_HEADER_BYTES;
     out->reclaimed_oldest_ready = reclaimed;
 }
 
@@ -70,19 +86,21 @@ int vp1902_out_ring_init(Vp1902OutputRing *ring,
                          uint32_t ring_bus_base,
                          uint32_t slot_stride,
                          uint8_t *host_base,
+                         uint32_t epoch,
                          vp1902_out_notify_fn notify_cb,
                          void *notify_user)
 {
     if (!ring || (ring_bus_base & 63u) != 0u || (slot_stride & 63u) != 0u) {
         return -1;
     }
-    if (slot_stride < (VP1902_OUT_SLOT_CLS_OFFSET + VP1902_OUT_SLOT_CLS_BYTES)) {
+    if (slot_stride < VP1902_BBOX_SLOT_USED_MAX) {
         return -2;
     }
     memset(ring, 0, sizeof(*ring));
     ring->host_base = host_base;
     ring->ring_bus_base = ring_bus_base;
     ring->slot_stride = slot_stride;
+    ring->epoch = (epoch != 0u) ? epoch : 1u;
     ring->host_reading_slot = -1;
     ring->last_published_slot = -1;
     ring->notify_cb = notify_cb;
@@ -92,12 +110,7 @@ int vp1902_out_ring_init(Vp1902OutputRing *ring,
         Vp1902OutSlotHeader *h = slot_hdr_ptr(ring, i);
         memset(h, 0, sizeof(*h));
         h->state = VP1902_SLOT_FREE;
-        h->magic = VP1902_OUT_SLOT_MAGIC;
         h->producer_private = i;
-        h->reg_offset = VP1902_OUT_SLOT_REG_OFFSET;
-        h->reg_bytes = VP1902_OUT_SLOT_REG_BYTES;
-        h->cls_offset = VP1902_OUT_SLOT_CLS_OFFSET;
-        h->cls_bytes = VP1902_OUT_SLOT_CLS_BYTES;
     }
     ring_mem_fence();
     ring->initialized = true;
@@ -106,7 +119,6 @@ int vp1902_out_ring_init(Vp1902OutputRing *ring,
 
 int vp1902_out_ring_reserve(Vp1902OutputRing *ring,
                             uint32_t isp_frame_id,
-                            uint64_t isp_timestamp,
                             Vp1902OutSlotHandle *handle_out)
 {
     if (!ring || !ring->initialized || !handle_out) return -1;
@@ -115,7 +127,7 @@ int vp1902_out_ring_reserve(Vp1902OutputRing *ring,
     int chosen = -1;
     bool reclaimed = false;
 
-    /* 1. Prefer FREE slot first (FIFO slot scan). */
+    /* 1. Prefer FREE slot first. */
     for (uint32_t i = 0u; i < VP1902_OUT_RING_SLOT_COUNT; ++i) {
         Vp1902OutSlotHeader *h = slot_hdr_ptr(ring, i);
         if (h->state == VP1902_SLOT_FREE) {
@@ -147,7 +159,6 @@ int vp1902_out_ring_reserve(Vp1902OutputRing *ring,
 
     const uint32_t sid = (uint32_t)chosen;
     Vp1902OutSlotHeader *h = slot_hdr_ptr(ring, sid);
-    /* Verify expected state immediately before transitioning to NPU_WRITING. */
     const uint32_t expected = reclaimed ? VP1902_SLOT_READY : VP1902_SLOT_FREE;
     if (h->state != expected) {
         return -3;
@@ -157,56 +168,47 @@ int vp1902_out_ring_reserve(Vp1902OutputRing *ring,
     const uint32_t seq = next_seq(ring);
     ring->generation[sid] = gen;
 
-    /* Transition -> NPU_WRITING first so any observer sees exclusive Producer ownership. */
+    /* Transition -> NPU_WRITING first so Producer holds exclusive ownership. */
     h->state = VP1902_SLOT_NPU_WRITING;
     ring_mem_fence();
 
-    h->count = 0u;
-    h->isp_timestamp = isp_timestamp;
+    h->bbox_count = 0u;
+    h->frame_id = isp_frame_id;
+    h->reserved0 = 0u;
     h->seq = seq;
-    h->flags = VP1902_OUT_FLAG_RAW_TENSORS |
-               ((isp_timestamp != 0u) ? VP1902_OUT_FLAG_ISP_TS_VALID : 0u);
+    h->flags = 0u;
     h->producer_private = (gen << 8) | (sid & 0xFFu);
-    h->magic = VP1902_OUT_SLOT_MAGIC;
-    h->isp_frame_id = isp_frame_id;
-    h->reg_offset = VP1902_OUT_SLOT_REG_OFFSET;
-    h->reg_bytes = VP1902_OUT_SLOT_REG_BYTES;
-    h->cls_offset = VP1902_OUT_SLOT_CLS_OFFSET;
-    h->cls_bytes = VP1902_OUT_SLOT_CLS_BYTES;
-    h->reg_fnv1a = 0u;
-    h->cls_fnv1a = 0u;
-    h->status = 0u;
+    memset(h->reserved, 0, sizeof(h->reserved));
     ring_mem_fence();
 
-    fill_handle(ring, sid, gen, seq, reclaimed, handle_out);
+    fill_handle(ring, sid, gen, seq, isp_frame_id, 0u, 0u, reclaimed, handle_out);
     return 0;
 }
 
 int vp1902_out_ring_publish(Vp1902OutputRing *ring,
                             const Vp1902OutSlotHandle *handle,
-                            uint32_t reg_fnv1a,
-                            uint32_t cls_fnv1a,
-                            uint32_t flags,
-                            uint32_t status)
+                            uint32_t bbox_count,
+                            bool truncated)
 {
     if (!ring || !ring->initialized || !handle ||
-        handle->slot_id >= VP1902_OUT_RING_SLOT_COUNT) {
+        handle->slot_id >= VP1902_OUT_RING_SLOT_COUNT ||
+        bbox_count > VP1902_BBOX_MAX_PER_SLOT) {
         return -1;
     }
     const uint32_t sid = handle->slot_id;
     Vp1902OutSlotHeader *h = slot_hdr_ptr(ring, sid);
-    if (h->state != VP1902_SLOT_NPU_WRITING || ring->generation[sid] != handle->generation) {
+    if (h->state != VP1902_SLOT_NPU_WRITING || ring->generation[sid] != handle->generation ||
+        h->seq != handle->seq) {
         return -2;
     }
 
-    h->count = 2u; /* 2 raw INT8 tensors: reg [1,64,8400] + cls [1,2,8400] */
-    h->flags |= flags | VP1902_OUT_FLAG_RAW_TENSORS;
-    h->reg_fnv1a = reg_fnv1a;
-    h->cls_fnv1a = cls_fnv1a;
-    h->status = status;
+    const uint32_t flags = truncated ? VP1902_BBOX_FLAG_TRUNCATED : 0u;
+    h->bbox_count = bbox_count;
+    h->reserved0 = 0u;
+    h->flags = flags;
+    memset(h->reserved, 0, sizeof(h->reserved));
 
-    /* Ordering rule 4.2 #4-5: all NPU payload + metadata writes MUST be visible in DRAM
-     * BEFORE state transitions to READY! */
+    /* Rule 4.2 #4-5: all BBox payload + header fields MUST be visible in DRAM BEFORE state = READY! */
     ring_mem_fence();
     h->state = VP1902_SLOT_READY;
     ring_mem_fence();
@@ -216,7 +218,10 @@ int vp1902_out_ring_publish(Vp1902OutputRing *ring,
     ++ring->total_published;
 
     if (ring->notify_cb) {
-        ring->notify_cb(ring->notify_user, handle);
+        Vp1902OutSlotHandle pub = *handle;
+        pub.bbox_count = bbox_count;
+        pub.flags = flags;
+        ring->notify_cb(ring->notify_user, &pub);
     }
     return 0;
 }
@@ -232,8 +237,8 @@ int vp1902_out_ring_abort(Vp1902OutputRing *ring, const Vp1902OutSlotHandle *han
     if (h->state != VP1902_SLOT_NPU_WRITING || ring->generation[sid] != handle->generation) {
         return -2;
     }
-    h->count = 0u;
-    h->status = 1u;
+    h->bbox_count = 0u;
+    h->flags = 0u;
     ring_mem_fence();
     h->state = VP1902_SLOT_FREE;
     ring_mem_fence();
@@ -241,45 +246,73 @@ int vp1902_out_ring_abort(Vp1902OutputRing *ring, const Vp1902OutSlotHandle *han
     return 0;
 }
 
-int vp1902_out_ring_claim_latest(Vp1902OutputRing *ring, Vp1902OutSlotHandle *handle_out)
+int vp1902_out_ring_claim_latest(Vp1902OutputRing *ring,
+                                 uint32_t last_isp_frame,
+                                 Vp1902OutSlotHandle *handle_out)
 {
-    if (!ring || !ring->initialized || !handle_out) return -1;
+    if (!ring || !ring->initialized || !handle_out) return VP1902_CLAIM_ERROR;
     memset(handle_out, 0, sizeof(*handle_out));
 
-    /* Rule 4.2 #8: Host may hold at most 1 HOST_READING slot simultaneously. */
+    /* Rule 4.2 #8 & §5 idempotency: Host holds at most 1 slot; return BUSY_HELD with held slot info. */
     if (ring->host_reading_slot >= 0) {
-        return -2;
+        const uint32_t sid = (uint32_t)ring->host_reading_slot;
+        const Vp1902OutSlotHeader *h = slot_hdr_ptr(ring, sid);
+        fill_handle(ring, sid, ring->generation[sid], h->seq, h->frame_id,
+                    h->bbox_count, h->flags, false, handle_out);
+        return VP1902_CLAIM_BUSY_HELD;
     }
 
-    /* Scan FIFO from newest (tail) to oldest (head) for latest READY slot. */
-    while (ring->ready_count > 0u) {
-        const uint8_t pos = (uint8_t)(ring->ready_count - 1u);
+    /* Select READY slot with newest 32-bit wrap-safe frame_id (breaking ties by FIFO recency). */
+    int best_pos = -1;
+    uint32_t best_fid = 0u;
+    for (uint8_t pos = 0u; pos < ring->ready_count; ++pos) {
         const uint8_t sid = ring->ready_fifo[pos];
-        fifo_remove_at(ring, pos);
         if (sid >= VP1902_OUT_RING_SLOT_COUNT) continue;
-        Vp1902OutSlotHeader *h = slot_hdr_ptr(ring, sid);
+        const Vp1902OutSlotHeader *h = slot_hdr_ptr(ring, sid);
         if (h->state != VP1902_SLOT_READY) continue;
-
-        ring_mem_fence();
-        h->state = VP1902_SLOT_HOST_READING;
-        ring_mem_fence();
-        ring->host_reading_slot = (int8_t)sid;
-        fill_handle(ring, sid, ring->generation[sid], h->seq, false, handle_out);
-        return 0;
+        if (last_isp_frame != 0u && !frame_id_is_newer(h->frame_id, last_isp_frame)) {
+            continue;
+        }
+        if (best_pos < 0 || !frame_id_is_newer(best_fid, h->frame_id)) {
+            best_pos = (int)pos;
+            best_fid = h->frame_id;
+        }
     }
-    return -3; /* No READY slot available */
+
+    if (best_pos < 0) {
+        return VP1902_CLAIM_NO_NEW_DATA;
+    }
+
+    const uint32_t sid = ring->ready_fifo[best_pos];
+    fifo_remove_at(ring, (uint8_t)best_pos);
+    Vp1902OutSlotHeader *h = slot_hdr_ptr(ring, sid);
+    if (h->state != VP1902_SLOT_READY) {
+        return VP1902_CLAIM_ERROR;
+    }
+
+    ring_mem_fence();
+    h->state = VP1902_SLOT_HOST_READING;
+    ring_mem_fence();
+    ring->host_reading_slot = (int8_t)sid;
+    fill_handle(ring, sid, ring->generation[sid], h->seq, h->frame_id,
+                h->bbox_count, h->flags, false, handle_out);
+    return VP1902_CLAIM_OK;
 }
 
-int vp1902_out_ring_release(Vp1902OutputRing *ring, uint32_t slot_id, uint32_t generation)
+int vp1902_out_ring_release(Vp1902OutputRing *ring,
+                            uint32_t epoch,
+                            uint32_t slot_id,
+                            uint32_t seq)
 {
     if (!ring || !ring->initialized || slot_id >= VP1902_OUT_RING_SLOT_COUNT) {
-        return -1;
+        return VP1902_RELEASE_STALE;
     }
     Vp1902OutSlotHeader *h = slot_hdr_ptr(ring, slot_id);
-    if (ring->host_reading_slot != (int8_t)slot_id ||
+    if (epoch != ring->epoch ||
+        ring->host_reading_slot != (int8_t)slot_id ||
         h->state != VP1902_SLOT_HOST_READING ||
-        ring->generation[slot_id] != generation) {
-        return -2;
+        h->seq != seq) {
+        return VP1902_RELEASE_STALE;
     }
 
     /* Rule 4.1: HOST_READING -> FREE (never returns to READY; never re-delivered). */
@@ -287,7 +320,7 @@ int vp1902_out_ring_release(Vp1902OutputRing *ring, uint32_t slot_id, uint32_t g
     h->state = VP1902_SLOT_FREE;
     ring_mem_fence();
     ring->host_reading_slot = -1;
-    return 0;
+    return VP1902_RELEASE_OK;
 }
 
 int vp1902_out_ring_read_header(const Vp1902OutputRing *ring,
@@ -299,6 +332,30 @@ int vp1902_out_ring_read_header(const Vp1902OutputRing *ring,
     }
     ring_mem_fence();
     *hdr_out = *slot_hdr_ptr(ring, slot_id);
+    return 0;
+}
+
+int vp1902_out_ring_read_boxes(const Vp1902OutputRing *ring,
+                               uint32_t slot_id,
+                               Vp1902BBoxRecord *boxes_out,
+                               uint32_t max_boxes,
+                               uint32_t *count_out)
+{
+    if (!ring || !ring->initialized || slot_id >= VP1902_OUT_RING_SLOT_COUNT || !count_out) {
+        return -1;
+    }
+    ring_mem_fence();
+    const Vp1902BBoxSlot *slot = slot_ptr(ring, slot_id);
+    const uint32_t n = slot->header.bbox_count;
+    if (n > VP1902_BBOX_MAX_PER_SLOT) {
+        *count_out = 0u;
+        return -2;
+    }
+    const uint32_t copy_n = (boxes_out && max_boxes < n) ? max_boxes : n;
+    if (boxes_out && copy_n > 0u) {
+        memcpy(boxes_out, slot->boxes, copy_n * sizeof(Vp1902BBoxRecord));
+    }
+    *count_out = n;
     return 0;
 }
 

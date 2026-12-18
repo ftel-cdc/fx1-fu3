@@ -4,7 +4,7 @@
 
 - **Target chính:** `FX1_VP1902` (preset `FX1_VP1902_UNIFIED`, profile `BRAM_200K`, layout `VP_MIRROR`).
 - **PDI thống nhất (ISP + NPU):** `m_fpt_fx1_camera_board_top.pdi` (ISP `COMMON_VER_ID = 0x00010007`).
-- **Model đầu vào (`CDG1` whole-graph):** `models/yolov8n_full_integer_quant_cd.cdg` → đóng gói relocate thành `yolov8n_vp1902_pkg.bin` (`MDP2`, 108 steps / 86 fragments, 0 CPU ops), input `[1,3,640,640]` INT8 (`zp=-128`), 2 output `reg [1,64,8400]` (`537,600 B`) và `cls [1,2,8400]` (`16,800 B`).
+- **Model đầu vào (`CDG1` whole-graph):** `models/yolov8n_full_integer_quant.cdg` → đóng gói relocate thành `yolov8n_vp1902_pkg.bin` (`MDP2`, 108 steps / 86 fragments, 0 CPU ops), input `[1,3,640,640]` INT8 (`zp=-128`), 2 output `reg [1,64,8400]` (`537,600 B`) và `cls [1,2,8400]` (`16,800 B`).
 
 ---
 
@@ -72,7 +72,7 @@ python3 tools/build_fpga_runtime.py native --test
 ```
 
 Lệnh trên tự động thực hiện:
-1. Relocate `models/yolov8n_full_integer_quant_cd.cdg` (`CDG1`) → `build/FX1_VP1902_UNIFIED/yolov8n_vp1902_pkg.bin` (`MDP2`).
+1. Relocate `models/yolov8n_full_integer_quant.cdg` (`CDG1`) → `build/FX1_VP1902_UNIFIED/yolov8n_vp1902_pkg.bin` (`MDP2`).
 2. Cấu hình & build preset `FX1_VP1902_UNIFIED` bằng CMake/Ninja, tạo `runtime_npu_fpga_unified.bin` và chạy `audit_vp1902_elf.py` (kiểm tra entry `0xC0000000`, kích thước `<= 200 KiB`, soft-float, 0 lệnh FPU/RVA).
 3. Chạy kiểm chứng toàn bộ:
    - `verify_vp1902_pkg.py` (CRC32, 65/65 CONST segments, kiểm tra địa chỉ sạch `VP_MIRROR`)
@@ -86,7 +86,7 @@ Lệnh trên tự động thực hiện:
 cd examples/RUNTIME_NPU_APP
 
 python3 -B tools/pack_vp1902_model.py \
-  --model models/yolov8n_full_integer_quant_cd.cdg \
+  --model models/yolov8n_full_integer_quant.cdg \
   --output build/FX1_VP1902_UNIFIED/yolov8n_vp1902_pkg.bin \
   --summary build/FX1_VP1902_UNIFIED/yolov8n_vp1902_pkg.json
 

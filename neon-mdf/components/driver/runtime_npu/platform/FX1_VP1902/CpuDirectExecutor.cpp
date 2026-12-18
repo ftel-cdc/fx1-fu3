@@ -688,20 +688,22 @@ int CpuDirectExecutor::run(const NeonCdProgramInstr &ins, const uint32_t *prog,
   while (i < n_words) {
     const uint32_t *cur = prog + i;
 #ifdef NEON_FX1_FPGA
-    if (use_prog_win && !dfc_running_) {
-      const uint32_t need = (n_words - i) < 256u ? (n_words - i) : 256u;
-      if (i < win_start || (win_end - i) < need) {
-        const uint32_t aligned_start = i & ~3u;
-        const uint32_t avail = n_words - aligned_start;
-        const uint32_t refill_w = avail < bram_prog_words_ ? avail : bram_prog_words_;
-        if (cd_dma1d(prog_bus_base + aligned_start * 4u, prog_win_bus, refill_w * 4u, 0, nullptr) == 0) {
-          fx1_npu_mmio_fence();
-          win_start = aligned_start;
-          win_end = aligned_start + refill_w;
-          ++bram_prog_refills_;
-        } else {
-          win_start = 0u;
-          win_end = 0u;
+    if (use_prog_win) {
+      if (!dfc_running_) {
+        const uint32_t need = (n_words - i) < 256u ? (n_words - i) : 256u;
+        if (i < win_start || (win_end - i) < need) {
+          const uint32_t aligned_start = i & ~3u;
+          const uint32_t avail = n_words - aligned_start;
+          const uint32_t refill_w = avail < bram_prog_words_ ? avail : bram_prog_words_;
+          if (cd_dma1d(prog_bus_base + aligned_start * 4u, prog_win_bus, refill_w * 4u, 0, nullptr) == 0) {
+            fx1_npu_mmio_fence();
+            win_start = aligned_start;
+            win_end = aligned_start + refill_w;
+            ++bram_prog_refills_;
+          } else {
+            win_start = 0u;
+            win_end = 0u;
+          }
         }
       }
       if (i >= win_start && i < win_end) {
@@ -770,29 +772,49 @@ int CpuDirectExecutor::run(const NeonCdProgramInstr &ins, const uint32_t *prog,
       if (bram_work_ != nullptr && bram_work_bytes_ >= 81920u &&
           b1 == CDP_SPACE_CONST && b2 == CDP_SPACE_LOCAL &&
           a[1] >= 0x80000u && a[1] < 0x100000u && (b3 & 1u) == 0u &&
-          a[2] > 0u && a[2] <= 40960u) {
+          a[2] > 0u && a[2] <= 65536u) {
         const uint32_t s_addr = res(b1, a[0], b);
         const uint32_t len = a[2];
         const uint32_t base_bus = cd_bus_addr(bram_work_);
-        int hit = -1;
-        for (int s = 0; s < 2; ++s) {
-          if (sramc_cache_[s].valid && sramc_cache_[s].src == s_addr && sramc_cache_[s].len == len) {
-            hit = s;
-            break;
+        if (len <= 40960u) {
+          int hit = -1;
+          for (int s = 0; s < 2; ++s) {
+            if (sramc_cache_[s].valid && sramc_cache_[s].src == s_addr && sramc_cache_[s].len == len) {
+              hit = s;
+              break;
+            }
           }
-        }
-        if (hit >= 0) {
-          sramc_mru_ = static_cast<uint8_t>(hit);
-          ++bram_sramc_hits_;
-          rc = cd_dma1d(base_bus + uint32_t(hit) * 40960u, a[1], len, 0, &stats_);
+          if (hit >= 0) {
+            sramc_mru_ = static_cast<uint8_t>(hit);
+            ++bram_sramc_hits_;
+            rc = cd_dma1d(base_bus + uint32_t(hit) * 40960u, a[1], len, 0, &stats_);
+          } else {
+            const int victim = 1 - int(sramc_mru_);
+            if (victim == 1 && sramc_cache_[0].valid && sramc_cache_[0].len > 40960u) {
+              sramc_cache_[0].valid = false;
+            }
+            const uint32_t slot_bus = base_bus + uint32_t(victim) * 40960u;
+            rc = cd_dma1d(s_addr, slot_bus, len, 0, nullptr);
+            if (rc == 0) {
+              sramc_cache_[victim] = {s_addr, len, true};
+              sramc_mru_ = static_cast<uint8_t>(victim);
+              rc = cd_dma1d(slot_bus, a[1], len, 0, &stats_);
+            }
+          }
         } else {
-          const int victim = 1 - int(sramc_mru_);
-          const uint32_t slot_bus = base_bus + uint32_t(victim) * 40960u;
-          rc = cd_dma1d(s_addr, slot_bus, len, 0, nullptr);
-          if (rc == 0) {
-            sramc_cache_[victim] = {s_addr, len, true};
-            sramc_mru_ = static_cast<uint8_t>(victim);
-            rc = cd_dma1d(slot_bus, a[1], len, 0, &stats_);
+          /* 64 KiB SRAM_C (21666f4 / profile2_1812): use full 0..len window as single slot. */
+          if (sramc_cache_[0].valid && sramc_cache_[0].src == s_addr && sramc_cache_[0].len == len) {
+            sramc_mru_ = 0u;
+            ++bram_sramc_hits_;
+            rc = cd_dma1d(base_bus, a[1], len, 0, &stats_);
+          } else {
+            sramc_cache_[1].valid = false;
+            rc = cd_dma1d(s_addr, base_bus, len, 0, nullptr);
+            if (rc == 0) {
+              sramc_cache_[0] = {s_addr, len, true};
+              sramc_mru_ = 0u;
+              rc = cd_dma1d(base_bus, a[1], len, 0, &stats_);
+            }
           }
         }
         break;

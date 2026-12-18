@@ -3,7 +3,7 @@
 
 Modeled after tools/build_isp.py:
   python3 tools/build_fpga_runtime.py native [--test]
-      Relocates models/yolov8n_full_integer_quant_cd.cdg (CDG1) -> yolov8n_vp1902_pkg.bin (MDP2),
+      Relocates models/yolov8n_full_integer_quant.cdg (CDG1) -> yolov8n_vp1902_pkg.bin (MDP2),
       builds & audits runtime_npu_fpga_unified.bin (BRAM_200K, 0xC0000000, <= 200 KiB),
       and with --test runs the package verifier + C/C++ host unit tests.
 
@@ -33,8 +33,8 @@ APP = REPO / "examples/RUNTIME_NPU_APP"
 ISP_APP = REPO / "examples/FX1_ISP_FPGA_UART"
 MDF = REPO / "neon-mdf"
 BUILD_DIR = APP / "build/FX1_VP1902_UNIFIED"
-DEFAULT_MODEL = APP / "models/yolov8n_full_integer_quant_cd.cdg"
-DEFAULT_PDI = Path("/home/shared/fx1_fpga/runs/isp_npu_1012/m_fpt_fx1_camera_board_top.pdi")
+DEFAULT_MODEL = APP / "models/yolov8n_full_integer_quant.cdg"
+DEFAULT_PDI = Path("/home/shared/fx1_fpga/runs/profile2_1812/m_fpt_fx1_camera_board_top.pdi")
 DEFAULT_PORT = "/dev/ttyUSB2"
 MODEL_DDR_BASE = 0xDC000000
 UART_DIV_MAP = {115200: 54, 230400: 27, 460800: 13}
@@ -125,22 +125,28 @@ def run_host_tests(model_path: Path, pkg_path: Path):
     ]
     run_cmd(verify_cmd)
 
-    # 2. C++17 host unit tests: preprocess (ReDMA + SRAM + GVU LUT_DIRECT XOR), 4-slot ring, MDP2 runner
+    # 2. C++17 host unit tests: preprocess (ReDMA + SRAM + GVU + SAURIA + DFC), hybrid NPU+CPU postproc
+    #    (bit-exact vs Q3 PostProcYolov8.cpp), README_Consumer_BBox.md 4-slot BBoxSlot ring, MDP2 runner
     host_cpp_bin = BUILD_DIR / "vp1902_host_tests"
+    vp_npu_dir = MDF / "components/driver/runtime_npu/platform/FX1_VP1902"
     run_cmd([
         "g++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
+        "-DNEON_NPU_MMIO_EXTERN=1",
         f"-I{APP / 'vp1902'}",
+        f"-I{vp_npu_dir}",
         APP / "tests/vp1902_host_tests.cpp",
         APP / "vp1902/Vp1902Preprocess.c",
         APP / "vp1902/Vp1902OutputRing.c",
         APP / "vp1902/Vp1902GraphRunner.cpp",
+        vp_npu_dir / "Vp1902YoloPostproc.c",
+        vp_npu_dir / "PostProcYolov8.cpp",
+        "-lm",
         "-o", host_cpp_bin,
     ])
     run_cmd([host_cpp_bin, pkg_path])
 
     # 2b. C++17 CpuDirectExecutor hardware-simulator equivalence test (BRAM prog/bias cache, upsample, MMIO shadow)
     host_exec_bin = BUILD_DIR / "vp1902_executor_host_tests"
-    vp_npu_dir = MDF / "components/driver/runtime_npu/platform/FX1_VP1902"
     run_cmd([
         "g++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror",
         "-DNEON_FX1_FPGA=1", "-DNEON_CD_SHARED_DRAM=1", "-DNEON_NPU_MMIO_EXTERN=1",
@@ -200,8 +206,8 @@ def print_build_summary(fw_bin: Path, pkg_bin: Path, summary_json: Path, pdi_pat
     if meta:
         lint = meta.get("lint", {})
         print(f"  steps={meta.get('num_steps')} frags={meta.get('num_frags')} "
-              f"kinds={lint.get('kinds')} host_fallbacks={lint.get('host_fallbacks')} "
-              f"traces={lint.get('traces')}", flush=True)
+              f"kinds={lint.get('kinds')} dfc_starts={lint.get('dfc_starts')} sauria_cfgs={lint.get('sauria_cfgs')} "
+              f"host_fallbacks={lint.get('host_fallbacks')} traces={lint.get('traces')}", flush=True)
         print(f"  arena={meta.get('arena_bytes')} B rowstk={meta.get('rowstk_bytes')} B "
               f"dfc_words={meta.get('dfc_words')}", flush=True)
     print("\nPL DDR4 Memory Map (VP_MIRROR = VP_FX1_V3.0 + 0x50000000 on m_fpt_fx1_camera_board_top.pdi):", flush=True)
@@ -210,9 +216,9 @@ def print_build_summary(fw_bin: Path, pkg_bin: Path, summary_json: Path, pdi_pat
     print("  CH2 RGB Pool   : 0xD1000000..0xD14AFFFF (slots: 0xD1000000, 0xD112C000, 0xD1258000, 0xD1384000; end 0xD14B0000)", flush=True)
     print("  ISP WORK/ARCH  : 0xD1500000..0xD15FFFFF (.workspace), 0xD1600000..0xD172BFFF (RGB archive)", flush=True)
     print("  PREPROCESS NCHW: 0xD1800000..0xD1FFFFFF (uses 0xD1800000..0xD192BFFF, mirrors 0x81800000)", flush=True)
-    print("  OUT 4-SLOT RING: 0xD2000000..0xD3FFFFFF (4 x 8 MiB FIFO: 0xD2000000, 0xD2800000, 0xD3000000, 0xD3800000)", flush=True)
-    print("                   per slot: +0x00 header(64B), +0x40 reg[1,64,8400](537600B), +0x83440 cls[1,2,8400](16800B)", flush=True)
-    print("  NPU_WORK       : 0xD8000000..0xDBFFFFFF (STAGE @ 0xD8000000, ROWSTK @ 0xD8040000; mirrors 0x88000000)", flush=True)
+    print("  OUT 4-SLOT RING: 0xD2000000..0xD3FFFFFF (4 x 8 MiB BBoxSlot FIFO: 0xD2000000, 0xD2800000, 0xD3000000, 0xD3800000)", flush=True)
+    print("                   per slot (README_Consumer_BBox.md): +0x00 header(64B), +0x40 BBoxRecord[0..511](24B each, <=12352B)", flush=True)
+    print("  NPU_WORK       : 0xD8000000..0xDBFFFFFF (STAGE @ 0xD8000000, ROWSTK @ 0xD8040000, RAW reg @ 0xD8400000, cls @ 0xD8490000)", flush=True)
     print(f"  MODEL (BLOB)   : 0x{MODEL_DDR_BASE:08X}..0x{MODEL_DDR_BASE + pkg_bin.stat().st_size - 1:08X} "
           f"(48 MiB window 0xDC000000..0xDEFFFFFF; mirrors 0x8C000000)", flush=True)
     print("  TENSOR ARENA   : 0xDF000000..0xDFFFFFFF (16 MiB window; mirrors 0x8F000000)", flush=True)

@@ -1,0 +1,25 @@
+{
+  "model": "yolov8n_full_integer_quant",
+  "stage": "assemble",
+  "ok": true,
+  "units": 113,
+  "error": "",
+  "image": "/workspace/ai_software/fx1_vp/Q/models/yolov8n_full_integer_quant/graph/yolov8n_full_integer_quant.cdg",
+  "steps": 109,
+  "fragments": 87,
+  "bytes": 11263424,
+  "selection": {
+    "dfc_steps": 49,
+    "cd_steps": 59,
+    "predicted": {
+      "cd": 126145118.3,
+      "dp": 108339619.3,
+      "auto": 109318678.2
+    },
+    "tier_iterations": 1,
+    "tiling_v3": {
+      "config": "/workspace/ai_software/fx1_vp/SCRATCH/tiling_v3/nospill_96_40_64/ovl_new/neon_studio/device/VP_FX1_V2.0/fpga/hw_config/vp1902_tiling_v3.json",
+      "sha256": "9624388f9ea416295c850b4bcd61859ad2d46da6dc253eeb425d1e145f82af3b"
+    }
+  }
+}

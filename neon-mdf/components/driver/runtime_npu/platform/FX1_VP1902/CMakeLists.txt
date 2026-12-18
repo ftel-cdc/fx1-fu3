@@ -3,7 +3,8 @@ get_filename_component(_vp1902_arch_root "${NEON_MDF_PATH}/arch/RISCV/Device/FTE
 
 add_library(neon_mdf_runtime_npu_vp1902 STATIC
   "${_vp1902_npu_root}/CpuDirectExecutor.cpp"
-  "${_vp1902_npu_root}/PostProcYolov8.cpp")
+  "${_vp1902_npu_root}/PostProcYolov8.cpp"
+  "${_vp1902_npu_root}/Vp1902YoloPostproc.c")
 add_library(neon_mdf::runtime_npu_vp1902 ALIAS neon_mdf_runtime_npu_vp1902)
 target_include_directories(neon_mdf_runtime_npu_vp1902 PUBLIC
   "${_vp1902_npu_root}"
@@ -17,9 +18,11 @@ target_compile_definitions(neon_mdf_runtime_npu_vp1902 PUBLIC
 target_compile_options(neon_mdf_runtime_npu_vp1902 PRIVATE
   -march=rv32imc_zicsr_zifencei -mabi=ilp32 -mcmodel=medany -mno-relax
   -Os -ffreestanding -fno-builtin -fno-pic -fno-pie -msmall-data-limit=0
-  -ffunction-sections -fdata-sections -fno-exceptions -fno-rtti
-  -fno-threadsafe-statics -fno-use-cxa-atexit)
+  -ffunction-sections -fdata-sections
+  $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit>)
 if(NOT (DEFINED FX1_VP1902_PROFILE AND FX1_VP1902_PROFILE STREQUAL "ISRAM_48K"))
-  set_source_files_properties("${_vp1902_npu_root}/CpuDirectExecutor.cpp"
+  set_source_files_properties(
+    "${_vp1902_npu_root}/CpuDirectExecutor.cpp"
+    "${_vp1902_npu_root}/Vp1902YoloPostproc.c"
     PROPERTIES COMPILE_OPTIONS "-O2")
 endif()

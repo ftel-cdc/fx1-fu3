@@ -88,6 +88,15 @@
 #ifndef FX1_VP1902_NPU_WORK_SIZE
 #define FX1_VP1902_NPU_WORK_SIZE    FX1_VP1902_U32(0x04000000)
 #endif
+/* Intermediate raw NPU YOLOv8n output tensors & postproc scratch inside NPU_WORK
+ * (safely above STAGE 256 KiB + Q5 ROWSTK ~1.65 MiB -> 0xD81D2880, with >2 MiB headroom):
+ *   0xD8400000..0xD84833FF : reg [1, 64, 8400] INT8 (537,600 B)
+ *   0xD8490000..0xD849419F : cls [1,  2, 8400] INT8 ( 16,800 B)
+ *   0xD84A0000..0xD84AFFFF : postproc DDR scratch   ( 64 KiB, N1 fallback when bram=off)
+ * Keeps 0xD2000000..0xD3FFFFFF 100% pure BBoxSlot[4] per README_Consumer_BBox.md! */
+#define FX1_VP1902_RAW_REG_BASE     (FX1_VP1902_NPU_WORK_BASE + FX1_VP1902_U32(0x00400000))
+#define FX1_VP1902_RAW_CLS_BASE     (FX1_VP1902_NPU_WORK_BASE + FX1_VP1902_U32(0x00490000))
+#define FX1_VP1902_PP_SCRATCH_BASE  (FX1_VP1902_NPU_WORK_BASE + FX1_VP1902_U32(0x004A0000))
 #ifndef FX1_VP1902_MODEL_DDR_BASE
 #define FX1_VP1902_MODEL_DDR_BASE   FX1_VP1902_U32(0xDC000000)
 #endif

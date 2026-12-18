@@ -1,0 +1,1511 @@
+{
+ "version": 1,
+ "tensors": {
+  "model_8/tf.compat.v1.pad/Pad": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add/Add;model_8/tf.nn.convolution/convolution;Const_1621": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_2/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.pad_1/Pad": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_1/Add;model_8/tf.nn.convolution_1/convolution;Const_1591": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_1/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_5/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_2/Add;model_8/tf.nn.convolution_2/convolution;Const_1571": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_2/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_8/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.strided_slice_1/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.math.add_3/Add;model_8/tf.nn.convolution_3/convolution;Const_1531": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_3/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_11/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_4/Add;model_8/tf.nn.convolution_4/convolution;Const_1511": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_4/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_14/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_6/Add": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_1/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.strided_slice/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_554/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.concat_193/concat": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.compat.v1.transpose_556/transpose": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_7/Add;model_8/tf.nn.convolution_5/convolution;Const_1471": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_5/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_19/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.pad_2/Pad": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_8/Add;model_8/tf.nn.convolution_6/convolution;Const_1441": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_6/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_22/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_9/Add;model_8/tf.nn.convolution_7/convolution;Const_1421": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_7/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_25/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.strided_slice_2/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_563/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.strided_slice_3/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_557/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.math.add_10/Add;model_8/tf.nn.convolution_8/convolution;Const_1381": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_8/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_28/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_11/Add;model_8/tf.nn.convolution_9/convolution;Const_1361": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_9/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_31/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_13/Add": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_558/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.math.add_14/Add;model_8/tf.nn.convolution_10/convolution;Const_1341": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_10/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_36/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_15/Add;model_8/tf.nn.convolution_11/convolution;Const_1321": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_11/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_39/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_17/Add": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_562/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.concat_195/concat": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.compat.v1.transpose_565/transpose": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_18/Add;model_8/tf.nn.convolution_12/convolution;Const_1281": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_12/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_44/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.pad_3/Pad": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_19/Add;model_8/tf.nn.convolution_13/convolution;Const_1251": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_13/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_47/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_20/Add;model_8/tf.nn.convolution_14/convolution;Const_1231": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_14/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_50/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.strided_slice_4/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_573/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.strided_slice_5/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_567/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.math.add_21/Add;model_8/tf.nn.convolution_15/convolution;Const_1191": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_15/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_53/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_23/Add;model_8/tf.nn.convolution_17/convolution;Const_1171": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_16/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_56/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_25/Add": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_568/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.math.add_26/Add;model_8/tf.nn.convolution_18/convolution;Const_1151": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_17/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_61/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_27/Add;model_8/tf.nn.convolution_19/convolution;Const_1131": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_18/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_64/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_29/Add": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_572/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.concat_197/concat": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.compat.v1.transpose_575/transpose": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_30/Add;model_8/tf.nn.convolution_20/convolution;Const_1091": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_19/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_69/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.pad_4/Pad": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_31/Add;model_8/tf.nn.convolution_21/convolution;Const_1061": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_20/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_72/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_32/Add;model_8/tf.nn.convolution_22/convolution;Const_1041": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_21/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_75/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.strided_slice_6/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_578/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.strided_slice_7/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_576/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.math.add_33/Add;model_8/tf.nn.convolution_23/convolution;Const_1001": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_22/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_78/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_34/Add;model_8/tf.nn.convolution_24/convolution;Const_981": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_23/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_81/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_36/Add": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_577/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.concat_199/concat": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.compat.v1.transpose_580/transpose": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_37/Add;model_8/tf.nn.convolution_25/convolution;Const_941": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_24/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_86/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_38/Add;model_8/tf.nn.convolution_26/convolution;Const_921": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_25/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_89/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.nn.pool/max_pool": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.nn.pool_1/max_pool": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.nn.pool_2/max_pool": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.concat_200/concat": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_39/Add;model_8/tf.nn.convolution_27/convolution;Const_901": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_26/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_92/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_92/Mul1": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.image.resize_nearest_neighbor/ResizeNearestNeighbor": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.concat_201/concat": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_40/Add;model_8/tf.nn.convolution_28/convolution;Const_881": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_27/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_95/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.strided_slice_8/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.strided_slice_9/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_41/Add;model_8/tf.nn.convolution_29/convolution;Const_841": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_28/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_98/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_43/Add;model_8/tf.nn.convolution_31/convolution;Const_821": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_29/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_101/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.concat_202/concat": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_44/Add;model_8/tf.nn.convolution_32/convolution;Const_781": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_30/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_104/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_104/Mul1": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.image.resize_nearest_neighbor_1/ResizeNearestNeighbor": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.concat_203/concat": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_45/Add;model_8/tf.nn.convolution_33/convolution;Const_761": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_31/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_107/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.strided_slice_10/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.strided_slice_11/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_46/Add;model_8/tf.nn.convolution_34/convolution;Const_721": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_32/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_110/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_47/Add;model_8/tf.nn.convolution_35/convolution;Const_701": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_33/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_113/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.concat_204/concat": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_48/Add;model_8/tf.nn.convolution_36/convolution;Const_661": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_34/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_116/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.pad_5/Pad": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_49/Add;model_8/tf.nn.convolution_37/convolution;Const_631": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_35/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_119/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.concat_205/concat": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_54/Add;model_8/tf.nn.convolution_42/convolution;Const_611": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_40/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_134/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.strided_slice_12/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.strided_slice_13/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_57/Add;model_8/tf.nn.convolution_45/convolution;Const_571": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_41/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_137/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_58/Add;model_8/tf.nn.convolution_46/convolution;Const_551": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_42/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_140/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.concat_206/concat": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_59/Add;model_8/tf.nn.convolution_47/convolution;Const_511": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_43/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_143/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.pad_6/Pad": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_60/Add;model_8/tf.nn.convolution_48/convolution;Const_481": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_44/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_146/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.concat_207/concat": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_65/Add;model_8/tf.nn.convolution_53/convolution;Const_461": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_49/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_161/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.strided_slice_14/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.strided_slice_15/StridedSlice": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_68/Add;model_8/tf.nn.convolution_56/convolution;Const_421": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_50/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_164/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_69/Add;model_8/tf.nn.convolution_57/convolution;Const_401": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_51/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_167/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.concat_208/concat": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_70/Add;model_8/tf.nn.convolution_58/convolution;Const_361": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_52/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_170/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_71/Add;model_8/tf.nn.convolution_59/convolution;Const_261": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_53/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_173/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_73/Add;model_8/tf.nn.convolution_61/convolution;Const_141": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_55/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_179/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_75/Add;model_8/tf.nn.convolution_63/convolution;Const_21": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_596/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.math.add_72/Add;model_8/tf.nn.convolution_60/convolution;Const_291": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_54/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_176/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_74/Add;model_8/tf.nn.convolution_62/convolution;Const_171": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_56/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_182/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_76/Add;model_8/tf.nn.convolution_64/convolution;Const_51": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_599/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.math.add_61/Add;model_8/tf.nn.convolution_49/convolution;Const_251": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_45/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_149/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_63/Add;model_8/tf.nn.convolution_51/convolution;Const_131": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_47/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_155/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_66/Add;model_8/tf.nn.convolution_54/convolution;Const_11": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_590/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.math.add_62/Add;model_8/tf.nn.convolution_50/convolution;Const_281": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_46/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_152/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_64/Add;model_8/tf.nn.convolution_52/convolution;Const_161": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_48/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_158/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_67/Add;model_8/tf.nn.convolution_55/convolution;Const_41": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_593/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.math.add_50/Add;model_8/tf.nn.convolution_38/convolution;Const_241": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_36/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_122/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_52/Add;model_8/tf.nn.convolution_40/convolution;Const_121": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_38/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_128/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_55/Add;model_8/tf.nn.convolution_43/convolution;Const1": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_584/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "model_8/tf.math.add_51/Add;model_8/tf.nn.convolution_39/convolution;Const_271": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_37/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_125/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_53/Add;model_8/tf.nn.convolution_41/convolution;Const_151": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.sigmoid_39/Sigmoid": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.multiply_131/Mul": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.math.add_56/Add;model_8/tf.nn.convolution_44/convolution;Const_31": [
+   0,
+   3,
+   1,
+   2
+  ],
+  "model_8/tf.compat.v1.transpose_587/transpose": [
+   0,
+   1,
+   2,
+   3
+  ],
+  "serving_default_images:0": [
+   0,
+   3,
+   1,
+   2
+  ]
+ }
+}

@@ -5,9 +5,20 @@
 #include "isp/neon_isp_geometry.h"
 #include "isp/neon_isp_claim.h"
 #include "fx1_isp/fx1_isp_csr.h"
+#ifndef FX1_ISP_COMMON_VER_ID_V107
+#define FX1_ISP_COMMON_VER_ID_V107 0x00010007u
+#endif
+#ifndef FX1_ISP_COMMON_VER_ID_V108
+#define FX1_ISP_COMMON_VER_ID_V108 0x00010008u
+#endif
 #ifndef FX1_ISP_TARGET_COMMON_VER_ID
 #define FX1_ISP_TARGET_COMMON_VER_ID FX1_ISP_COMMON_VER_ID_RESET
 #endif
+static inline bool fx1_isp_ver_id_ok(uint32_t v)
+{
+    return v == FX1_ISP_COMMON_VER_ID_V107 || v == FX1_ISP_COMMON_VER_ID_V108 ||
+           v == FX1_ISP_TARGET_COMMON_VER_ID;
+}
 #define R(n) FX1_ISP_##n##_OFFSET
 #define M(n) FX1_ISP_##n##_MASK
 /* NV12 output CSR selection; shared IQ/input configuration is unchanged. */
@@ -89,7 +100,7 @@ static neon_camera_result_t begin(void *device, const neon_isp_session_config_t 
     required|=fx1_isp_iq_caps(p->data);
     if (!fx1_isp_profile_valid(p) || !fx1_isp_iq_geometry(p->data,c) || (c->raw_depth != 12 && c->raw_depth != 10) || neon_isp_active_geometry(c, &width, &height) != NEON_CAMERA_OK ||
         c->dma_alignment < 16 || (c->raw_stride | c->y_stride | c->uv_stride) & 15u ||
-        b->version != FX1_ISP_TARGET_COMMON_VER_ID ||
+        !fx1_isp_ver_id_ok(b->version) ||
         b->tune_id != FX1_ISP_TUNE_ID_RESET || (b->capabilities & required) != required)
         return NEON_CAMERA_UNSUPPORTED; /* No MMIO mutation before this return. */
     if(use_rgb && ((!use_ch1 && !ch2_only) || width!=1920u || height!=1080u))

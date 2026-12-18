@@ -5,7 +5,7 @@ set(FX1_VP1902_PROFILE "ISRAM_48K" CACHE STRING
 set_property(CACHE FX1_VP1902_PROFILE PROPERTY STRINGS BRAM_200K ISRAM_48K UNIFIED)
 option(FX1_VP1902_UNIFIED_PDI "A combined ISP+NPU VP1902 PDI is available for this build" OFF)
 set(FX1_VP1902_UNIFIED_PDI_FILE
-    "/home/shared/fx1_fpga/runs/isp_npu_1012/m_fpt_fx1_camera_board_top.pdi"
+    "/home/shared/fx1_fpga/runs/profile2_1812/m_fpt_fx1_camera_board_top.pdi"
     CACHE FILEPATH "FPGA-server path to the combined ISP+NPU VP1902 PDI")
 set(FX1_VP1902_UNIFIED_EXEC_PROFILE "BRAM_200K" CACHE STRING
     "Executable region for a confirmed unified PDI")

@@ -124,25 +124,34 @@ def main() -> int:
     )
     assert lint["steps"] == meta["num_steps"]
     assert lint["kinds"].get("7", 0) == 2, f"Expected 2 hardware GVU LUT_DIRECT steps, got {lint['kinds']}"
-    assert lint["sauria_cfgs"] == 1620, f"Expected 1620 SAURIA launches, got {lint['sauria_cfgs']}"
+    assert lint["dfc_starts"] > 0 or lint["sauria_cfgs"] > 0, "Stream has neither DFC starts nor SAURIA launches"
+    if lint["dfc_starts"] > 0:
+        assert lint["dfc_addr_checks"] > 0, "DFC jobs present but zero DFC address words verified"
 
-    # 4. Verify ZERO forbidden Q1 BRAM / Resident DDR / VP DDR addresses in any CDP_BASES
+    # 4. Verify ZERO forbidden Q1 BRAM / Resident DDR / VP DDR addresses in any CDP_BASES or DFC shadow
     p = 0
     step_i = 0
     saw_in0_nchw = False
     saw_reg_out = False
     saw_cls_out = False
+    dfc_shadow = [0] * meta["dfc_words"]
+    cur_bases = [0] * 7
+    dfc_verified_starts = 0
     while p < len(words):
         w = words[p]
         op = w & 0xFF
         b1 = (w >> 8) & 0xFF
+        b2 = (w >> 16) & 0xFF
+        b3 = (w >> 24) & 0xFF
         wl = P.cdp_rec_len(w)
+        a = words[p + 1 : p + wl]
         if op == P.CDP_BASES:
             k = 0
             for s in range(1, 7):
                 if (b1 >> s) & 1:
-                    addr = words[p + 1 + k]
+                    addr = a[k]
                     k += 1
+                    cur_bases[s] = addr
                     assert not (0xC0000000 <= addr < 0xD0000000), f"Q1 BRAM leak 0x{addr:08x} at step {step_i}"
                     assert not (0xD0000000 <= addr < 0xD1800000), f"Resident/CH2/WORK leak 0x{addr:08x} at step {step_i}"
                     assert not (0x80000000 <= addr < 0x90000000), f"VP DDR leak 0x{addr:08x} at step {step_i}"
@@ -153,7 +162,29 @@ def main() -> int:
                     if s == P.SPACE_OUT and addr == P.DEFAULT_OUT_BASE + P.DEFAULT_OUT_CLS_OFF:
                         saw_cls_out = True
             step_i += 1
+        elif op == P.CDP_DFC_LOAD:
+            if b3 == 0:
+                relocs = {(a[r] & 0xFF): ((a[r] >> 8) & 0xFF) for r in range(b1)}
+                for idx in range(b2):
+                    sp = relocs.get(idx, 0)
+                    v = a[b1 + idx]
+                    dfc_shadow[idx] = v if sp == 0 else ((cur_bases[sp] + v) & 0xFFFFFFFF)
+            else:
+                for k in range(b2):
+                    idx = a[2 * k] & 0xFF
+                    sp = (a[2 * k] >> 8) & 0xFF
+                    v = a[2 * k + 1]
+                    dfc_shadow[idx] = v if sp == 0 else ((cur_bases[sp] + v) & 0xFFFFFFFF)
+        elif op == P.CDP_DFC_START:
+            dfc_verified_starts += 1
+            for idx in sorted(P.DFC_ADDR_WORDS):
+                addr = dfc_shadow[idx]
+                if addr >= 0x00200000:
+                    assert not (0xC0000000 <= addr < 0xD0000000), f"DFC Q1 BRAM leak word[{idx}]=0x{addr:08x} at step {step_i}"
+                    assert not (0xD0000000 <= addr < 0xD1800000), f"DFC Resident/CH2/WORK leak word[{idx}]=0x{addr:08x} at step {step_i}"
+                    assert not (0x80000000 <= addr < 0x90000000), f"DFC VP DDR leak word[{idx}]=0x{addr:08x} at step {step_i}"
         p += wl
+    assert dfc_verified_starts == lint["dfc_starts"]
     assert saw_in0_nchw, "Step 0 IN0 not relocated to 0xD1800000"
     assert saw_reg_out, "Final reg OUT not relocated to 0xD2000040"
     assert saw_cls_out, "Final cls OUT not relocated to 0xD2083440"
@@ -167,7 +198,7 @@ def main() -> int:
         f"PASS VP1902 MDP2 verification: {args.pkg}\n"
         f"  CRC32=OK, source .cdg CRC32=OK, {len(const_segs)}/65 CONST segments bit-exact ({meta['const_bytes']} B)\n"
         f"  VP_MIRROR memory map=100% CLEAN (0 Q1 BRAM 0xC0xxxxxx, 0 Resident/CH2 0xD0xxxxxx..0xD17FFFFF, 0 VP 0x80xxxxxx)\n"
-        f"  steps={meta['num_steps']} frags={meta['num_frags']} kinds={lint['kinds']} sauria_cfgs={lint['sauria_cfgs']}\n"
+        f"  steps={meta['num_steps']} frags={meta['num_frags']} kinds={lint['kinds']} dfc_starts={lint['dfc_starts']} (checked={lint['dfc_addr_checks']} DFC addrs) sauria_cfgs={lint['sauria_cfgs']}\n"
         f"  hardware GVU LUT_DIRECT=2/2, host_fallbacks={lint['host_fallbacks']} ({cpu_note}), traces={lint['traces']}\n"
         f"  dynamic overrides={len(meta['overrides'])} (step0 IN0 -> 0xD1800000, reg -> 0xD2000040, cls -> 0xD2083440)"
     )

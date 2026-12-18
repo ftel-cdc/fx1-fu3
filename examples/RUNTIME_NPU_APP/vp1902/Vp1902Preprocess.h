@@ -16,7 +16,8 @@ typedef enum {
     VP1902_PREPROC_CPU_PACKED32 = 1,   /* CVA6 32-bit word-load packed HWC->NCHW + fused XOR (reference) */
     VP1902_PREPROC_NPU_SRAM = 2,       /* NPU ReDMA burst DDR->SRAM_A, on-chip 3D COPY SRAM_A->SRAM_B, 3D COPY->DDR */
     VP1902_PREPROC_NPU_SRAM_GVU = 3,   /* Fused 100% NPU-DMA+GVU: DDR->SRAM_A->(3D COPY)->SRAM_B->VBANK0->GVU->SRAM_A->DDR */
-    VP1902_PREPROC_NPU_SAURIA_GVU = 4  /* Systolic 32x32 SAURIA (1x3 s=3 identity) + GVU GEMM_FUSED (^0x80) + 32-B TDMA */
+    VP1902_PREPROC_NPU_SAURIA_GVU = 4, /* Systolic 32x32 SAURIA (1x3 s=3 identity) + GVU GEMM_FUSED (^0x80) + direct TDMA */
+    VP1902_PREPROC_NPU_DFC_SAURIA = 5  /* 1-shot autonomous 113-word DFC GEMM_FUSED (zero per-tile CVA6 MMIO!) */
 } Vp1902PreprocMode;
 
 typedef struct {
@@ -42,6 +43,10 @@ typedef struct {
     uint32_t destination_bytes;
     uint32_t segment_bytes;
     uint32_t segment_count;
+    uint32_t setup_cycles;
+    uint32_t compute_wait_cycles;
+    uint32_t vbank2_cycles;
+    uint32_t ddr_io_cycles;
 } Vp1902PreprocStats;
 
 /* Populates default bare-metal FX1_VP1902 NPU ReDMA/GVU port. */
@@ -99,17 +104,49 @@ int vp1902_npu_sram_gvu_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
                                          void *service_user,
                                          Vp1902PreprocStats *stats);
 
+/* Optional hardware acceleration flags for vp1902_npu_sauria_gvu_hwc_to_nchw_int8_ex()
+ * (auto-probed bit-exact at boot under live ISP CH2 DDR4 load): */
+#define VP1902_SAURIA_FLAG_NO_PRELOAD     (1u << 0) /* preload_en=0: skip SRAM_C zero-fill (-4.9 MB DMA, -26% SAURIA cycles) */
+#define VP1902_SAURIA_FLAG_AGU_SCATTER    (1u << 1) /* GVU 4D AGU writes planar [R,G,B] into VBANK2 */
+#define VP1902_SAURIA_FLAG_PINGPONG       (1u << 2) /* True VBANK2 double-buffer ping-pong (GVU 0x4/0x1: overlap SAURIA+GVU with VBANK2 drain!) */
+#define VP1902_SAURIA_FLAG_VBANK2_DIRECT  (1u << 3) /* Direct VBANK2 -> PL DDR4 3-plane TDMA (eliminates SRAM_B staging & 22 flushes; 1 reg/tile!) */
+#define VP1902_SAURIA_FLAG_VBANK2_SHIFT   8u        /* Bits [11:8]: VBANK2 read segment tier (auto-probed bit-exact) */
+#define VP1902_SAURIA_FLAG_VBANK2_MASK    (0xFu << VP1902_SAURIA_FLAG_VBANK2_SHIFT)
+#define VP1902_SAURIA_VBANK2_64B          (0u << VP1902_SAURIA_FLAG_VBANK2_SHIFT) /* Errata-1 baseline: 64 B (19,200 segs) */
+#define VP1902_SAURIA_VBANK2_128B         (1u << VP1902_SAURIA_FLAG_VBANK2_SHIFT) /* 128 B (9,600 segs) */
+#define VP1902_SAURIA_VBANK2_320B         (2u << VP1902_SAURIA_FLAG_VBANK2_SHIFT) /* 320 B (3,840 segs; 256 B on 2048-px) */
+#define VP1902_SAURIA_VBANK2_640B         (3u << VP1902_SAURIA_FLAG_VBANK2_SHIFT) /* 640 B (1,920 segs; 512 B on 2048-px) */
+#define VP1902_SAURIA_VBANK2_1600B        (4u << VP1902_SAURIA_FLAG_VBANK2_SHIFT) /* 1,600 B (768 segs; 1,024 B on 2048-px) */
+#define VP1902_SAURIA_VBANK2_FULL         (5u << VP1902_SAURIA_FLAG_VBANK2_SHIFT) /* Full plane (3,200 B -> 384 segs = 50x fewer!) */
+
 /* Ultra-fast 100% NPU hardware systolic HWC RGB888 -> NCHW INT8 (zp=-128, ^0x80),
- * zero BRAM DMA, zero CPU pixel work, zero 1-byte ReDMA segments (32x fewer TDMA segments!):
- *   1. Treats packed HWC RGB888 as [C_in=1, H=1, W_in=3*w_til] (w_til=3200 px = 5 rows for 640x640 -> 128 tiles).
- *   2. Runs SAURIA 32x32 systolic 1x3 stride-3 identity conv (W=I_3 kept in SRAM_B via KEEP_B)
- *      pipelined with next-tile DDR->SRAM_A prefetch & SRAM_C zero-fill.
- *   3. Streams directly into GVU GEMM_FUSED (Q30 scale=1.0, identity ACT LUT -> bit-exact ^0x80)
- *      emitting 32-byte planar chunks [R(32B), G(32B), B(32B)] into VBANK2.
- *   4. On-chip 32-B Errata-1-safe 3D COPY VBANK2->SRAM_A+0x4000 (300 segs/tile = 38,400 total vs 1,228,800!),
- *      then single 3-plane 3D COPY SRAM_A+0x4000->PL DDR4 (3,200-B full AXI bursts).
- * Requires dense HWC (row_stride_bytes == width*3), (width*height) % 32 == 0, and >= 2048 B scratch.
+ * zero BRAM DMA, zero CPU pixel work, zero 1-byte ReDMA segments:
+ *   1. Packs 10 contiguous 320-px half-rows (= 5 rows of 640x640 = 3,200 px = 9,600 B, 128 tiles)
+ *      as [C_in=10, H=1, W_in=960] -> 30/32 (93.75%) SAURIA systolic utilization (only 10 contexts/tile!).
+ *   2. Runs SAURIA 1x3 stride-3 identity conv (W=I_30 kept permanently on NPU-side SRAM_B via KEEP_B).
+ *   3. Streams directly into GVU GEMM_FUSED (Q30 scale=1.0, identity ACT LUT -> bit-exact ^0x80).
+ *      With AGU_SCATTER, GVU writes contiguous planar [R,G,B] into VBANK2 -> 64-B Errata-1-safe reads
+ *      (19,200 segments total = 64x fewer than 1,228,800!).
+ *   4. Uses permanent HOST-side SRAM_B (64 KiB, untouched by SAURIA under KEEP_B) as a double-buffered
+ *      3-tile (28,800 B x 2) staging ring so SRAM_B -> PL DDR4 bursts (43 flushes of 3 x 9,600 B)
+ *      overlap 100% in parallel with SAURIA + GVU compute!
+ * Requires dense HWC (row_stride_bytes == width*3), (width*height) % 32 == 0, and >= 3072 B scratch.
  * IMPORTANT: Caller must invoke runner.resetLutCache() and runner.resetHwShadow() afterwards. */
+int vp1902_npu_sauria_gvu_hwc_to_nchw_int8_ex(const Vp1902NpuDmaPort *port,
+                                              uint32_t rgb_src_bus_addr,
+                                              uint32_t nchw_dst_bus_addr,
+                                              uint32_t width,
+                                              uint32_t height,
+                                              uint32_t row_stride_bytes,
+                                              uint32_t scratch_bus_addr,
+                                              uint8_t *scratch_host_ptr,
+                                              uint32_t flags,
+                                              vp1902_service_fn service_cb,
+                                              void *service_user,
+                                              Vp1902PreprocStats *stats);
+
+/* Convenience wrapper calling vp1902_npu_sauria_gvu_hwc_to_nchw_int8_ex() with
+ * flags = VP1902_SAURIA_FLAG_NO_PRELOAD | VP1902_SAURIA_FLAG_AGU_SCATTER. */
 int vp1902_npu_sauria_gvu_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
                                            uint32_t rgb_src_bus_addr,
                                            uint32_t nchw_dst_bus_addr,
@@ -118,6 +155,43 @@ int vp1902_npu_sauria_gvu_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
                                            uint32_t row_stride_bytes,
                                            uint32_t scratch_bus_addr,
                                            uint8_t *scratch_host_ptr,
+                                           vp1902_service_fn service_cb,
+                                           void *service_user,
+                                           Vp1902PreprocStats *stats);
+
+/* Optional flags for 1-shot autonomous DFC GEMM_FUSED preprocess (VP1902 509ede1 / 113 words):
+ *   - Bits [11:8] reuse VP1902_SAURIA_VBANK2_* segment tiers (64B..3200B OPGEN COPY writeback).
+ *   - VP1902_DFC_FLAG_MINI_C:       P_KSTEP=32, D_PY_STEP=1, D_PK_STEP=1 (128 B dummy C-DMA vs 40,960 B).
+ *   - VP1902_DFC_FLAG_ONCHIP_C:     START_C=0x00008000 (on-chip SRAM_A tail, zero PL DDR4 / zero BRAM).
+ *   - VP1902_DFC_FLAG_MINI_C4:      P_KSTEP=4, D_PY_STEP=1, D_PK_STEP=1 (16 B = 1 single 128-bit AXI beat!).
+ *   - VP1902_DFC_FLAG_ONCHIP_CONST: Preload LUT+WEI+SBANK (4,064 B) into BOTH SRAM_A banks at 0x00008000
+ *                                   and place START_C at 0x0000A000 (eliminates ~511 KB PL DDR4 const/C traffic). */
+#define VP1902_DFC_FLAG_MINI_C       (1u << 0)
+#define VP1902_DFC_FLAG_ONCHIP_C     (1u << 1)
+#define VP1902_DFC_FLAG_MINI_C4      (1u << 2)
+#define VP1902_DFC_FLAG_ONCHIP_CONST (1u << 3)
+
+/* Invalidates the cached 113-word DFC shadow state (call whenever another DFC job ran). */
+void vp1902_npu_dfc_invalidate_cache(void);
+
+/* 1-shot autonomous hardware DFC GEMM_FUSED (0x0850_0000, 113 shadow words) HWC RGB888 -> NCHW INT8
+ * (zp=-128, ^0x80), 100% NPU hardware, zero BRAM DMA, zero per-tile CVA6 MMIO:
+ *   - Uses ct=32 (WALIGNED=1: 30 real R/G/B channels + 2 dummy channels skipped by OPGEN COPY),
+ *     c_in=10, w_sub=320 (128 tiles for 640x640), preload_en=0 (immune to errata_dfc_send_c_spill!).
+ *   - Scratch in PL DDR4 requires >= 48 KiB (0x0000: LUT 256 B, 0x0100: WEI 960 B,
+ *     0x0500: SBANK 2,776 B, 0x2000: dedicated 40 KiB START_C sink for DMA_SEND_C).
+ *   - On warm calls with unchanged geometry/flags, updates ONLY SRAMA_DRAM_START (0x58) and
+ *     VBANK2_DRAM_START (0xA8), issues DF_CTRL=0x1, polls DF_CTRL[1], and clears all 7 sticky regs.
+ * IMPORTANT: Caller must invoke runner.resetLutCache() and runner.resetHwShadow() afterwards. */
+int vp1902_npu_dfc_sauria_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
+                                           uint32_t rgb_src_bus_addr,
+                                           uint32_t nchw_dst_bus_addr,
+                                           uint32_t width,
+                                           uint32_t height,
+                                           uint32_t row_stride_bytes,
+                                           uint32_t scratch_bus_addr,
+                                           uint8_t *scratch_host_ptr,
+                                           uint32_t flags,
                                            vp1902_service_fn service_cb,
                                            void *service_user,
                                            Vp1902PreprocStats *stats);
