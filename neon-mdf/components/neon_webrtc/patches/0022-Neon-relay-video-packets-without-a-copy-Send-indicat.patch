@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Sat, 19 Dec 2026 14:09:17 +0700
+Subject: [PATCH 22/22] Neon: relay video packets without a copy (Send
+ indication header in front of the packet)
+
+With the TURN client every packet of a relayed pair was copied into the Send indication buffer. When the video
+packets are built in a buffer with headroom (peer_connection_set_send_headroom()), agent_send() writes the
+36-byte header into the bytes before the packet and the padding after it, and sends the whole message from
+there: on a CPU where the packet buffer is slow memory (a crypto DMA window in DDR) the copy cost about as much
+as the rest of the send path.
+---
+ src/agent.c           | 29 +++++++++++++++++++++++++++++
+ src/agent.h           | 11 +++++++++++
+ src/peer_connection.c | 15 +++++++++++++++
+ src/peer_connection.h |  4 ++++
+ 4 files changed, 59 insertions(+)
+
+diff --git a/src/agent.c b/src/agent.c
+index 2682046..c16301b 100644
+--- a/src/agent.c
++++ b/src/agent.c
+@@ -321,6 +321,31 @@ static int agent_turn_send(Agent* agent, const Address* peer, const uint8_t* dat
+   return agent_socket_send(agent, &agent->turn.server, buf, pos) < 0 ? -1 : len;
+ }
+ 
++/* Send indication built around the packet itself: header in the AGENT_TURN_HEADROOM bytes before it, padding after */
++static int agent_turn_send_in_place(Agent* agent, const Address* peer, uint8_t* data, int len) {
++  static int logged = 0;
++  uint8_t* msg = data - AGENT_TURN_HEADROOM;
++  const int padded = (len + 3) & ~3;
++  if (!logged) {
++    logged = 1;
++    LOGI("TURN: video relayed in place (no copy)");
++  }
++  turn_header(msg, TURN_METHOD_SEND | STUN_CLASS_INDICATION);
++  if (turn_xor_addr(msg, 20, AGENT_TURN_HEADROOM, TURN_ATTR_XOR_PEER_ADDRESS, peer) != AGENT_TURN_HEADROOM - 4) {
++    return -1;
++  }
++  turn_put16(msg + AGENT_TURN_HEADROOM - 4, TURN_ATTR_DATA);
++  turn_put16(msg + AGENT_TURN_HEADROOM - 2, (uint16_t)len);
++  memset(data + len, 0, (size_t)(padded - len));
++  turn_put16(msg + 2, (uint16_t)(AGENT_TURN_HEADROOM - 20 + padded));
++  return agent_socket_send(agent, &agent->turn.server, msg, AGENT_TURN_HEADROOM + padded) < 0 ? -1 : len;
++}
++
++void agent_set_send_headroom(Agent* agent, uint8_t* base, size_t size) {
++  agent->send_headroom_base = base;
++  agent->send_headroom_size = size;
++}
++
+ /* a datagram to the peer, through the relay when via_relay */
+ static int agent_send_to(Agent* agent, int via_relay, Address* addr, const uint8_t* buf, int len) {
+   if (via_relay && agent->turn.active) {
+@@ -760,6 +785,10 @@ void agent_get_local_description(Agent* agent, char* description, int length) {
+ int agent_send(Agent* agent, const uint8_t* buf, int len) {
+ #if CONFIG_ICE_TURN_CLIENT
+   if (agent->nominated_pair->local->type == ICE_CANDIDATE_TYPE_RELAY && agent->turn.active) {
++    uint8_t* base = agent->send_headroom_base;
++    if (base != NULL && buf >= base + AGENT_TURN_HEADROOM && buf + len + 3 <= base + agent->send_headroom_size) {
++      return agent_turn_send_in_place(agent, &agent->nominated_pair->remote->addr, (uint8_t*)buf, len);
++    }
+     return agent_turn_send(agent, &agent->nominated_pair->remote->addr, buf, len, agent->turn.buf,
+                            sizeof(agent->turn.buf));
+   }
+diff --git a/src/agent.h b/src/agent.h
+index 67c40a3..9eaa00e 100644
+--- a/src/agent.h
++++ b/src/agent.h
+@@ -108,6 +108,10 @@ struct Agent {
+   int prflx_count;
+ #if CONFIG_ICE_TURN_CLIENT
+   AgentTurn turn;
++  /* Neon: packets given to agent_send() from [send_headroom_base + AGENT_TURN_HEADROOM, end - 3) are wrapped in
++   * place: the Send indication header goes into the bytes before the packet (no copy of the packet) */
++  uint8_t* send_headroom_base;
++  size_t send_headroom_size;
+ #endif
+ };
+ 
+@@ -137,4 +141,11 @@ void agent_destroy(Agent* agent);
+ 
+ void agent_update_candidate_pairs(Agent* agent);
+ 
++#if CONFIG_ICE_TURN_CLIENT
++/* Neon: bytes a Send indication puts before the packet (header 20, XOR-PEER-ADDRESS 12, DATA header 4) */
++#define AGENT_TURN_HEADROOM 36
++
++void agent_set_send_headroom(Agent* agent, uint8_t* base, size_t size);
++#endif
++
+ #endif  // AGENT_H_
+diff --git a/src/peer_connection.c b/src/peer_connection.c
+index 97e2072..8b2f7e1 100644
+--- a/src/peer_connection.c
++++ b/src/peer_connection.c
+@@ -246,6 +246,21 @@ int peer_connection_set_video_packet_buffer(PeerConnection* pc, uint8_t* buffer,
+   return 0;
+ }
+ 
++int peer_connection_set_send_headroom(PeerConnection* pc, uint8_t* base, size_t size) {
++#if CONFIG_ICE_TURN_CLIENT
++  if (pc == NULL) {
++    return -1;
++  }
++  agent_set_send_headroom(&pc->agent, base, size);
++  return 0;
++#else
++  (void)pc;
++  (void)base;
++  (void)size;
++  return -1;
++#endif
++}
++
+ /* Neon: a live source stamps each access unit with its capture time instead of the fixed step. */
+ void peer_connection_set_video_timestamp(PeerConnection* pc, uint32_t timestamp) {
+   if (pc != NULL) {
+diff --git a/src/peer_connection.h b/src/peer_connection.h
+index a5df035..38e86d9 100644
+--- a/src/peer_connection.h
++++ b/src/peer_connection.h
+@@ -130,6 +130,10 @@ void peer_connection_set_video_frame_rate(PeerConnection* pc, uint32_t frames_pe
+  */
+ int peer_connection_set_video_packet_buffer(PeerConnection* pc, uint8_t* buffer, size_t size);
+ 
++/* Neon: with the TURN client, video packets built in [base + 36, base + size) are relayed without a copy (the Send
++ * indication header goes before them); call after peer_connection_set_video_packet_buffer(base + headroom, ...) */
++int peer_connection_set_send_headroom(PeerConnection* pc, uint8_t* base, size_t size);
++
+ /**
+  * @brief Neon: RTP timestamp (90 kHz) of the next video access unit given to peer_connection_send_video().
+  */
+-- 
+2.52.0
+

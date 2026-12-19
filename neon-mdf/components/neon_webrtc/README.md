@@ -136,7 +136,10 @@ offers `a=setup:actpass`; 0017 named mids and the H264 payload type; 0018 `addr_
 port (upstream returned 1: every server-reflexive candidate was dropped as a host one, no peer-reflexive candidate was
 ever learned); 0019 optional log of received STUN messages; 0020 TURN client (above); 0021 random STUN transaction IDs
 (upstream wrote three constants: with several pairs a response matched the first pair checked, which was then
-selected).
+selected); 0022 relayed video packets are not copied: `neon_webrtc` keeps 64 bytes free before each video packet
+buffer (AES-GCM DMA window) and `peer_connection_set_send_headroom()` lets the agent write the 36-byte Send
+indication header there (on the FPGA the copy out of the DDR window cost about as much as the rest of a packet's send
+path; a board run with one relayed viewer had the send task at ~63 % of the CPU).
 
 Not built: usrsctp, audio sending, mDNS candidates, TURN over TCP/TLS and ChannelData, trickle ICE, libpeer's
 MQTT/HTTP signaling client.

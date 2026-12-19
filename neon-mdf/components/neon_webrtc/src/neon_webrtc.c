@@ -90,7 +90,10 @@ static neon_webrtc_stats_t webrtc_last_stats;
 #if defined(CONFIG_NEON_MDF_TLS_HW_GCM_DMA)
 /* Video RTP packets are built in the AES DMA window (libpeer patch 0010): SRTP protects them in place by DMA, without
  * the staging copy of neon_tls_hw (FX1 camera Profile 1 from PDI profile1_crypto_1712). */
-static uint8_t webrtc_video_packets[NEON_WEBRTC_MAX_SESSIONS][CONFIG_MTU + 128] NEON_AES_GCM_DMA_BUFFER;
+/* WEBRTC_PACKET_HEADROOM bytes before each packet buffer: a relayed packet gets its TURN header there (patch 0022) */
+#define WEBRTC_PACKET_HEADROOM 64U
+static uint8_t webrtc_video_packets[NEON_WEBRTC_MAX_SESSIONS][WEBRTC_PACKET_HEADROOM + CONFIG_MTU + 128]
+    NEON_AES_GCM_DMA_BUFFER;
 #endif
 
 /*==================================================================================================
@@ -159,8 +162,12 @@ neon_status_t neon_webrtc_whip_start(neon_webrtc_t **session, const neon_webrtc_
         return NEON_ERROR;
     }
 #if defined(CONFIG_NEON_MDF_TLS_HW_GCM_DMA)
-    (void)peer_connection_set_video_packet_buffer(s->pc, webrtc_video_packets[s - webrtc_sessions],
-                                                  sizeof(webrtc_video_packets[0]));
+    (void)peer_connection_set_video_packet_buffer(s->pc, webrtc_video_packets[s - webrtc_sessions] + WEBRTC_PACKET_HEADROOM,
+                                                  sizeof(webrtc_video_packets[0]) - WEBRTC_PACKET_HEADROOM);
+#if defined(CONFIG_NEON_MDF_WEBRTC_TURN_CLIENT)
+    (void)peer_connection_set_send_headroom(s->pc, webrtc_video_packets[s - webrtc_sessions],
+                                            sizeof(webrtc_video_packets[0]));
+#endif
 #endif
     peer_connection_oniceconnectionstatechange(s->pc, webrtc_state_cb);
     peer_connection_set_video_frame_rate(s->pc, config->video_fps);
@@ -282,8 +289,12 @@ neon_status_t neon_webrtc_peer_create(neon_webrtc_t **session, const neon_webrtc
         return NEON_ERROR;
     }
 #if defined(CONFIG_NEON_MDF_TLS_HW_GCM_DMA)
-    (void)peer_connection_set_video_packet_buffer(s->pc, webrtc_video_packets[s - webrtc_sessions],
-                                                  sizeof(webrtc_video_packets[0]));
+    (void)peer_connection_set_video_packet_buffer(s->pc, webrtc_video_packets[s - webrtc_sessions] + WEBRTC_PACKET_HEADROOM,
+                                                  sizeof(webrtc_video_packets[0]) - WEBRTC_PACKET_HEADROOM);
+#if defined(CONFIG_NEON_MDF_WEBRTC_TURN_CLIENT)
+    (void)peer_connection_set_send_headroom(s->pc, webrtc_video_packets[s - webrtc_sessions],
+                                            sizeof(webrtc_video_packets[0]));
+#endif
 #endif
     peer_connection_oniceconnectionstatechange(s->pc, webrtc_state_cb);
     peer_connection_set_video_frame_rate(s->pc, config->video_fps);
