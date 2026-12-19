@@ -195,6 +195,16 @@ neon_status_t neon_webrtc_turn_probe(const neon_webrtc_ice_server_t *server, cha
  * @return NEON_OK, NEON_INVALID_PARAM or NEON_BUSY (an answer was applied already).
  */
 neon_status_t neon_webrtc_peer_set_answer(neon_webrtc_t *session, const char *answer);
+
+/**
+ * @brief Candidates the viewer sends after its answer (a=candidate lines, e.g. a trickling app's later answer), added
+ *        while the session is still checking (libpeer patch 0023).
+ * @param[in] session Peer session after neon_webrtc_peer_set_answer().
+ * @param[in] sdp Text with a=candidate lines (other lines ignored).
+ * @param[out] added New candidates (may be NULL).
+ * @return NEON_OK, NEON_BUSY when not checking, NEON_INVALID_PARAM.
+ */
+neon_status_t neon_webrtc_peer_add_candidates(neon_webrtc_t *session, const char *sdp, uint32_t *added);
 /**
  * @brief Open a reliable ordered data channel (DCEP OPEN) after NEON_WEBRTC_EVENT_CHANNELS_READY.
  * @param[out] stream_id Its SCTP stream ID (may be NULL).

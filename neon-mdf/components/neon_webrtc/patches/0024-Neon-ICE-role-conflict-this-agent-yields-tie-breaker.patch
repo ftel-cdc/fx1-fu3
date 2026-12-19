@@ -1,0 +1,120 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Sat, 19 Dec 2026 14:37:27 +0700
+Subject: [PATCH] Neon: ICE role conflict: this agent yields (tie-breaker 0);
+ error codes in the STUN log
+
+A viewer that also checks as controlling (or answers 487 Role Conflict) never confirmed a pair: the error
+responses were ignored. With a tie-breaker of 0 this agent always loses the conflict (RFC 8445 7.3.1.1, 7.2.5.1):
+it becomes controlled and checks its pairs again. The optional STUN receive log prints error codes.
+---
+ src/agent.c | 62 +++++++++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 60 insertions(+), 2 deletions(-)
+
+diff --git a/src/agent.c b/src/agent.c
+index fdc2eaf..dcd8a38 100644
+--- a/src/agent.c
++++ b/src/agent.c
+@@ -865,6 +865,9 @@ int agent_send_binding_request(Agent* agent) {
+   return ret;
+ }
+ 
++static const uint8_t* agent_stun_attr(const uint8_t* buf, size_t len, uint16_t type, uint16_t* length);
++static void agent_yield_role(Agent* agent, const char* why);
++
+ void agent_process_stun_request(Agent* agent, StunMessage* stun_msg, Address* addr) {
+   StunMessage msg;
+   StunHeader* header;
+@@ -872,6 +875,9 @@ void agent_process_stun_request(Agent* agent, StunMessage* stun_msg, Address* ad
+   switch (stun_msg->stunmethod) {
+     case STUN_METHOD_BINDING:
+       if (stun_msg_is_valid(stun_msg->buf, stun_msg->size, agent->local_upwd) == 0) {
++        if (agent_stun_attr(stun_msg->buf, stun_msg->size, STUN_ATTR_TYPE_ICE_CONTROLLING, NULL) != NULL) {
++          agent_yield_role(agent, "the peer checks as controlling");
++        }
+         header = (StunHeader*)stun_msg->buf;
+         memcpy(agent->transaction_id, header->transaction_id, sizeof(header->transaction_id));
+         agent_create_binding_response(agent, &msg, addr);
+@@ -965,6 +971,47 @@ void agent_process_stun_response(Agent* agent, StunMessage* stun_msg) {
+   }
+ }
+ 
++/* Neon: value of attribute `type` in a STUN message (NULL if absent) */
++static const uint8_t* agent_stun_attr(const uint8_t* buf, size_t len, uint16_t type, uint16_t* length) {
++  size_t pos = 20;
++  size_t end = 20 + (((size_t)buf[2] << 8) | buf[3]);
++  if (end > len) {
++    end = len;
++  }
++  while (pos + 4 <= end) {
++    const uint16_t t = (uint16_t)((buf[pos] << 8) | buf[pos + 1]);
++    const uint16_t l = (uint16_t)((buf[pos + 2] << 8) | buf[pos + 3]);
++    if (pos + 4 + l > end) {
++      break;
++    }
++    if (t == type) {
++      if (length != NULL) {
++        *length = l;
++      }
++      return buf + pos + 4;
++    }
++    pos += 4 + (((size_t)l + 3) & ~(size_t)3);
++  }
++  return NULL;
++}
++
++/* Neon: ICE role conflict (RFC 8445 7.3.1.1, 7.2.5.1). This agent's tie-breaker is 0, so it always yields: on a 487
++ * answer, or a check from a peer that is controlling too, it becomes controlled and checks the pairs again. */
++static void agent_yield_role(Agent* agent, const char* why) {
++  int i;
++  if (agent->mode != AGENT_MODE_CONTROLLING) {
++    return;
++  }
++  agent->mode = AGENT_MODE_CONTROLLED;
++  LOGW("ICE role conflict (%s): now controlled", why);
++  for (i = 0; i < agent->candidate_pairs_num; i++) {
++    if (agent->candidate_pairs[i].state != ICE_CANDIDATE_STATE_SUCCEEDED) {
++      agent->candidate_pairs[i].state = ICE_CANDIDATE_STATE_FROZEN;
++      agent->candidate_pairs[i].conncheck = 0;
++    }
++  }
++}
++
+ int agent_recv(Agent* agent, uint8_t* buf, int len) {
+   int ret = -1;
+   StunMessage stun_msg;
+@@ -999,9 +1046,14 @@ int agent_recv(Agent* agent, uint8_t* buf, int len) {
+       if (logged < CONFIG_ICE_RX_LOG) {
+         char text[ADDRSTRLEN];
+         addr_to_string(&addr, text, sizeof(text));
+-        LOGI("STUN %s from %s:%d (%d bytes)%s",
++        uint16_t code_len = 0;
++        const uint8_t* code = stun_msg.stunclass == STUN_CLASS_ERROR
++                                  ? agent_stun_attr(stun_msg.buf, stun_msg.size, 0x0009, &code_len)
++                                  : NULL;
++        LOGI("STUN %s %d from %s:%d (%d bytes)%s",
+              stun_msg.stunclass == STUN_CLASS_REQUEST ? "request" :
+              stun_msg.stunclass == STUN_CLASS_RESPONSE ? "response" : "error/indication",
++             (code != NULL && code_len >= 4) ? (code[2] & 0x07) * 100 + code[3] : 0,
+              text, addr.port, ret,
+              (stun_msg.stunclass == STUN_CLASS_REQUEST &&
+               stun_msg_is_valid(stun_msg.buf, stun_msg.size, agent->local_upwd) != 0) ? " INTEGRITY FAILED" : "");
+@@ -1016,8 +1068,14 @@ int agent_recv(Agent* agent, uint8_t* buf, int len) {
+       case STUN_CLASS_RESPONSE:
+         agent_process_stun_response(agent, &stun_msg);
+         break;
+-      case STUN_CLASS_ERROR:
++      case STUN_CLASS_ERROR: {
++        uint16_t l = 0;
++        const uint8_t* code = agent_stun_attr(stun_msg.buf, stun_msg.size, 0x0009 /* ERROR-CODE */, &l);
++        if (code != NULL && l >= 4 && (code[2] & 0x07) * 100 + code[3] == 487) {
++          agent_yield_role(agent, "487 from the peer");
++        }
+         break;
++      }
+       default:
+         break;
+     }
+-- 
+2.52.0
+

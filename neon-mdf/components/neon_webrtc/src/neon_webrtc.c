@@ -382,6 +382,22 @@ neon_status_t neon_webrtc_peer_set_answer(neon_webrtc_t *session, const char *an
     return NEON_OK;
 }
 
+neon_status_t neon_webrtc_peer_add_candidates(neon_webrtc_t *session, const char *sdp, uint32_t *added) {
+    if (!webrtc_valid(session) || sdp == NULL) {
+        return NEON_INVALID_PARAM;
+    }
+    if (session->state != NEON_WEBRTC_STATE_CHECKING) {
+        return NEON_BUSY;
+    }
+    WEBRTC_LOCK(session);
+    const int count = peer_connection_add_remote_candidates(session->pc, sdp);
+    WEBRTC_UNLOCK(session);
+    if (added != NULL) {
+        *added = count > 0 ? (uint32_t)count : 0U;
+    }
+    return count < 0 ? NEON_BUSY : NEON_OK;
+}
+
 neon_status_t neon_webrtc_channel_open(neon_webrtc_t *session, const char *label, uint16_t *stream_id) {
     if (!webrtc_valid(session) || label == NULL || label[0] == '\0' || strlen(label) > 31U) {
         return NEON_INVALID_PARAM;

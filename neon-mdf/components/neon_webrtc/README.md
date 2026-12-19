@@ -141,6 +141,13 @@ buffer (AES-GCM DMA window) and `peer_connection_set_send_headroom()` lets the a
 indication header there (on the FPGA the copy out of the DDR window cost about as much as the rest of a packet's send
 path; a board run with one relayed viewer had the send task at ~63 % of the CPU).
 
+Patches 0023..0025 (2026-12-19, a newer phone app that trickles): 0023 `peer_connection_add_remote_candidates()`
+(`neon_webrtc_peer_add_candidates()`): a=candidate lines arriving after the answer are added while checking;
+duplicates are the same transport address (upstream compared foundations, shared by two candidates of one interface);
+0024 ICE role conflict: with a tie-breaker of 0 the agent yields (487 answer, or a check carrying ICE-CONTROLLING) and
+becomes controlled; the STUN receive log prints error codes; 0025 with named mids the candidates go into every
+m-section (the BUNDLE tag is video; a recent libwebrtc read none from the last section and never sent a check).
+
 Not built: usrsctp, audio sending, mDNS candidates, TURN over TCP/TLS and ChannelData, trickle ICE, libpeer's
 MQTT/HTTP signaling client.
 

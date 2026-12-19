@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Sat, 19 Dec 2026 14:42:33 +0700
+Subject: [PATCH] Neon: candidates in every m-section with named mids
+
+The candidates were appended once, at the end of the SDP, inside the last m-section. With numeric mids that is
+the BUNDLE tag (data); with named mids (BUNDLE video audio data) the tag is the video section and a recent
+libwebrtc ignored candidates of the other sections: the viewer never sent a check. With
+CONFIG_SDP_NAMED_MIDS every m-section carries them.
+---
+ src/peer_connection.c | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/src/peer_connection.c b/src/peer_connection.c
+index 57c85b7..907cef8 100644
+--- a/src/peer_connection.c
++++ b/src/peer_connection.c
+@@ -595,6 +595,17 @@ static const char* peer_connection_create_sdp(PeerConnection* pc, SdpType sdp_ty
+                           ? "a=setup:actpass"
+                           : peer_connection_dtls_role_setup_value(pc->role));
+ 
++  agent_get_local_description(&pc->agent, description, sizeof(pc->temp_buf));
++#if CONFIG_SDP_NAMED_MIDS
++  /* Neon: with named mids the BUNDLE tag is the first m-section (video): the candidates go in every m-section
++   * (libwebrtc takes those of the tag only; a viewer reading the last section still finds them) */
++#define SDP_SECTION_CANDIDATES() sdp_append(pc->sdp, description)
++#else
++#define SDP_SECTION_CANDIDATES() \
++  do {                           \
++  } while (0)
++#endif
++
+   if (sdp_video) {
+     switch (pc->config.video_codec) {
+       case CODEC_H264:
+@@ -604,6 +615,7 @@ static const char* peer_connection_create_sdp(PeerConnection* pc, SdpType sdp_ty
+         sdp_append_vp8(pc->sdp);
+         break;
+     }
++    SDP_SECTION_CANDIDATES();
+   }
+ 
+   if (sdp_audio) {
+@@ -619,14 +631,17 @@ static const char* peer_connection_create_sdp(PeerConnection* pc, SdpType sdp_ty
+       default:
+         break;
+     }
++    SDP_SECTION_CANDIDATES();
+   }
+ 
+   if (pc->config.datachannel) {
+     sdp_append_datachannel(pc->sdp);
+   }
++#undef SDP_SECTION_CANDIDATES
+ 
+-  agent_get_local_description(&pc->agent, description, sizeof(pc->temp_buf));
+-  sdp_append(pc->sdp, description);
++  if (!CONFIG_SDP_NAMED_MIDS || pc->config.datachannel) {
++    sdp_append(pc->sdp, description); /* the last m-section (with numeric mids the BUNDLE tag: data) */
++  }
+ 
+   if (pc->onicecandidate) {
+     pc->onicecandidate(pc->sdp, pc->config.user_data);
+-- 
+2.52.0
+
