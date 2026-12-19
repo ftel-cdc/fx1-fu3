@@ -1,0 +1,671 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Sat, 19 Dec 2026 13:06:47 +0700
+Subject: [PATCH] Neon: TURN client: relayed candidate, permissions, Send/Data
+ indications, refresh
+
+CONFIG_ICE_TURN_CLIENT (default 0). The first turn: server that answers an Allocate (long-term credentials:
+401 -> REALM/NONCE -> MESSAGE-INTEGRITY) gives a relayed local candidate, and a server-reflexive one when the
+server sees a NAT. Pairs of the relayed candidate are checked through the server: CreatePermission for the
+remote candidates' addresses (renewed every 4 min, stale nonce 438 handled), Send indications out, Data
+indications in (unwrapped before STUN/DTLS/RTP processing), Refresh at half the lifetime, deallocation in
+agent_destroy(). Needed when the device reaches the TURN server without NAT (it sees a private address that the
+viewer's TURN server will not permit) or sits behind a symmetric NAT. CONFIG_ICE_RELAY_ONLY checks the relayed
+pairs only (testing).
+---
+ src/agent.c  | 481 ++++++++++++++++++++++++++++++++++++++++++++++++++-
+ src/agent.h  |  25 +++
+ src/config.h |  11 ++
+ 3 files changed, 513 insertions(+), 4 deletions(-)
+
+diff --git a/src/agent.c b/src/agent.c
+index ae38eb8..78def71 100644
+--- a/src/agent.c
++++ b/src/agent.c
+@@ -5,6 +5,9 @@
+ #include <unistd.h>
+ 
+ #include "agent.h"
++#if CONFIG_ICE_TURN_CLIENT
++#include "mbedtls/md.h"
++#endif
+ #include "base64.h"
+ #include "ice.h"
+ #include "ports.h"
+@@ -21,6 +24,9 @@ void agent_clear_candidates(Agent* agent) {
+   agent->local_candidates_count = 0;
+   agent->remote_candidates_count = 0;
+   agent->candidate_pairs_num = 0;
++#if CONFIG_ICE_TURN_CLIENT
++  memset(&agent->turn, 0, sizeof(agent->turn)); /* a new allocation with the new candidates */
++#endif
+ }
+ 
+ int agent_create(Agent* agent) {
+@@ -45,7 +51,17 @@ int agent_create(Agent* agent) {
+   return 0;
+ }
+ 
++#if CONFIG_ICE_TURN_CLIENT
++static void agent_turn_refresh(Agent* agent, uint32_t lifetime_s);
++#endif
++
+ void agent_destroy(Agent* agent) {
++#if CONFIG_ICE_TURN_CLIENT
++  if (agent->turn.active && agent->udp_sockets[0].fd > 0) {
++    agent_turn_refresh(agent, 0); /* deallocate */
++    agent->turn.active = 0;
++  }
++#endif
+   if (agent->udp_sockets[0].fd > 0) {
+     udp_socket_close(&agent->udp_sockets[0]);
+   }
+@@ -123,6 +139,409 @@ static int agent_socket_send(Agent* agent, Address* addr, const uint8_t* buf, in
+   return -1;
+ }
+ 
++#if CONFIG_ICE_TURN_CLIENT
++/* Neon: TURN client (RFC 8656 over UDP). Messages are built here: a StunMessage holds 256 bytes and a Send
++ * indication carries a whole packet. One allocation per agent, on the first turn: server that answers. */
++#define TURN_METHOD_ALLOCATE 0x0003
++#define TURN_METHOD_REFRESH 0x0004
++#define TURN_METHOD_SEND 0x0006
++#define TURN_METHOD_DATA 0x0007
++#define TURN_METHOD_CREATE_PERMISSION 0x0008
++#define TURN_ATTR_ERROR_CODE 0x0009
++#define TURN_ATTR_XOR_PEER_ADDRESS 0x0012
++#define TURN_ATTR_DATA 0x0013
++#define TURN_LIFETIME_S 600U
++#define TURN_PERMISSION_REFRESH_MS 240000U
++#define TURN_WAIT_MS 500U
++#define TURN_TRIES 3
++#define TURN_CONTROL_BUF 512
++
++static uint16_t turn_get16(const uint8_t* p) {
++  return (uint16_t)((p[0] << 8) | p[1]);
++}
++
++static void turn_put16(uint8_t* p, uint16_t v) {
++  p[0] = (uint8_t)(v >> 8);
++  p[1] = (uint8_t)v;
++}
++
++/* header with a random transaction ID; returns its size */
++static int turn_header(uint8_t* buf, uint16_t type) {
++  uint32_t cookie = htonl(MAGIC_COOKIE);
++  int i;
++  turn_put16(buf, type);
++  turn_put16(buf + 2, 0);
++  memcpy(buf + 4, &cookie, 4);
++  for (i = 0; i < 12; i++) {
++    buf[8 + i] = (uint8_t)(rand() & 0xFF);
++  }
++  return 20;
++}
++
++/* one attribute at pos (padded to 4 bytes), the header length updated; returns the new end or -1 */
++static int turn_attr(uint8_t* buf, int pos, int cap, uint16_t type, const void* value, uint16_t length) {
++  int padded = (length + 3) & ~3;
++  if (pos < 0 || pos + 4 + padded > cap) {
++    return -1;
++  }
++  turn_put16(buf + pos, type);
++  turn_put16(buf + pos + 2, length);
++  if (length > 0) {
++    memcpy(buf + pos + 4, value, length);
++  }
++  memset(buf + pos + 4 + length, 0, (size_t)(padded - length));
++  pos += 4 + padded;
++  turn_put16(buf + 2, (uint16_t)(pos - 20));
++  return pos;
++}
++
++static int turn_xor_addr(uint8_t* buf, int pos, int cap, uint16_t type, const Address* addr) {
++  uint8_t value[8];
++  uint32_t cookie = htonl(MAGIC_COOKIE);
++  uint32_t ip = addr->sin.sin_addr.s_addr ^ cookie; /* both network order */
++  value[0] = 0;
++  value[1] = STUN_FAMILY_IPV4;
++  turn_put16(value + 2, (uint16_t)(addr->port ^ (MAGIC_COOKIE >> 16)));
++  memcpy(value + 4, &ip, 4);
++  return turn_attr(buf, pos, cap, type, value, 8);
++}
++
++static int turn_read_xor_addr(const uint8_t* value, uint16_t length, Address* addr) {
++  uint32_t cookie = htonl(MAGIC_COOKIE);
++  uint32_t ip;
++  if (length < 8 || value[1] != STUN_FAMILY_IPV4) {
++    return -1;
++  }
++  memcpy(&ip, value + 4, 4);
++  memset(addr, 0, sizeof(*addr));
++  addr_set_family(addr, AF_INET);
++  addr->sin.sin_family = AF_INET;
++  addr->sin.sin_addr.s_addr = ip ^ cookie;
++  addr_set_port(addr, (uint16_t)(turn_get16(value + 2) ^ (MAGIC_COOKIE >> 16)));
++  return 0;
++}
++
++static const uint8_t* turn_find(const uint8_t* buf, int len, uint16_t type, uint16_t* length) {
++  int pos = 20;
++  int end = 20 + turn_get16(buf + 2);
++  if (end > len) {
++    end = len;
++  }
++  while (pos + 4 <= end) {
++    uint16_t t = turn_get16(buf + pos);
++    uint16_t l = turn_get16(buf + pos + 2);
++    if (pos + 4 + l > end) {
++      break;
++    }
++    if (t == type) {
++      *length = l;
++      return buf + pos + 4;
++    }
++    pos += 4 + ((l + 3) & ~3);
++  }
++  return NULL;
++}
++
++static int turn_error_code(const uint8_t* buf, int len) {
++  uint16_t l = 0;
++  const uint8_t* v = turn_find(buf, len, TURN_ATTR_ERROR_CODE, &l);
++  return (v != NULL && l >= 4) ? (v[2] & 0x07) * 100 + v[3] : 0;
++}
++
++static void turn_copy_text(char* dst, size_t size, const uint8_t* buf, int len, uint16_t type) {
++  uint16_t l = 0;
++  const uint8_t* v = turn_find(buf, len, type, &l);
++  if (v != NULL) {
++    if (l >= size) {
++      l = (uint16_t)(size - 1);
++    }
++    memcpy(dst, v, l);
++    dst[l] = '\0';
++  }
++}
++
++/* USERNAME, REALM, NONCE, MESSAGE-INTEGRITY (long-term key MD5(user:realm:password)) and FINGERPRINT */
++static int turn_auth(Agent* agent, uint8_t* buf, int pos, int cap) {
++  AgentTurn* t = &agent->turn;
++  char key[256];
++  unsigned char hash[16];
++  uint32_t fingerprint;
++  pos = turn_attr(buf, pos, cap, STUN_ATTR_TYPE_USERNAME, t->username, (uint16_t)strlen(t->username));
++  pos = turn_attr(buf, pos, cap, STUN_ATTR_TYPE_REALM, t->realm, (uint16_t)strlen(t->realm));
++  pos = turn_attr(buf, pos, cap, STUN_ATTR_TYPE_NONCE, t->nonce, (uint16_t)strlen(t->nonce));
++  if (pos < 0 || pos + 24 + 8 > cap) {
++    return -1;
++  }
++  snprintf(key, sizeof(key), "%s:%s:%s", t->username, t->realm, t->password);
++  memset(hash, 0, sizeof(hash));
++  if (mbedtls_md_info_from_type(MBEDTLS_MD_MD5) == NULL) {
++    LOGE("TURN: long-term credentials need MD5 (MBEDTLS_MD5_C)");
++    return -1;
++  }
++  utils_get_md5(key, strlen(key), hash);
++  turn_put16(buf + 2, (uint16_t)(pos - 20 + 24));
++  turn_put16(buf + pos, STUN_ATTR_TYPE_MESSAGE_INTEGRITY);
++  turn_put16(buf + pos + 2, 20);
++  utils_get_hmac_sha1((const char*)buf, (size_t)pos, (const char*)hash, sizeof(hash), buf + pos + 4);
++  pos += 24;
++  turn_put16(buf + 2, (uint16_t)(pos - 20 + 8));
++  turn_put16(buf + pos, STUN_ATTR_TYPE_FINGERPRINT);
++  turn_put16(buf + pos + 2, 4);
++  stun_calculate_fingerprint((char*)buf, (size_t)pos, &fingerprint);
++  memcpy(buf + pos + 4, &fingerprint, 4);
++  return pos + 8;
++}
++
++/* request and wait for the response with its transaction ID (gathering only: nothing else is expected) */
++static int turn_transact(Agent* agent, const uint8_t* req, int req_len, uint8_t* resp, int cap) {
++  int attempt;
++  for (attempt = 0; attempt < TURN_TRIES; attempt++) {
++    if (agent_socket_send(agent, &agent->turn.server, req, req_len) < 0) {
++      return -1;
++    }
++    uint32_t start = ports_get_epoch_time();
++    while ((uint32_t)(ports_get_epoch_time() - start) < TURN_WAIT_MS) {
++      int ret = agent_socket_recv(agent, NULL, resp, cap);
++      if (ret >= 20 && memcmp(resp + 8, req + 8, 12) == 0) {
++        return ret;
++      }
++    }
++  }
++  return -1;
++}
++
++static int agent_turn_send(Agent* agent, const Address* peer, const uint8_t* data, int len, uint8_t* buf, int cap) {
++  int pos = turn_header(buf, TURN_METHOD_SEND | STUN_CLASS_INDICATION);
++  pos = turn_xor_addr(buf, pos, cap, TURN_ATTR_XOR_PEER_ADDRESS, peer);
++  pos = turn_attr(buf, pos, cap, TURN_ATTR_DATA, data, (uint16_t)len);
++  if (pos < 0) {
++    LOGW("TURN: %d-byte packet does not fit a Send indication", len);
++    return -1;
++  }
++  return agent_socket_send(agent, &agent->turn.server, buf, pos) < 0 ? -1 : len;
++}
++
++/* a datagram to the peer, through the relay when via_relay */
++static int agent_send_to(Agent* agent, int via_relay, Address* addr, const uint8_t* buf, int len) {
++  if (via_relay && agent->turn.active) {
++    uint8_t control[TURN_CONTROL_BUF];
++    return agent_turn_send(agent, addr, buf, len, control, sizeof(control));
++  }
++  return agent_socket_send(agent, addr, buf, len);
++}
++
++static void agent_turn_refresh(Agent* agent, uint32_t lifetime_s) {
++  uint8_t req[TURN_CONTROL_BUF];
++  uint32_t lifetime = htonl(lifetime_s);
++  int pos = turn_header(req, TURN_METHOD_REFRESH);
++  pos = turn_attr(req, pos, sizeof(req), STUN_ATTR_TYPE_LIFETIME, &lifetime, 4);
++  pos = turn_auth(agent, req, pos, sizeof(req));
++  if (pos > 0) {
++    agent_socket_send(agent, &agent->turn.server, req, pos);
++  }
++  agent->turn.refresh_time = ports_get_epoch_time();
++}
++
++/* a private, loopback, link-local or shared (CGN) IPv4 address: TURN servers refuse to relay to them (403) */
++static int turn_private_ip(const Address* a) {
++  const uint8_t* b = (const uint8_t*)&a->sin.sin_addr.s_addr; /* network order */
++  return b[0] == 10 || b[0] == 127 || b[0] == 0 || (b[0] == 172 && (b[1] & 0xF0) == 16) ||
++         (b[0] == 192 && b[1] == 168) || (b[0] == 169 && b[1] == 254) || (b[0] == 100 && (b[1] & 0xC0) == 64);
++}
++
++/* CreatePermission, one request per public IPv4 address of the remote candidates: a server refuses a whole request
++ * (403) when one of its addresses is not allowed */
++static void agent_turn_permissions(Agent* agent) {
++  uint8_t req[TURN_CONTROL_BUF];
++  int count = 0;
++  int i, j;
++  for (i = 0; i < agent->remote_candidates_count; i++) {
++    Address* a = &agent->remote_candidates[i].addr;
++    if (a->family != AF_INET || turn_private_ip(a)) {
++      continue;
++    }
++    for (j = 0; j < i; j++) {
++      if (agent->remote_candidates[j].addr.family == AF_INET &&
++          agent->remote_candidates[j].addr.sin.sin_addr.s_addr == a->sin.sin_addr.s_addr) {
++        break;
++      }
++    }
++    if (j < i) {
++      continue;
++    }
++    int pos = turn_header(req, TURN_METHOD_CREATE_PERMISSION);
++    pos = turn_xor_addr(req, pos, sizeof(req), TURN_ATTR_XOR_PEER_ADDRESS, a);
++    pos = turn_auth(agent, req, pos, sizeof(req));
++    if (pos > 0) {
++      agent_socket_send(agent, &agent->turn.server, req, pos);
++      count++;
++    }
++  }
++  agent->turn.permission_dirty = 0;
++  agent->turn.permission_time = ports_get_epoch_time();
++  if (count > 0) {
++    LOGI("TURN: CreatePermission for %d peer address(es)", count);
++  }
++}
++
++static void agent_turn_tick(Agent* agent) {
++  AgentTurn* t = &agent->turn;
++  uint32_t now;
++  if (!t->active) {
++    return;
++  }
++  now = ports_get_epoch_time();
++  if (t->permission_dirty ||
++      (t->permission_time != 0 && (uint32_t)(now - t->permission_time) >= TURN_PERMISSION_REFRESH_MS)) {
++    agent_turn_permissions(agent);
++  }
++  if ((uint32_t)(now - t->refresh_time) >= t->lifetime_s * 500U) {
++    agent_turn_refresh(agent, TURN_LIFETIME_S);
++  }
++}
++
++/* a datagram from the TURN server: a Data indication gives the peer's datagram (moved to buf, addr = the peer,
++ * returns its size); responses to Refresh and CreatePermission are handled here (returns 0) */
++static int agent_turn_unwrap(Agent* agent, uint8_t* buf, int len, Address* addr) {
++  AgentTurn* t = &agent->turn;
++  uint16_t peer_len = 0;
++  uint16_t data_len = 0;
++  uint16_t type;
++  if (len < 20 || stun_probe(buf, (size_t)len) != 0) {
++    return 0; /* ChannelData: no channel is bound */
++  }
++  type = turn_get16(buf);
++  if (type == (TURN_METHOD_DATA | STUN_CLASS_INDICATION)) {
++    const uint8_t* peer = turn_find(buf, len, TURN_ATTR_XOR_PEER_ADDRESS, &peer_len);
++    const uint8_t* data = turn_find(buf, len, TURN_ATTR_DATA, &data_len);
++    if (peer == NULL || data == NULL || turn_read_xor_addr(peer, peer_len, addr) != 0) {
++      return 0;
++    }
++    memmove(buf, data, data_len);
++    return data_len;
++  }
++  uint16_t method = type & 0x3EEF;
++  if ((type & 0x0110) == STUN_CLASS_ERROR) {
++    int code = turn_error_code(buf, len);
++    if (code == 438) { /* stale nonce: the next request takes the new one */
++      turn_copy_text(t->nonce, sizeof(t->nonce), buf, len, STUN_ATTR_TYPE_NONCE);
++      turn_copy_text(t->realm, sizeof(t->realm), buf, len, STUN_ATTR_TYPE_REALM);
++      if (method == TURN_METHOD_CREATE_PERMISSION) {
++        t->permission_dirty = 1;
++      } else if (method == TURN_METHOD_REFRESH) {
++        t->refresh_time = ports_get_epoch_time() - t->lifetime_s * 500U;
++      }
++    } else {
++      LOGW("TURN: request 0x%03x refused, error %d", method, code);
++    }
++  } else if ((type & 0x0110) == STUN_CLASS_RESPONSE && method == TURN_METHOD_CREATE_PERMISSION &&
++             !t->permissions_ok) {
++    t->permissions_ok = 1;
++    LOGI("TURN: permissions installed");
++  }
++  return 0;
++}
++
++/* Allocate (401 -> REALM/NONCE -> authenticated Allocate); adds the relayed candidate and the server-reflexive one
++ * the server sees (when it is not a host address) */
++static int agent_turn_allocate(Agent* agent, Address* server, const char* username, const char* credential) {
++  AgentTurn* t = &agent->turn;
++  uint8_t req[TURN_CONTROL_BUF];
++  uint8_t resp[TURN_CONTROL_BUF];
++  const uint8_t transport[4] = {17, 0, 0, 0}; /* UDP */
++  uint32_t lifetime = htonl(TURN_LIFETIME_S);
++  uint16_t l = 0;
++  const uint8_t* v;
++  char text[ADDRSTRLEN];
++  int ret, pos, i;
++
++  if (t->active || username == NULL || credential == NULL ||
++      agent->local_candidates_count + 2 > AGENT_MAX_CANDIDATES) {
++    return -1;
++  }
++  memset(t, 0, sizeof(*t));
++  memcpy(&t->server, server, sizeof(Address));
++  snprintf(t->username, sizeof(t->username), "%s", username);
++  snprintf(t->password, sizeof(t->password), "%s", credential);
++  pos = turn_header(req, TURN_METHOD_ALLOCATE);
++  pos = turn_attr(req, pos, sizeof(req), STUN_ATTR_TYPE_REQUESTED_TRANSPORT, transport, 4);
++  ret = turn_transact(agent, req, pos, resp, sizeof(resp));
++  if (ret > 0 && (turn_get16(resp) & 0x0110) == STUN_CLASS_ERROR && turn_error_code(resp, ret) == 401) {
++    turn_copy_text(t->realm, sizeof(t->realm), resp, ret, STUN_ATTR_TYPE_REALM);
++    turn_copy_text(t->nonce, sizeof(t->nonce), resp, ret, STUN_ATTR_TYPE_NONCE);
++    LOGI("TURN: realm \"%s\", nonce %u bytes, user \"%s\" (%u-byte password)", t->realm, (unsigned)strlen(t->nonce),
++         t->username, (unsigned)strlen(t->password));
++    pos = turn_header(req, TURN_METHOD_ALLOCATE);
++    pos = turn_attr(req, pos, sizeof(req), STUN_ATTR_TYPE_REQUESTED_TRANSPORT, transport, 4);
++    pos = turn_attr(req, pos, sizeof(req), STUN_ATTR_TYPE_LIFETIME, &lifetime, 4);
++    pos = turn_auth(agent, req, pos, sizeof(req));
++    ret = pos > 0 ? turn_transact(agent, req, pos, resp, sizeof(resp)) : -1;
++  }
++  if (ret <= 0) {
++    LOGW("TURN: no answer to Allocate");
++    memset(t, 0, sizeof(*t));
++    return -1;
++  }
++  if ((turn_get16(resp) & 0x0110) != STUN_CLASS_RESPONSE ||
++      (v = turn_find(resp, ret, STUN_ATTR_TYPE_XOR_RELAYED_ADDRESS, &l)) == NULL ||
++      turn_read_xor_addr(v, l, &t->relayed) != 0) {
++    {
++      char reason[64] = "";
++      uint16_t rl = 0;
++      const uint8_t* rv = turn_find(resp, ret, TURN_ATTR_ERROR_CODE, &rl);
++      if (rv != NULL && rl > 4) {
++        size_t n = (size_t)(rl - 4) < sizeof(reason) - 1 ? (size_t)(rl - 4) : sizeof(reason) - 1;
++        memcpy(reason, rv + 4, n);
++        reason[n] = '\0';
++      }
++      LOGW("TURN: Allocate refused, error %d \"%s\" (response type 0x%04x, %d bytes)", turn_error_code(resp, ret), reason,
++           turn_get16(resp), ret);
++    }
++    memset(t, 0, sizeof(*t));
++    return -1;
++  }
++  t->lifetime_s = TURN_LIFETIME_S;
++  if ((v = turn_find(resp, ret, STUN_ATTR_TYPE_LIFETIME, &l)) != NULL && l == 4) {
++    uint32_t value;
++    memcpy(&value, v, 4);
++    if (ntohl(value) >= 60U) {
++      t->lifetime_s = ntohl(value);
++    }
++  }
++  if ((v = turn_find(resp, ret, STUN_ATTR_TYPE_XOR_MAPPED_ADDRESS, &l)) == NULL ||
++      turn_read_xor_addr(v, l, &t->mapped) != 0) {
++    memcpy(&t->mapped, &agent->local_candidates[0].addr, sizeof(Address));
++  }
++  t->active = 1;
++  t->refresh_time = ports_get_epoch_time();
++
++  for (i = 0; i < agent->local_candidates_count; i++) {
++    if (addr_equal(&agent->local_candidates[i].addr, &t->mapped)) {
++      break;
++    }
++  }
++  if (i == agent->local_candidates_count) { /* the server sees us behind a NAT */
++    IceCandidate* srflx = agent->local_candidates + agent->local_candidates_count;
++    ice_candidate_create(srflx, agent->local_candidates_count, ICE_CANDIDATE_TYPE_SRFLX, &t->mapped);
++    memcpy(&srflx->raddr, &agent->local_candidates[0].addr, sizeof(Address));
++    agent->local_candidates_count++;
++  }
++  IceCandidate* relay = agent->local_candidates + agent->local_candidates_count;
++  ice_candidate_create(relay, agent->local_candidates_count, ICE_CANDIDATE_TYPE_RELAY, &t->relayed);
++  memcpy(&relay->raddr, &t->mapped, sizeof(Address));
++  agent->local_candidates_count++;
++
++  addr_to_string(&t->relayed, text, sizeof(text));
++  LOGI("TURN: relayed address %s:%d, lifetime %u s", text, t->relayed.port, (unsigned)t->lifetime_s);
++  return 0;
++}
++#else
++static int agent_send_to(Agent* agent, int via_relay, Address* addr, const uint8_t* buf, int len) {
++  (void)via_relay;
++  return agent_socket_send(agent, addr, buf, len);
++}
++#endif
++
+ static int agent_create_host_addr(Agent* agent) {
+   int i, j;
+   const char* iface_prefx[] = {CONFIG_IFACE_PREFIX};
+@@ -310,7 +729,12 @@ void agent_gather_candidate(Agent* agent, const char* urls, const char* username
+         /* Neon: a relayed candidate would need CreatePermission and Send/ChannelData for every datagram, which this
+          * agent does not do: ask the TURN server (which is a STUN server too) for the server-reflexive address
+          * only. With it the peer's TURN client permits this address, so its relayed candidate is reachable. */
+-#if CONFIG_ICE_TURN_RELAY
++#if CONFIG_ICE_TURN_CLIENT
++        /* Neon: a relayed candidate from the first server that allocates; the others give the srflx address */
++        if (agent->turn.active || agent_turn_allocate(agent, &resolved_addr, username, credential) != 0) {
++          agent_create_stun_addr(agent, &resolved_addr);
++        }
++#elif CONFIG_ICE_TURN_RELAY
+         LOGD("Create turn addr");
+         agent_create_turn_addr(agent, &resolved_addr, username, credential);
+ #else
+@@ -341,6 +765,12 @@ void agent_get_local_description(Agent* agent, char* description, int length) {
+ }
+ 
+ int agent_send(Agent* agent, const uint8_t* buf, int len) {
++#if CONFIG_ICE_TURN_CLIENT
++  if (agent->nominated_pair->local->type == ICE_CANDIDATE_TYPE_RELAY && agent->turn.active) {
++    return agent_turn_send(agent, &agent->nominated_pair->remote->addr, buf, len, agent->turn.buf,
++                           sizeof(agent->turn.buf));
++  }
++#endif
+   return agent_socket_send(agent, &agent->nominated_pair->remote->addr, buf, len);
+ }
+ 
+@@ -389,7 +819,7 @@ static int agent_send_check(Agent* agent, IceCandidatePair* pair) {
+   agent_create_binding_request(agent, &msg);
+   memcpy(pair->transaction_id, ((StunHeader*)msg.buf)->transaction_id, sizeof(pair->transaction_id));
+   pair->conncheck++;
+-  return agent_socket_send(agent, &pair->remote->addr, msg.buf, msg.size);
++  return agent_send_to(agent, pair->local->type == ICE_CANDIDATE_TYPE_RELAY, &pair->remote->addr, msg.buf, msg.size);
+ }
+ 
+ int agent_send_binding_request(Agent* agent) {
+@@ -408,7 +838,8 @@ int agent_send_binding_request(Agent* agent) {
+   memcpy(agent->binding_request_transaction_id, header->transaction_id,
+          sizeof(agent->binding_request_transaction_id));
+   agent->binding_request_pending = 1;
+-  ret = agent_socket_send(agent, &agent->nominated_pair->remote->addr, msg.buf, msg.size);
++  ret = agent_send_to(agent, agent->nominated_pair->local->type == ICE_CANDIDATE_TYPE_RELAY,
++                      &agent->nominated_pair->remote->addr, msg.buf, msg.size);
+   return ret;
+ }
+ 
+@@ -422,7 +853,11 @@ void agent_process_stun_request(Agent* agent, StunMessage* stun_msg, Address* ad
+         header = (StunHeader*)stun_msg->buf;
+         memcpy(agent->transaction_id, header->transaction_id, sizeof(header->transaction_id));
+         agent_create_binding_response(agent, &msg, addr);
++#if CONFIG_ICE_TURN_CLIENT
++        agent_send_to(agent, agent->turn.rx_via_relay, addr, msg.buf, msg.size);
++#else
+         agent_socket_send(agent, addr, msg.buf, msg.size);
++#endif
+         /* Neon: a check from an address that is not a remote candidate (the peer behind a NAT): learn it as a
+          * peer-reflexive candidate and check it too (RFC 8445 7.3.1.3). */
+         if (agent->selected_pair == NULL && addr->family == AF_INET && agent->remote_upwd[0] != '\0') {
+@@ -436,8 +871,14 @@ void agent_process_stun_request(Agent* agent, StunMessage* stun_msg, Address* ad
+             IceCandidate* remote = &agent->remote_candidates[agent->remote_candidates_count++];
+             memset(remote, 0, sizeof(*remote));
+             ice_candidate_create(remote, 1000 + agent->prflx_count++, ICE_CANDIDATE_TYPE_PRFLX, addr);
++#if CONFIG_ICE_TURN_CLIENT
++            const IceCandidateType local_type =
++                agent->turn.rx_via_relay ? ICE_CANDIDATE_TYPE_RELAY : ICE_CANDIDATE_TYPE_HOST;
++#else
++            const IceCandidateType local_type = ICE_CANDIDATE_TYPE_HOST;
++#endif
+             for (i = 0; i < agent->local_candidates_count; i++) {
+-              if (agent->local_candidates[i].type == ICE_CANDIDATE_TYPE_HOST &&
++              if (agent->local_candidates[i].type == local_type &&
+                   agent->local_candidates[i].addr.family == AF_INET) {
+                 IceCandidatePair* pair = &agent->candidate_pairs[agent->candidate_pairs_num++];
+                 memset(pair, 0, sizeof(*pair));
+@@ -506,7 +947,21 @@ int agent_recv(Agent* agent, uint8_t* buf, int len) {
+   int ret = -1;
+   StunMessage stun_msg;
+   Address addr;
++#if CONFIG_ICE_TURN_CLIENT
++  agent_turn_tick(agent);
++  agent->turn.rx_via_relay = 0;
++  ret = agent_socket_recv(agent, &addr, buf, len);
++  if (ret > 0 && agent->turn.active && addr_equal(&addr, &agent->turn.server)) {
++    ret = agent_turn_unwrap(agent, buf, ret, &addr);
++    if (ret <= 0) {
++      return 0;
++    }
++    agent->turn.rx_via_relay = 1;
++  }
++  if (ret > 0 && stun_probe(buf, (size_t)ret) == 0) {
++#else
+   if ((ret = agent_socket_recv(agent, &addr, buf, len)) > 0 && stun_probe(buf, len) == 0) {
++#endif
+     /* Neon: the datagram comes from the network: it must fit the STUN message buffer. */
+     if ((size_t)ret > sizeof(stun_msg.buf)) {
+       return 0;
+@@ -614,9 +1069,22 @@ void agent_update_candidate_pairs(Agent* agent) {
+   agent->candidate_pairs_num = 0;
+   agent->next_check_pair = 0;
+   for (i = 0; i < agent->local_candidates_count; i++) {
++#if CONFIG_ICE_TURN_CLIENT
++    /* Neon: a relayed candidate sends through the TURN server: its pairs are checks of their own */
++    if (agent->local_candidates[i].type != ICE_CANDIDATE_TYPE_HOST &&
++        agent->local_candidates[i].type != ICE_CANDIDATE_TYPE_RELAY) {
++      continue;
++    }
++#if CONFIG_ICE_RELAY_ONLY
++    if (agent->local_candidates[i].type != ICE_CANDIDATE_TYPE_RELAY) {
++      continue;
++    }
++#endif
++#else
+     if (agent->local_candidates[i].type != ICE_CANDIDATE_TYPE_HOST) {
+       continue;
+     }
++#endif
+     for (j = 0; j < agent->remote_candidates_count && agent->candidate_pairs_num < AGENT_MAX_CANDIDATE_PAIRS; j++) {
+       if (agent->local_candidates[i].addr.family == agent->remote_candidates[j].addr.family) {
+         IceCandidatePair* pair = &agent->candidate_pairs[agent->candidate_pairs_num];
+@@ -636,6 +1104,11 @@ void agent_update_candidate_pairs(Agent* agent) {
+     }
+   }
+ 
++#if CONFIG_ICE_TURN_CLIENT
++  if (agent->turn.active && agent->remote_candidates_count > 0) {
++    agent->turn.permission_dirty = 1; /* sent by the next agent_recv() */
++  }
++#endif
+   if (candidate_pairs_num != agent->candidate_pairs_num) {
+     LOGI("candidate pairs num %d:", agent->candidate_pairs_num);
+     for (i = 0; i < agent->candidate_pairs_num; i++) {
+diff --git a/src/agent.h b/src/agent.h
+index 3ac8506..67c40a3 100644
+--- a/src/agent.h
++++ b/src/agent.h
+@@ -50,6 +50,28 @@ typedef enum AgentMode {
+ 
+ typedef struct Agent Agent;
+ 
++#if CONFIG_ICE_TURN_CLIENT
++/* Neon: state of the agent's TURN allocation */
++#define AGENT_TURN_BUF_SIZE (CONFIG_MTU + 160)
++typedef struct AgentTurn {
++  int active;
++  Address server;
++  char username[64];
++  char password[64];
++  char realm[128];
++  char nonce[128];
++  Address relayed;
++  Address mapped;
++  uint32_t lifetime_s;
++  uint32_t refresh_time;
++  uint32_t permission_time;
++  int permission_dirty;
++  int permissions_ok;
++  int rx_via_relay; /* the datagram being processed came in a Data indication */
++  uint8_t buf[AGENT_TURN_BUF_SIZE]; /* Send indications of agent_send() */
++} AgentTurn;
++#endif
++
+ struct Agent {
+   char remote_ufrag[ICE_UFRAG_LENGTH + 1];
+   char remote_upwd[ICE_UPWD_LENGTH + 1];
+@@ -84,6 +106,9 @@ struct Agent {
+   int next_check_pair;
+   uint32_t last_check_time;
+   int prflx_count;
++#if CONFIG_ICE_TURN_CLIENT
++  AgentTurn turn;
++#endif
+ };
+ 
+ void agent_gather_candidate(Agent* agent, const char* urls, const char* username, const char* credential);
+diff --git a/src/config.h b/src/config.h
+index 0285bff..250cb69 100644
+--- a/src/config.h
++++ b/src/config.h
+@@ -59,6 +59,17 @@
+ #define CONFIG_ICE_RX_LOG 0
+ #endif
+ 
++/* Neon: TURN client (RFC 8656, UDP): one allocation per agent on the first turn: server, a relayed local candidate,
++ * CreatePermission for the remote candidates, Send/Data indications, Refresh. 0: a TURN server only gives the
++ * server-reflexive address. CONFIG_ICE_RELAY_ONLY (debugging): only relayed pairs are checked. */
++#ifndef CONFIG_ICE_TURN_CLIENT
++#define CONFIG_ICE_TURN_CLIENT 0
++#endif
++
++#ifndef CONFIG_ICE_RELAY_ONLY
++#define CONFIG_ICE_RELAY_ONLY 0
++#endif
++
+ #ifndef CONFIG_USE_USRSCTP
+ #define CONFIG_USE_USRSCTP 1
+ #endif
+-- 
+2.52.0
+

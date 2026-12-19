@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Sat, 19 Dec 2026 11:55:31 +0700
+Subject: [PATCH] Neon: offer a=setup:actpass, the DTLS server role kept for an
+ active answer
+
+libpeer wrote a=setup:passive into its offers. RFC 8842 5.2 requires actpass in an offer and libwebrtc (Chrome,
+the iOS/Android WebRTC SDK) refuses to answer such an offer ("Offerer must use actpass value for setup
+attribute"), so a phone App never answered. The offer now says actpass; the answerer picks active (libwebrtc,
+browsers, pion), which keeps this end the DTLS server it was set up as. An answer with passive is logged: it
+would need this end as the DTLS client.
+---
+ src/peer_connection.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/src/peer_connection.c b/src/peer_connection.c
+index c547da5..97e2072 100644
+--- a/src/peer_connection.c
++++ b/src/peer_connection.c
+@@ -494,6 +494,11 @@ void peer_connection_set_remote_description(PeerConnection* pc, const char* sdp,
+     return;
+   }
+ 
++  /* Neon: this end offered actpass as the DTLS server; an answer with passive wants it to be the client. */
++  if (type == SDP_TYPE_ANSWER && role == DTLS_SRTP_ROLE_CLIENT && pc->role == DTLS_SRTP_ROLE_SERVER) {
++    LOGE("answer asks for a=setup:passive: this end can only be the DTLS server (active answer)");
++  }
++
+   agent_set_remote_description(&pc->agent, (char*)sdp);
+   agent_update_candidate_pairs(&pc->agent);
+   if (pc->state == PEER_CONNECTION_NEW) {
+@@ -556,7 +561,11 @@ static const char* peer_connection_create_sdp(PeerConnection* pc, SdpType sdp_ty
+   sdp_append(pc->sdp, "a=ice-ufrag:%s", pc->agent.local_ufrag);
+   sdp_append(pc->sdp, "a=ice-pwd:%s", pc->agent.local_upwd);
+   sdp_append(pc->sdp, "a=fingerprint:sha-256 %s", pc->dtls_srtp.local_fingerprint);
+-  sdp_append(pc->sdp, peer_connection_dtls_role_setup_value(pc->role));
++  /* Neon: an offer carries actpass (RFC 8842 5.2; libwebrtc refuses to answer "Offerer must use actpass"). The
++   * answerer picks active (browsers, libwebrtc, pion), which keeps this end the DTLS server it was set up as. */
++  sdp_append(pc->sdp, (sdp_type == SDP_TYPE_OFFER && pc->role == DTLS_SRTP_ROLE_SERVER)
++                          ? "a=setup:actpass"
++                          : peer_connection_dtls_role_setup_value(pc->role));
+ 
+   if (sdp_video) {
+     switch (pc->config.video_codec) {
+-- 
+2.52.0
+

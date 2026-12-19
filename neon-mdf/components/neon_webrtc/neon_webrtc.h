@@ -180,6 +180,16 @@ neon_status_t neon_webrtc_peer_create(neon_webrtc_t **session, const neon_webrtc
  * @note Call from the task that creates the sessions (not thread-safe), before or between sessions.
  */
 neon_status_t neon_webrtc_prepare_identity(void);
+
+/**
+ * @brief Try an allocation on a TURN server (CONFIG_NEON_MDF_WEBRTC_TURN_CLIENT): a throwaway ICE agent gathers the
+ *        host candidate and Allocates (long-term credentials), then deallocates. Blocks up to ~3 s.
+ * @param[in] server turn:host:port with username and credential.
+ * @param[out] relayed "a.b.c.d:port" of the relayed address on success (may be NULL).
+ * @param[in] relayed_size Size of relayed.
+ * @return NEON_OK allocated, NEON_ERROR refused or no answer, NEON_NOT_SUPPORTED without the TURN client.
+ */
+neon_status_t neon_webrtc_turn_probe(const neon_webrtc_ice_server_t *server, char *relayed, uint32_t relayed_size);
 /**
  * @brief Peer mode: apply the peer's SDP answer (with its candidates); ICE and DTLS start in the session task.
  * @return NEON_OK, NEON_INVALID_PARAM or NEON_BUSY (an answer was applied already).

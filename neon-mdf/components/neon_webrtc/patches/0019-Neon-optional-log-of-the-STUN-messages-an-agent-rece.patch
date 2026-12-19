@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Sat, 19 Dec 2026 12:56:05 +0700
+Subject: [PATCH] Neon: optional log of the STUN messages an agent receives
+
+CONFIG_ICE_RX_LOG (default 0) logs the first N STUN messages received by agents: class, source address and whether
+a request passes the integrity check. Shows whether a viewer's checks (direct or through its TURN relay) reach the
+device at all.
+---
+ src/agent.c  | 17 +++++++++++++++++
+ src/config.h |  5 +++++
+ 2 files changed, 22 insertions(+)
+
+diff --git a/src/agent.c b/src/agent.c
+index 12f7c2c..ae38eb8 100644
+--- a/src/agent.c
++++ b/src/agent.c
+@@ -515,6 +515,23 @@ int agent_recv(Agent* agent, uint8_t* buf, int len) {
+     memcpy(stun_msg.buf, buf, ret);
+     stun_msg.size = ret;
+     stun_parse_msg_buf(&stun_msg);
++#if CONFIG_ICE_RX_LOG
++    /* Neon: the first STUN messages of every peer source (ICE debugging behind NATs and TURN) */
++    {
++      static uint32_t logged = 0;
++      if (logged < CONFIG_ICE_RX_LOG) {
++        char text[ADDRSTRLEN];
++        addr_to_string(&addr, text, sizeof(text));
++        LOGI("STUN %s from %s:%d (%d bytes)%s",
++             stun_msg.stunclass == STUN_CLASS_REQUEST ? "request" :
++             stun_msg.stunclass == STUN_CLASS_RESPONSE ? "response" : "error/indication",
++             text, addr.port, ret,
++             (stun_msg.stunclass == STUN_CLASS_REQUEST &&
++              stun_msg_is_valid(stun_msg.buf, stun_msg.size, agent->local_upwd) != 0) ? " INTEGRITY FAILED" : "");
++        logged++;
++      }
++    }
++#endif
+     switch (stun_msg.stunclass) {
+       case STUN_CLASS_REQUEST:
+         agent_process_stun_request(agent, &stun_msg, &addr);
+diff --git a/src/config.h b/src/config.h
+index 87c7fce..0285bff 100644
+--- a/src/config.h
++++ b/src/config.h
+@@ -54,6 +54,11 @@
+ #define CONFIG_H264_PAYLOAD_TYPE 96
+ #endif
+ 
++/* Neon: log the first CONFIG_ICE_RX_LOG STUN messages received by agents (source and integrity); 0: off. */
++#ifndef CONFIG_ICE_RX_LOG
++#define CONFIG_ICE_RX_LOG 0
++#endif
++
+ #ifndef CONFIG_USE_USRSCTP
+ #define CONFIG_USE_USRSCTP 1
+ #endif
+-- 
+2.52.0
+

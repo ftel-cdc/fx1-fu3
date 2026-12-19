@@ -23,6 +23,7 @@
 #include "lwip/sockets.h"
 #include "arch/cc.h"
 
+#include "agent.h"
 #include "dtls_srtp.h"
 #include "peer_connection.h"
 #include "sctp.h"
@@ -254,7 +255,11 @@ neon_status_t neon_webrtc_peer_create(neon_webrtc_t **session, const neon_webrtc
     PeerConfiguration pc_config;
     memset(&pc_config, 0, sizeof(pc_config));
     pc_config.video_codec = CODEC_H264;
+#if defined(CONFIG_NEON_MDF_WEBRTC_PEER_AUDIO_PCMA)
+    pc_config.audio_codec = CODEC_PCMA; /* offered for two-way-audio viewers; received audio is dropped */
+#else
     pc_config.audio_codec = CODEC_NONE;
+#endif
     pc_config.datachannel = config->datachannel ? DATA_CHANNEL_STRING : DATA_CHANNEL_NONE;
     pc_config.on_request_keyframe = webrtc_keyframe_cb;
     pc_config.user_data = s;
@@ -312,6 +317,41 @@ neon_status_t neon_webrtc_peer_create(neon_webrtc_t **session, const neon_webrtc
 
 neon_status_t neon_webrtc_prepare_identity(void) {
     return dtls_srtp_identity_create() == 0 ? NEON_OK : NEON_ERROR;
+}
+
+neon_status_t neon_webrtc_turn_probe(const neon_webrtc_ice_server_t *server, char *relayed, uint32_t relayed_size) {
+#if defined(CONFIG_NEON_MDF_WEBRTC_TURN_CLIENT)
+    if (server == NULL || server->url == NULL || strncmp(server->url, "turn:", 5) != 0 || server->username == NULL ||
+        server->credential == NULL) {
+        return NEON_INVALID_PARAM;
+    }
+    Agent *agent = (Agent *)pvPortMalloc(sizeof(Agent));
+    if (agent == NULL) {
+        return NEON_ERROR;
+    }
+    memset(agent, 0, sizeof(*agent));
+    neon_status_t status = NEON_ERROR;
+    if (agent_create(agent) == 0) {
+        agent_gather_candidate(agent, NULL, NULL, NULL);
+        agent_gather_candidate(agent, server->url, server->username, server->credential);
+        if (agent->turn.active) {
+            status = NEON_OK;
+            if (relayed != NULL && relayed_size > 0U) {
+                char ip[ADDRSTRLEN];
+                addr_to_string(&agent->turn.relayed, ip, sizeof(ip));
+                (void)snprintf(relayed, relayed_size, "%s:%u", ip, (unsigned)agent->turn.relayed.port);
+            }
+        }
+        agent_destroy(agent);
+    }
+    vPortFree(agent);
+    return status;
+#else
+    (void)server;
+    (void)relayed;
+    (void)relayed_size;
+    return NEON_NOT_SUPPORTED;
+#endif
 }
 
 neon_status_t neon_webrtc_peer_set_answer(neon_webrtc_t *session, const char *answer) {

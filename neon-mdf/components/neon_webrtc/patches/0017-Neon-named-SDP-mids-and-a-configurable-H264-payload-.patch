@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Sat, 19 Dec 2026 12:36:23 +0700
+Subject: [PATCH] Neon: named SDP mids and a configurable H264 payload type for
+ offers
+
+CONFIG_SDP_NAMED_MIDS (default 0): offers use a=mid:video/audio/data, a BUNDLE group in m-line order, msid-semantic
+WMS and SAVPF for audio, the layout IP cameras and browsers write; some viewer apps look their transceivers up by
+these mids. CONFIG_H264_PAYLOAD_TYPE (default 96) sets the H264 payload type of the offer and of the RTP encoder.
+The defaults keep libpeer's SDP unchanged.
+---
+ src/config.h | 11 +++++++++++
+ src/rtp.h    |  2 +-
+ src/sdp.c    | 56 +++++++++++++++++++++++++++++++++++++++++-----------
+ 3 files changed, 56 insertions(+), 13 deletions(-)
+
+diff --git a/src/config.h b/src/config.h
+index 080175a..87c7fce 100644
+--- a/src/config.h
++++ b/src/config.h
+@@ -43,6 +43,17 @@
+ #define CONFIG_ICE_TURN_RELAY 0
+ #endif
+ 
++/* Neon: SDP layout of offers. Named mids (a=mid:video/audio/data, BUNDLE in m-line order, msid-semantic WMS, audio
++ * over SAVPF) as IP cameras and browsers write them; 0 keeps libpeer's numeric mids. */
++#ifndef CONFIG_SDP_NAMED_MIDS
++#define CONFIG_SDP_NAMED_MIDS 0
++#endif
++
++/* Neon: RTP payload type of H264 in offers and the RTP encoder. */
++#ifndef CONFIG_H264_PAYLOAD_TYPE
++#define CONFIG_H264_PAYLOAD_TYPE 96
++#endif
++
+ #ifndef CONFIG_USE_USRSCTP
+ #define CONFIG_USE_USRSCTP 1
+ #endif
+diff --git a/src/rtp.h b/src/rtp.h
+index ab9314e..337ace5 100644
+--- a/src/rtp.h
++++ b/src/rtp.h
+@@ -20,7 +20,7 @@ typedef enum RtpPayloadType {
+   PT_PCMU = 0,
+   PT_PCMA = 8,
+   PT_G722 = 9,
+-  PT_H264 = 96,
++  PT_H264 = CONFIG_H264_PAYLOAD_TYPE, /* Neon: 96 by default */
+   PT_OPUS = 111
+ 
+ } RtpPayloadType;
+diff --git a/src/sdp.c b/src/sdp.c
+index 04336f0..b2ca47b 100644
+--- a/src/sdp.c
++++ b/src/sdp.c
+@@ -26,17 +26,30 @@ void sdp_reset(char* sdp) {
+   memset(sdp, 0, CONFIG_SDP_BUFFER_SIZE);
+ }
+ 
++#if CONFIG_SDP_NAMED_MIDS
++#define SDP_MID_DATACHANNEL "data"
++#define SDP_MID_VIDEO "video"
++#define SDP_MID_AUDIO "audio"
++#define SDP_AUDIO_PROTO "UDP/TLS/RTP/SAVPF"
++#else
++#define SDP_MID_DATACHANNEL "0"
++#define SDP_MID_VIDEO "1"
++#define SDP_MID_AUDIO "2"
++#define SDP_AUDIO_PROTO "UDP/TLS/RTP/SAVP"
++#endif
++
+ void sdp_append_h264(char* sdp) {
+-  sdp_append(sdp, "m=video 9 UDP/TLS/RTP/SAVPF 96");
++  const int pt = CONFIG_H264_PAYLOAD_TYPE;
++  sdp_append(sdp, "m=video 9 UDP/TLS/RTP/SAVPF %d", pt);
+   sdp_append(sdp, "c=IN IP4 0.0.0.0");
+-  sdp_append(sdp, "a=rtcp-fb:96 nack");
+-  sdp_append(sdp, "a=rtcp-fb:96 nack pli");
++  sdp_append(sdp, "a=rtcp-fb:%d nack", pt);
++  sdp_append(sdp, "a=rtcp-fb:%d nack pli", pt);
+   /* Neon: packetization-mode=1 (the encoder sends FU-A); matches MediaMTX's H264 entry exactly. */
+-  sdp_append(sdp, "a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f");
+-  sdp_append(sdp, "a=rtpmap:96 H264/90000");
++  sdp_append(sdp, "a=fmtp:%d level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f", pt);
++  sdp_append(sdp, "a=rtpmap:%d H264/90000", pt);
+   sdp_append(sdp, "a=ssrc:1 cname:webrtc-h264");
+   sdp_append(sdp, "a=sendrecv");
+-  sdp_append(sdp, "a=mid:1");
++  sdp_append(sdp, "a=mid:" SDP_MID_VIDEO);
+   sdp_append(sdp, "a=rtcp-mux");
+ }
+ 
+@@ -48,17 +61,17 @@ void sdp_append_vp8(char* sdp) {
+   sdp_append(sdp, "a=rtpmap:97 VP8/90000");
+   sdp_append(sdp, "a=ssrc:1 cname:webrtc-vp8");
+   sdp_append(sdp, "a=sendrecv");
+-  sdp_append(sdp, "a=mid:1");
++  sdp_append(sdp, "a=mid:" SDP_MID_VIDEO);
+   sdp_append(sdp, "a=rtcp-mux");
+ }
+ 
+ void sdp_append_pcma(char* sdp) {
+-  sdp_append(sdp, "m=audio 9 UDP/TLS/RTP/SAVP 8");
++  sdp_append(sdp, "m=audio 9 " SDP_AUDIO_PROTO " 8");
+   sdp_append(sdp, "c=IN IP4 0.0.0.0");
+   sdp_append(sdp, "a=rtpmap:8 PCMA/8000");
+   sdp_append(sdp, "a=ssrc:4 cname:webrtc-pcma");
+   sdp_append(sdp, "a=sendrecv");
+-  sdp_append(sdp, "a=mid:2");
++  sdp_append(sdp, "a=mid:" SDP_MID_AUDIO);
+   sdp_append(sdp, "a=rtcp-mux");
+ }
+ 
+@@ -68,7 +81,7 @@ void sdp_append_pcmu(char* sdp) {
+   sdp_append(sdp, "a=rtpmap:0 PCMU/8000");
+   sdp_append(sdp, "a=ssrc:5 cname:webrtc-pcmu");
+   sdp_append(sdp, "a=sendrecv");
+-  sdp_append(sdp, "a=mid:2");
++  sdp_append(sdp, "a=mid:" SDP_MID_AUDIO);
+   sdp_append(sdp, "a=rtcp-mux");
+ }
+ 
+@@ -78,14 +91,14 @@ void sdp_append_opus(char* sdp) {
+   sdp_append(sdp, "a=rtpmap:111 opus/48000/2");
+   sdp_append(sdp, "a=ssrc:6 cname:webrtc-opus");
+   sdp_append(sdp, "a=sendrecv");
+-  sdp_append(sdp, "a=mid:2");
++  sdp_append(sdp, "a=mid:" SDP_MID_AUDIO);
+   sdp_append(sdp, "a=rtcp-mux");
+ }
+ 
+ void sdp_append_datachannel(char* sdp) {
+   sdp_append(sdp, "m=application 50712 UDP/DTLS/SCTP webrtc-datachannel");
+   sdp_append(sdp, "c=IN IP4 0.0.0.0");
+-  sdp_append(sdp, "a=mid:0");
++  sdp_append(sdp, "a=mid:" SDP_MID_DATACHANNEL);
+   sdp_append(sdp, "a=sctp-port:5000");
+   sdp_append(sdp, "a=max-message-size:262144");
+ }
+@@ -96,7 +109,11 @@ void sdp_create(char* sdp, int b_video, int b_audio, int b_datachannel) {
+   sdp_append(sdp, "o=- 1495799811084970 1495799811084970 IN IP4 0.0.0.0");
+   sdp_append(sdp, "s=-");
+   sdp_append(sdp, "t=0 0");
++#if CONFIG_SDP_NAMED_MIDS
++  sdp_append(sdp, "a=msid-semantic: WMS");
++#else
+   sdp_append(sdp, "a=msid-semantic: iot");
++#endif
+ #if ICE_LITE
+   sdp_append(sdp, "a=ice-lite");
+ #endif
+@@ -104,6 +121,20 @@ void sdp_create(char* sdp, int b_video, int b_audio, int b_datachannel) {
+ 
+   strcat(bundle, "a=group:BUNDLE");
+ 
++#if CONFIG_SDP_NAMED_MIDS
++  /* Neon: m-line order of peer_connection_create_sdp(): video, audio, application */
++  if (b_video) {
++    strcat(bundle, " " SDP_MID_VIDEO);
++  }
++
++  if (b_audio) {
++    strcat(bundle, " " SDP_MID_AUDIO);
++  }
++
++  if (b_datachannel) {
++    strcat(bundle, " " SDP_MID_DATACHANNEL);
++  }
++#else
+   if (b_datachannel) {
+     strcat(bundle, " 0");
+   }
+@@ -115,6 +146,7 @@ void sdp_create(char* sdp, int b_video, int b_audio, int b_datachannel) {
+   if (b_audio) {
+     strcat(bundle, " 2");
+   }
++#endif
+ 
+   sdp_append(sdp, bundle);
+ }
+-- 
+2.52.0
+

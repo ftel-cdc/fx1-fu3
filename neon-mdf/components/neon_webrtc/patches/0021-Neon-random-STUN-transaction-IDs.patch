@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Sat, 19 Dec 2026 13:33:54 +0700
+Subject: [PATCH] Neon: random STUN transaction IDs
+
+stun_msg_create() wrote the same transaction ID into every message. With several candidate pairs a binding
+response then matched the first pair checked instead of the pair it answers, and that pair (for example a
+private address of the viewer) was selected: DTLS went nowhere.
+---
+ src/stun.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/src/stun.c b/src/stun.c
+index bc565eb..467709a 100644
+--- a/src/stun.c
++++ b/src/stun.c
+@@ -51,9 +51,11 @@ void stun_msg_create(StunMessage* msg, uint16_t type) {
+   header->type = htons(type);
+   header->length = 0;
+   header->magic_cookie = htonl(MAGIC_COOKIE);
+-  header->transaction_id[0] = htonl(CRC32_TABLE[1]);
+-  header->transaction_id[1] = htonl(CRC32_TABLE[2]);
+-  header->transaction_id[2] = htonl(CRC32_TABLE[3]);
++  /* Neon: a random transaction ID per message (upstream used three constants: with several candidate pairs a
++   * response matched the first pair checked, not the one it answers) */
++  header->transaction_id[0] = ((uint32_t)rand() << 16) ^ (uint32_t)rand();
++  header->transaction_id[1] = ((uint32_t)rand() << 16) ^ (uint32_t)rand();
++  header->transaction_id[2] = ((uint32_t)rand() << 16) ^ (uint32_t)rand();
+   msg->size = sizeof(StunHeader);
+ }
+ 
+-- 
+2.52.0
+

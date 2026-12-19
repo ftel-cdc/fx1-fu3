@@ -94,6 +94,10 @@ void neon_net_port_printf(const char *format, ...);
  * verification profile (mbedtls_x509_crt_profile_default) still rejects SHA-1 in the chain; no TLS
  * 1.2 suite of this configuration uses SHA-1. */
 #define MBEDTLS_SHA1_C
+#if defined(CONFIG_NEON_MDF_WEBRTC_TURN_CLIENT)
+/* TURN long-term credentials: key = MD5(username:realm:password) (RFC 8489 9.2.2, libpeer utils_get_md5()) */
+#define MBEDTLS_MD5_C
+#endif
 #define MBEDTLS_SHA224_C
 #define MBEDTLS_SHA256_C
 #define MBEDTLS_SHA384_C

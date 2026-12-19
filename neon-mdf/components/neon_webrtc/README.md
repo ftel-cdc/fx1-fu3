@@ -61,10 +61,22 @@ neon_webrtc_stop(s);
 - `CONFIG_NEON_MDF_WEBRTC_DATACHANNEL` (default n) builds libpeer's internal SCTP (otherwise
   `port/neon_webrtc_sctp_stubs.c` and `peer_create()` with `datachannel` returns `NEON_NOT_SUPPORTED`): about 5 KiB of
   code; each PeerConnection carries the retransmission and reassembly buffers (about 11 KiB).
-- STUN/TURN servers: `stun:` gives the server-reflexive candidate; `turn:` too (the TURN server answers the binding
-  request), without an allocation: this agent has no CreatePermission/ChannelData path, so its own relayed candidate
-  would be useless. A viewer's relayed candidate works once its TURN server permits our public address, which the
-  server-reflexive candidate in the offer gives it.
+- STUN/TURN servers: `stun:` gives the server-reflexive candidate. `turn:` without
+  `CONFIG_NEON_MDF_WEBRTC_TURN_CLIENT` too (the TURN server answers the binding request): a viewer's relayed candidate
+  then works once its TURN server permits our public address. With `CONFIG_NEON_MDF_WEBRTC_TURN_CLIENT` (patch 0020)
+  the first `turn:` server that answers gives an allocation: a relayed candidate in the offer, CreatePermission for the
+  viewer's public candidate addresses (one request each: a server refuses a whole request with 403 when one address,
+  e.g. a private one, is not allowed), Send/Data indications for the checks, DTLS, SRTP and SCTP of the relayed
+  pairs, Refresh at half the lifetime, deallocation when the session ends. Needed where the TURN server sees the
+  device at a private address (a LAN routed to it without NAT) or behind a symmetric NAT. Long-term credentials need
+  MD5: `neon_tls_mbedtls_config.h` enables `MBEDTLS_MD5_C` with this option (without it the key was not computed and
+  the server answered 401). `neon_webrtc_turn_probe()` tries one allocation (a self-test at start-up).
+- Offer layout for viewer apps written against IP cameras: `CONFIG_NEON_MDF_WEBRTC_SDP_NAMED_MIDS` (mids
+  `video`/`audio`/`data`, patch 0017), `CONFIG_NEON_MDF_WEBRTC_H264_PT` (payload type, default 96),
+  `CONFIG_NEON_MDF_WEBRTC_PEER_AUDIO_PCMA` (an m=audio PCMA/8000 sendrecv line; received audio is dropped). Offers
+  carry `a=setup:actpass` (patch 0016: libwebrtc does not answer an offer with `passive`).
+- `CONFIG_NEON_MDF_WEBRTC_ICE_RX_LOG` (default 0): the first N STUN messages the agents receive, with their source
+  (patch 0019).
 
 ## What runs where
 
@@ -119,7 +131,14 @@ the connection; 0015 (`CONFIG_NEON_MDF_WEBRTC_SHARED_IDENTITY`, default n) one D
 certificate) made once (`neon_webrtc_prepare_identity()`) and loaded by every session instead of an ECC key generation
 and a signature per session.
 
-Not built: usrsctp, audio, mDNS candidates, relayed candidates of our own (TURN Allocate), trickle ICE, libpeer's
+Patches 0016..0021 (2026-12-19, found against a phone app (libwebrtc) through a public broker and TURN servers): 0016
+offers `a=setup:actpass`; 0017 named mids and the H264 payload type; 0018 `addr_equal()` compares family, address and
+port (upstream returned 1: every server-reflexive candidate was dropped as a host one, no peer-reflexive candidate was
+ever learned); 0019 optional log of received STUN messages; 0020 TURN client (above); 0021 random STUN transaction IDs
+(upstream wrote three constants: with several pairs a response matched the first pair checked, which was then
+selected).
+
+Not built: usrsctp, audio sending, mDNS candidates, TURN over TCP/TLS and ChannelData, trickle ICE, libpeer's
 MQTT/HTTP signaling client.
 
 Peer mode and data channels were checked on Linux against pion (the App simulator of an application outside this
