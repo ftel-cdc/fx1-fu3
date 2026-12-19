@@ -30,6 +30,10 @@ set(_neon_tls_sources
 if(NOT CONFIG_NEON_MDF_NET_NO_SYS)
   list(APPEND _neon_tls_sources src/neon_tls.c)
 endif()
+# ECDHE key pairs made ahead (MBEDTLS_ECDH_GEN_PUBLIC_ALT, neon_tls_ecdhe_refill()).
+if(CONFIG_NEON_MDF_TLS_ECDHE_POOL)
+  list(APPEND _neon_tls_sources src/neon_tls_ecdhe.c)
+endif()
 # FX1 crypto engines behind the "Neon:" hooks of mbedTLS (port/include/neon_tls_hw.h). Always built: the
 # altcp ciphersuite helpers are in it; without CONFIG_NEON_MDF_TLS_HW_CRYPTO every hook says "not handled".
 list(APPEND _neon_tls_sources port/neon_tls_hw.c)

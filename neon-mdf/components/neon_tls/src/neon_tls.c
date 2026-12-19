@@ -596,3 +596,18 @@ static int tls_bio_recv(void *context, unsigned char *buffer, size_t size_bytes,
     }
     return MBEDTLS_ERR_NET_RECV_FAILED;
 }
+
+#if !defined(CONFIG_NEON_MDF_TLS_ECDHE_POOL)
+neon_status_t neon_tls_ecdhe_refill(void) {
+    return NEON_NOT_SUPPORTED;
+}
+
+void neon_tls_ecdhe_get_stats(uint32_t *hits, uint32_t *misses) {
+    if (hits != NULL) {
+        *hits = 0U;
+    }
+    if (misses != NULL) {
+        *misses = 0U;
+    }
+}
+#endif

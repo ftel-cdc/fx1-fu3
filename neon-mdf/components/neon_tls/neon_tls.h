@@ -176,6 +176,21 @@ neon_status_t neon_tls_get_error(const neon_tls_handle_t *handle, neon_tls_error
  */
 neon_status_t neon_tls_deinit(neon_tls_handle_t *handle);
 
+/**
+ * @brief Make the missing ECDHE key pairs of the pool (CONFIG_NEON_MDF_TLS_ECDHE_POOL): one X25519 and one P-256.
+ * @details Blocks for one scalar multiplication per missing pair (about 1.5 s each on the FX1 FPGA); returns at once
+ *          when the pool is full. Call it from a low-priority task; mbedtls_ecdh_gen_public() takes the pairs.
+ * @return NEON_OK, NEON_ERROR (no entropy or arithmetic failure), NEON_NOT_SUPPORTED without the option.
+ */
+neon_status_t neon_tls_ecdhe_refill(void);
+
+/**
+ * @brief Pool counters: handshakes that took a ready pair, and those that computed one on the spot.
+ * @param[out] hits Pairs taken from the pool (may be NULL).
+ * @param[out] misses Pairs computed in the handshake (may be NULL).
+ */
+void neon_tls_ecdhe_get_stats(uint32_t *hits, uint32_t *misses);
+
 #ifdef __cplusplus
 }
 #endif

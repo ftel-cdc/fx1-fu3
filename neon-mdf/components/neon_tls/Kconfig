@@ -46,6 +46,16 @@ config NEON_MDF_TLS_DTLS_SRTP
         NEON_MDF_TLS_HW_AES_GCM every packet runs on the FX1 AES-GCM engine.
         Used by neon_webrtc (libpeer) for WHIP publishing.
 
+config NEON_MDF_TLS_ECDHE_POOL
+    bool "ECDHE key pairs made ahead (X25519, P-256)"
+    default n
+    help
+        mbedtls_ecdh_gen_public() (MBEDTLS_ECDH_GEN_PUBLIC_ALT) takes a key pair
+        made in advance by neon_tls_ecdhe_refill(), which the application calls
+        from a low-priority task: a TLS 1.2 / DTLS server handshake saves one
+        scalar multiplication in software (about 1.5 s on the FX1 FPGA). Every
+        pair is used once. Empty pool: computed on the spot as before.
+
 config NEON_MDF_TLS_HW_CRYPTO
     bool "Use the FX1 crypto accelerators in mbedTLS (FPGA camera Profile 1)"
     default n

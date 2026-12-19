@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: neon <neon@local>
+Date: Sat, 19 Dec 2026 16:45:47 +0700
+Subject: [PATCH] Neon: one TURN server is enough once it allocated
+
+With the TURN client, every further turn: server still got a binding request for its server-reflexive address,
+which repeats the mapped address the allocation already gave (one more round trip, or up to AGENT_GATHER_TRIES
+timeouts, before the offer is ready). Skipped once an allocation exists.
+---
+ src/agent.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/agent.c b/src/agent.c
+index dcd8a38..e2ceb55 100644
+--- a/src/agent.c
++++ b/src/agent.c
+@@ -748,8 +748,12 @@ void agent_gather_candidate(Agent* agent, const char* urls, const char* username
+          * agent does not do: ask the TURN server (which is a STUN server too) for the server-reflexive address
+          * only. With it the peer's TURN client permits this address, so its relayed candidate is reachable. */
+ #if CONFIG_ICE_TURN_CLIENT
+-        /* Neon: a relayed candidate from the first server that allocates; the others give the srflx address */
+-        if (agent->turn.active || agent_turn_allocate(agent, &resolved_addr, username, credential) != 0) {
++        /* Neon: a relayed candidate from the first server that allocates. Once there is one, another TURN server
++         * would only repeat the server-reflexive address of the allocation (a binding round trip, or up to
++         * AGENT_GATHER_TRIES timeouts before the offer): skipped. No allocation: the server's srflx address. */
++        if (agent->turn.active) {
++          LOGD("TURN: allocation already made, %s skipped", hostname);
++        } else if (agent_turn_allocate(agent, &resolved_addr, username, credential) != 0) {
+           agent_create_stun_addr(agent, &resolved_addr);
+         }
+ #elif CONFIG_ICE_TURN_RELAY
+-- 
+2.52.0
+

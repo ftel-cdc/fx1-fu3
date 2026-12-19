@@ -53,6 +53,10 @@
 #if defined(CONFIG_NEON_MDF_TLS_HW_ECDSA)
 #define NEON_TLS_HW_ECDSA
 #endif
+/* ECDHE key pairs made ahead by neon_tls_ecdhe_refill() (src/neon_tls_ecdhe.c); needs the non-restartable path */
+#if defined(CONFIG_NEON_MDF_TLS_ECDHE_POOL)
+#define MBEDTLS_ECDH_GEN_PUBLIC_ALT
+#endif
 
 /* WebRTC media (CONFIG_NEON_MDF_TLS_DTLS_SRTP): DTLS 1.2, DTLS-SRTP with the RFC 7714 AEAD profiles, self-signed
  * certificates for the SDP fingerprint. */

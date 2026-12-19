@@ -146,7 +146,9 @@ Patches 0023..0025 (2026-12-19, a newer phone app that trickles): 0023 `peer_con
 duplicates are the same transport address (upstream compared foundations, shared by two candidates of one interface);
 0024 ICE role conflict: with a tie-breaker of 0 the agent yields (487 answer, or a check carrying ICE-CONTROLLING) and
 becomes controlled; the STUN receive log prints error codes; 0025 with named mids the candidates go into every
-m-section (the BUNDLE tag is video; a recent libwebrtc read none from the last section and never sent a check).
+m-section (the BUNDLE tag is video; a recent libwebrtc read none from the last section and never sent a check). 0026
+once one TURN server allocated, the others are not asked for a server-reflexive address (it repeats the allocation's
+mapped address; one round trip or timeouts before the offer).
 
 Not built: usrsctp, audio sending, mDNS candidates, TURN over TCP/TLS and ChannelData, trickle ICE, libpeer's
 MQTT/HTTP signaling client.
