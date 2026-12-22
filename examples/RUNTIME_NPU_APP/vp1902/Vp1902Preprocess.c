@@ -1769,6 +1769,9 @@ static void encode_sauria_hwc_1x3_s3_dfc32(uint32_t c_in, uint32_t w_sub, uint32
 }
 
 static bool s_dfc_shadow_valid = false;
+static bool s_dfc_consts_valid = false;
+static bool s_dfc_img_valid = false;
+static uint32_t s_dfc_img_cache[VP1902_DFC_WORDS_509];
 static uint32_t s_dfc_cached_w = 0u;
 static uint32_t s_dfc_cached_h = 0u;
 static uint32_t s_dfc_cached_flags = 0u;
@@ -1778,6 +1781,8 @@ static uint32_t s_dfc_cached_w_sub = 0u;
 
 void vp1902_npu_dfc_invalidate_cache(void)
 {
+    /* Q5/Q6 whole-graph DFC jobs overwrite the 113 hardware shadow regs (0x010..0x1D0),
+     * but NEVER touch preproc's DDR LUT+WEI+SBANK (0xD84D0000) or BRAM s_dfc_img_cache[]. */
     s_dfc_shadow_valid = false;
 }
 
@@ -1867,7 +1872,7 @@ int vp1902_npu_dfc_sauria_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
     bool need_fill_consts = true;
 #ifdef FX1_VP1902
     if (direct_hw &&
-        s_dfc_shadow_valid &&
+        s_dfc_consts_valid &&
         s_dfc_cached_scratch == scratch_bus_addr &&
         s_dfc_cached_c_in == c_in &&
         s_dfc_cached_w_sub == w_sub &&
@@ -1937,6 +1942,18 @@ int vp1902_npu_dfc_sauria_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
         /* Hot path: ONLY 2 DFC shadow words change between frames (rgb_src & nchw_dst)! */
         fast_npu_wr(port, direct_hw, VP1902_DFC_START_A_OFF,  rgb_src_bus_addr);
         fast_npu_wr(port, direct_hw, VP1902_DFC_V2_START_OFF, nchw_dst_bus_addr);
+    } else if (direct_hw &&
+               s_dfc_img_valid &&
+               s_dfc_cached_w == width &&
+               s_dfc_cached_h == height &&
+               s_dfc_cached_flags == flags &&
+               s_dfc_cached_scratch == scratch_bus_addr) {
+        /* Warm BRAM template reload: patch only rgb_src & nchw_dst and burst-write 113 regs. */
+        s_dfc_img_cache[(VP1902_DFC_START_A_OFF - VP1902_DFC_SHADOW_BASE) >> 2] = rgb_src_bus_addr;
+        s_dfc_img_cache[(VP1902_DFC_V2_START_OFF - VP1902_DFC_SHADOW_BASE) >> 2] = nchw_dst_bus_addr;
+        for (uint32_t i = 0u; i < VP1902_DFC_WORDS_509; ++i) {
+            fast_npu_wr(port, direct_hw, VP1902_DFC_SHADOW_BASE + 4u * i, s_dfc_img_cache[i]);
+        }
     } else {
         uint32_t img[VP1902_DFC_WORDS_509];
         memset(img, 0, sizeof(img));
@@ -2010,6 +2027,10 @@ int vp1902_npu_dfc_sauria_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
         for (uint32_t i = 0u; i < VP1902_DFC_WORDS_509; ++i) {
             fast_npu_wr(port, direct_hw, VP1902_DFC_SHADOW_BASE + 4u * i, img[i]);
         }
+        if (direct_hw) {
+            memcpy(s_dfc_img_cache, img, sizeof(s_dfc_img_cache));
+            s_dfc_img_valid = true;
+        }
     }
 
     const uint32_t setup_cycles = fast_cycles(port, direct_hw) - t0;
@@ -2059,6 +2080,7 @@ int vp1902_npu_dfc_sauria_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
 
     if (direct_hw) {
         s_dfc_shadow_valid = true;
+        s_dfc_consts_valid = true;
         s_dfc_cached_w = width;
         s_dfc_cached_h = height;
         s_dfc_cached_flags = flags;

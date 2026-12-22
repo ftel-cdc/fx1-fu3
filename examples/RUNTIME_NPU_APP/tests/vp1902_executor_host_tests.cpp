@@ -59,6 +59,8 @@ struct MockNpuChip {
     uint32_t gvu_launches = 0u;
     uint32_t sramc_writes = 0u;
     uint32_t tdma_starts = 0u;
+    uint32_t upsample_stream_01 = 0u;
+    uint32_t upsample_stream_11 = 0u;
     uint32_t total_mmio_writes = 0u;
 
     void resetState() {
@@ -73,7 +75,8 @@ struct MockNpuChip {
         sauria_hash = 2166136261u;
         gvu_hash = 2166136261u;
         sramc_hash = 2166136261u;
-        dfc_starts = sauria_launches = gvu_launches = sramc_writes = tdma_starts = total_mmio_writes = 0u;
+        dfc_starts = sauria_launches = gvu_launches = sramc_writes = tdma_starts = 0u;
+        upsample_stream_01 = upsample_stream_11 = total_mmio_writes = 0u;
     }
 
     static void fnvWord(uint32_t &h, uint32_t w) {
@@ -156,10 +159,27 @@ struct MockNpuChip {
                 }
             }
         } else if (op == 3u) {
-            /* UPSAMPLE: rep0 horizontal repeats, rep1 vertical repeats, grp bytes per unit */
+            /* UPSAMPLE: strictly validate Q6 §3.5C TDMA_OP[27:26] INT8 streaming contract! */
             const uint32_t rep0 = (opw >> 18) & 0xFu;
             const uint32_t rep1 = (opw >> 22) & 0xFu;
-            assert(grp == 1u && rep0 >= 1u && rep1 >= 1u);
+            const uint32_t smode = (opw >> 26) & 0x3u;
+            assert(grp == 1u && rep0 >= 1u && rep1 >= 1u && smode != 2u);
+            if (smode == 0u) {
+                assert(rs0 == 0 && ws0 == 0);
+            } else if (smode == 1u) {
+                /* Packed-plane streaming: row cache holds <= 128 source bytes when rep1 > 1. */
+                assert(rep1 == 1u || n0 <= 128u);
+                assert(row_b == n0);
+                assert(rs1 == int32_t(n0) && ws1 == int32_t(n0 * rep0));
+                assert(rs0 == int32_t(n0 * n1) && ws0 == int32_t(n0 * n1 * rep0 * rep1));
+                ++upsample_stream_01;
+            } else {
+                /* smode == 3 (11): individual-output-row streaming. */
+                assert(row_b == n0);
+                assert(rs1 == int32_t(n0) && ws1 == int32_t(n0 * rep0));
+                assert(rs0 == int32_t(n0) && ws0 == int32_t(n0 * rep0));
+                ++upsample_stream_11;
+            }
             for (uint32_t c = 0u; c < n2; ++c) {
                 const uint32_t sp = raddr + static_cast<uint32_t>(int32_t(c) * rs2);
                 const uint32_t dp = waddr + static_cast<uint32_t>(int32_t(c) * ws2);
@@ -386,22 +406,43 @@ void testUpsampleBitExact(uint32_t C, uint32_t H, uint32_t W)
     ex.boot();
     assert(ex.bootOk() && ex.opgen());
 
-    /* Test Tier 2 (on-chip NPU SRAM_A -> SRAM_B + burst vertical COPY, BRAM disabled) */
-    memset(dst, 0x5Au, out_bytes);
+    /* Test Q6 default: INT8 streaming upsample (01 packed-plane for W<=128, 11 per-output-row for W>128) */
+    g_chip.upsample_stream_01 = g_chip.upsample_stream_11 = 0u;
+    assert(ex.upsampleMode() == CpuDirectExecutor::UPSAMPLE_STREAM);
+    memset(dst, 0xCCu, out_bytes);
     ex.setBramBuffers(nullptr, 0u, nullptr, 0u);
     ex.setTdmaShadowEnabled(true);
     assert(ex.run(ins, prog, b, nullptr, true) == 0);
     assert(memcmp(dst, gold.data(), out_bytes) == 0);
+    if (W <= 128u) {
+        assert(g_chip.upsample_stream_01 == 1u && g_chip.upsample_stream_11 == 0u);
+    } else {
+        assert(g_chip.upsample_stream_01 == 0u && g_chip.upsample_stream_11 == 1u);
+    }
 
-    /* Test Tier 1 (BRAM 2x horizontal expand + burst vertical COPY) */
+    /* Test Tier 3 (Q5/Q6 split-row fallback, TDMA_OP[27:26]=00) */
+    memset(dst, 0x33u, out_bytes);
+    ex.setUpsampleMode(CpuDirectExecutor::UPSAMPLE_SPLIT);
+    assert(ex.run(ins, prog, b, nullptr, true) == 0);
+    assert(memcmp(dst, gold.data(), out_bytes) == 0);
+
+    /* Test Tier 2 (on-chip NPU SRAM_A -> SRAM_B + burst vertical COPY, BRAM disabled) */
+    memset(dst, 0x5Au, out_bytes);
+    ex.setUpsampleMode(CpuDirectExecutor::UPSAMPLE_SRAM);
+    ex.setBramBuffers(nullptr, 0u, nullptr, 0u);
+    assert(ex.run(ins, prog, b, nullptr, true) == 0);
+    assert(memcmp(dst, gold.data(), out_bytes) == 0);
+
+    /* Test Tier 1 (BRAM 2x horizontal expand + burst vertical COPY, falls back to SRAM/SPLIT if W > cap) */
     memset(dst, 0xA5u, out_bytes);
+    ex.setUpsampleMode(CpuDirectExecutor::UPSAMPLE_BRAM);
     uint8_t *bram_work = g_chip.bram.data() + 0x10000u;
     ex.setBramBuffers(nullptr, 0u, bram_work, 81920u);
     assert(ex.run(ins, prog, b, nullptr, true) == 0);
     assert(memcmp(dst, gold.data(), out_bytes) == 0);
 
-    printf("PASS testUpsampleBitExact (%ux%ux%u -> %ux%ux%u: BRAM Tier-1 + NPU-SRAM Tier-2 bit-exact)\n",
-           C, H, W, C, oh, ow);
+    printf("PASS testUpsampleBitExact (%ux%ux%u -> %ux%ux%u: Q6 stream(%s) + split + BRAM + NPU-SRAM bit-exact)\n",
+           C, H, W, C, oh, ow, W <= 128u ? "01" : "11");
 }
 
 void testFullYolov8nExecutorEquivalence(const char *pkg_path)
@@ -449,6 +490,7 @@ void testFullYolov8nExecutorEquivalence(const char *pkg_path)
     const uint32_t base_gvu_cnt = g_chip.gvu_launches;
     const uint32_t base_sramc_cnt = g_chip.sramc_writes;
     assert(base_dfc_cnt == 49u && base_sauria_cnt == 344u && base_sramc_cnt > 0u);
+    assert(g_chip.upsample_stream_01 == 2u && g_chip.upsample_stream_11 == 0u);
 
     /* Run B: Fully Optimized (16 KiB BRAM CDP1 window + 80 KiB SRAM_C 64 KiB bias cache + BRAM upsample + TDMA shadow) */
     g_chip.resetState();
@@ -458,7 +500,7 @@ void testFullYolov8nExecutorEquivalence(const char *pkg_path)
     ex_opt.setDfcWords(113u);
     uint32_t *bram_prog = reinterpret_cast<uint32_t *>(g_chip.bram.data() + 0x04000u);
     uint8_t  *bram_work = g_chip.bram.data() + 0x10000u;
-    ex_opt.setBramBuffers(bram_prog, 4096u, bram_work, 81920u);
+    ex_opt.setBramBuffers(bram_prog, 8192u, bram_work, 131072u);
     ex_opt.setTdmaShadowEnabled(true);
     const uint32_t w_opt0 = g_chip.total_mmio_writes;
     assert(ex_opt.run(ins, prog_ddr, init_b, nullptr, true) == 0);
@@ -474,11 +516,12 @@ void testFullYolov8nExecutorEquivalence(const char *pkg_path)
     assert(g_chip.sramc_hash == base_sramc_hash);
     assert(ex_opt.bramSramcHits() > 0u);
     assert(ex_opt.bramProgRefills() > 0u);
+    assert(g_chip.upsample_stream_01 == 2u && g_chip.upsample_stream_11 == 0u);
     assert(w_opt < w_base);
 
-    printf("PASS testFullYolov8nExecutorEquivalence (108 steps, %u DFC, %u SAURIA, %u SRAM_C bit-exact! "
+    printf("PASS testFullYolov8nExecutorEquivalence (108 steps, %u DFC, %u SAURIA, %u SRAM_C, %u upsampleStream01 bit-exact! "
            "sramc_hits=%u, prog_refills=%u, mmio_writes: %u -> %u)\n",
-           base_dfc_cnt, base_sauria_cnt, base_sramc_cnt,
+           base_dfc_cnt, base_sauria_cnt, base_sramc_cnt, g_chip.upsample_stream_01,
            ex_opt.bramSramcHits(), ex_opt.bramProgRefills(), w_base, w_opt);
 }
 
@@ -498,6 +541,7 @@ int main(int argc, char **argv)
 
     testUpsampleBitExact(80u, 20u, 20u);
     testUpsampleBitExact(128u, 40u, 40u);
+    testUpsampleBitExact(2u, 3u, 132u); /* W > 128 -> validates Q6 mode 11 per-output-row streaming */
     if (argc > 1) {
         testFullYolov8nExecutorEquivalence(argv[1]);
     }

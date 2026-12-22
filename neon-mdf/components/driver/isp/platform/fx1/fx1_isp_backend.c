@@ -238,6 +238,16 @@ static neon_camera_result_t progress_setup(fx1_isp_backend_t *b)
             wr(b, b->ch1_only ? R(CH1_CROP_CTRL) : R(CH0_CROP_CTRL), 0);
             wr(b, O(RESIZER_CTRL), 0);
             if (b->ch1_only) { wr(b, R(CH1_CROP_ORIGIN), 0); wr(b, R(CH1_CROP_SIZE), 0); }
+        } else {
+            /* Strictly disable CH0 & CH1 pipelines (clears any residual resident monitor state). */
+            wr(b, R(CH0_CROP_CTRL), 0);
+            wr(b, R(RESIZER_CTRL), 0);
+            wr(b, R(CH1_CROP_CTRL), 0);
+            wr(b, R(CH1_CROP_ORIGIN), 0);
+            wr(b, R(CH1_CROP_SIZE), 0);
+            wr(b, R(CH1_RESIZER_CTRL), 0);
+            wr(b, R(CH1_ODMA_Y_STRIDE), 0);
+            wr(b, R(CH1_ODMA_UV_STRIDE), 0);
         }
         if (b->ch2_rgb) {
             wr(b, R(CH2_CROP_ORIGIN), 420u);

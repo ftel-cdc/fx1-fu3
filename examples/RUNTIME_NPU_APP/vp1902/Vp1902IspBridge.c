@@ -185,14 +185,20 @@ void vp1902_isp_fill_baseline_profile(fx1_isp_profile_t *p)
     q->cnf.updated = (IQ_CNF_CTRL >> 2) & 1u;
     q->cnf.mas_valid = 1u;
     q->cnf.gf_eps = IQ_CNF_GF_EPS;
+    q->cnf.blend_q8 = FX1_ISP_TUNE_CNF_BLEND_RESET;
     q->noise.enabled = IQ_NR_2D_CTRL & 1u;
     q->noise.mode = FX1_ISP_TUNE_NR_CTRL_MODE_RESET;
+    q->noise.levels = FX1_ISP_TUNE_NR_CTRL_LEVELS_RESET;
     q->noise.median_enabled = FX1_ISP_TUNE_NR_CTRL_MEDIAN_EN_RESET;
     q->noise.variance_scale_q8 = FX1_ISP_TUNE_NR_SCALE_RESET;
     q->noise.variance_max = FX1_ISP_TUNE_NR_LIMITS_MAX_RESET;
     q->noise.blend_q8 = FX1_ISP_TUNE_NR_BLEND_RESET;
     q->noise.seed_variance = FX1_ISP_TUNE_NR_SEED_RESET;
-    for (unsigned i = 0; i < 4u; ++i) q->noise.subband_scale_q8[i] = 256u;
+    for (unsigned i = 0; i < 4u; ++i) {
+        q->noise.subband_scale_q8[i] = 256u;
+        q->noise.subband_l2_scale_q8[i] = 256u;
+        q->noise.subband_l3_scale_q8[i] = 256u;
+    }
     q->ee.enabled = IQ_EE_CTRL & 1u;
     q->ee.alpha_q15 = IQ_EE_ALPHA;
     q->ee.beta_q15 = IQ_EE_BETA;
@@ -288,6 +294,9 @@ void vp1902_isp_pump(Vp1902IspBridge *br)
     if (o->flags & NEON_ISP_OBS_FAULT) {
         record_fault(br, 0xF300u);
     }
+    if (br->port.on_observation) {
+        br->port.on_observation(br->port.obs_user, o);
+    }
 
     uint32_t release_mask = 0u;
     if (o->output_count > 0u) {
@@ -370,7 +379,11 @@ int vp1902_isp_init(Vp1902IspBridge *br, const Vp1902IspPort *port)
     }
     memset(br, 0, sizeof(*br));
     br->port = *port;
-    vp1902_isp_fill_baseline_profile(&br->profile);
+    if (port->initial_profile) {
+        br->profile = *port->initial_profile;
+    } else {
+        vp1902_isp_fill_baseline_profile(&br->profile);
+    }
 
     br->config = (neon_isp_session_config_t){
         .width = VP1902_ISP_WIDTH,
@@ -384,7 +397,7 @@ int vp1902_isp_init(Vp1902IspBridge *br, const Vp1902IspPort *port)
         .input_policy = NEON_ISP_INPUT_PAD,
         .stream_drop = true,
         .output_rgb888_640x640 = true,
-        .stats_capture_mask = 0u,
+        .stats_capture_mask = br->profile.statistics.engines,
     };
 
     if (!fx1_isp_iq_valid(&br->profile) || !fx1_isp_iq_geometry(&br->profile, &br->config)) {
@@ -416,6 +429,9 @@ int vp1902_isp_init(Vp1902IspBridge *br, const Vp1902IspPort *port)
         record_fault(br, 0xF600u);
         return -5;
     }
+    br->backend.ch1_only = false;
+    br->backend.ch2_rgb = true;
+    br->backend.ch2_only = true;
     br->backend.ch2_rgb_base = port->ch2_rgb_base;
     br->backend.ch2_rgb_slot_stride = port->ch2_rgb_stride;
     br->backend.vp_direct_ingress = false;
@@ -442,6 +458,10 @@ int vp1902_isp_init(Vp1902IspBridge *br, const Vp1902IspPort *port)
     }
     if (!br->observation.hardware.ingress_ready && !br->fault) {
         record_fault(br, 0xF900u);
+    }
+    if (!br->fault && (((isp_rd(br, R(OUTPUT_ENABLE)) & 7u) != 4u) ||
+                       ((isp_rd(br, R(CH1_ODMA_BUF_FREE)) & 15u) != 0u))) {
+        record_fault(br, 0xF901u);
     }
     return br->fault ? -8 : 0;
 }
@@ -562,6 +582,9 @@ void vp1902_isp_get_status(const Vp1902IspBridge *br, Vp1902IspStatus *st)
     st->dma_ctrl = isp_rd(br, R(DMA_CTRL));
     st->dma_stat = isp_rd(br, R(DMA_STAT));
     st->input_stream_frames = isp_rd(br, R(INPUT_STREAM_FRAME_COUNT));
+    st->ch1_frame_count = isp_rd(br, R(CH1_ODMA_FRAME_COUNT));
+    st->ch1_buf_done = isp_rd(br, R(CH1_ODMA_BUF_DONE));
+    st->ch1_buf_free = isp_rd(br, R(CH1_ODMA_BUF_FREE));
     st->ch2_frame_count = isp_rd(br, R(CH2_ODMA_FRAME_COUNT));
     st->ch2_buf_done = isp_rd(br, R(CH2_ODMA_BUF_DONE));
     st->ch2_buf_free = isp_rd(br, R(CH2_ODMA_BUF_FREE));

@@ -62,7 +62,8 @@ def main():
                            0x13000000, 0x085300C4}
     registers = {}
     address_bad = []
-    for line in disassembly.splitlines():
+    lines = disassembly.splitlines()
+    for idx, line in enumerate(lines):
         parts = line.strip().split()
         if len(parts) < 4 or not re.match(r"^[0-9a-fA-F]+:$", parts[0]):
             continue
@@ -71,10 +72,22 @@ def main():
         if mnemonic == "lui":
             m = re.match(r"([^,]+),\s*(-?(?:0x[0-9a-fA-F]+|[0-9]+))", operands)
             if m:
+                reg = m.group(1)
                 value = (int(m.group(2), 0) << 12) & 0xFFFFFFFF
-                registers[m.group(1)] = value
+                registers[reg] = value
                 if value in forbidden_addresses:
-                    address_bad.append(line.strip())
+                    # In RISC-V, positive constants in [0x7FFFF800..0x7FFFFFFF] (e.g. INT32_MAX)
+                    # are materialized as `lui r, 0x80000` + `addi r, r, neg_imm`. Check next insn.
+                    folded_safe = False
+                    if value == 0x80000000 and idx + 1 < len(lines):
+                        np = lines[idx + 1].strip().split()
+                        if len(np) >= 4 and np[2].lower() == "addi":
+                            nop = " ".join(np[3:]).split("#", 1)[0].strip()
+                            nm = re.match(r"([^,]+),\s*([^,]+),\s*(-?(?:0x[0-9a-fA-F]+|[0-9]+))", nop)
+                            if nm and nm.group(1) == reg and nm.group(2) == reg and int(nm.group(3), 0) < 0:
+                                folded_safe = True
+                    if not folded_safe:
+                        address_bad.append(line.strip())
         elif mnemonic == "addi":
             m = re.match(r"([^,]+),\s*([^,]+),\s*(-?(?:0x[0-9a-fA-F]+|[0-9]+))", operands)
             if m and m.group(2) in registers:

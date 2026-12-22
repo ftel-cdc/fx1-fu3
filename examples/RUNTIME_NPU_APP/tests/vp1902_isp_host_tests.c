@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "Vp1902Isp3a.h"
 #include "Vp1902IspBridge.h"
 #include "isp/neon_isp_claim.h"
 
@@ -84,14 +85,45 @@ static void retire_ch2_frame(isp_mmio_t *m, uint8_t slot, uint32_t frame_id, uin
     ++m->reg[R(INPUT_STREAM_FRAME_COUNT) / 4];
 }
 
-static void run_isp_contract_for_ver(uint32_t ver_id)
+static void run_isp_contract_for_ver(uint32_t ver_id, bool with_native_3a)
 {
     mmio_init(&g_mmio);
     g_mmio.reg[R(COMMON_VER_ID) / 4] = ver_id;
     g_mmio.reg[R(TUNE_REV) / 4] = ver_id;
+    /* Simulate residual resident monitor state with CH1 enabled before takeover/init. */
+    g_mmio.reg[R(OUTPUT_ENABLE) / 4] = 6u;
+    g_mmio.reg[R(CH1_CROP_CTRL) / 4] = 1u;
+    g_mmio.reg[R(CH1_RESIZER_CTRL) / 4] = 0x85u;
     g_cycles = 0u;
     g_ch2_done_writes = 0u;
     g_ch2_free_writes = 0u;
+
+    static Vp1902Isp3a s_3a;
+    static fx1_isp_profile_t s_prof;
+    if (with_native_3a) {
+        vp1902_isp_fill_baseline_profile(&s_prof);
+        assert(vp1902_isp_3a_init(&s_3a, &s_prof, false));
+        /* Verify tuned IMX274 IQ blocks match FX1_MIPI_ISP_UART contract! */
+        Vp1902Isp3aStatus qst;
+        vp1902_isp_3a_get_status(&s_3a, &s_prof, &qst);
+        assert(qst.ready && !qst.tpg_mode);
+        assert(s_prof.statistics.engines == 3u); /* AEC 16x16 + AWB 16x16 enabled */
+        assert(qst.wb_en == 1u && qst.wb_green_q8 == 256u && qst.wb_red_q8 > 0u && qst.wb_blue_q8 > 0u);
+        assert(qst.blc_en == 1u);
+        assert(qst.nr_en == 1u && qst.nr_l1_ll > 0u && qst.nr_l2_ll > 0u && qst.nr_l3_ll > 0u);
+        assert(qst.cnf_en == 1u && qst.cnf_mas_valid == 1u);
+        assert(qst.ee_en == 1u);
+        assert(qst.ccm_en == 1u && qst.lsc_en == 1u && qst.gamma_en == 1u);
+        printf("  IMX274_3A_STARTUP stats_eng=%u WB(en=%u R=%u G=%u B=%u) BLC(en=%u ped=%u ofs=%u/%u/%u/%u) "
+               "2DNR(en=%u m=%u lv=%u L1=%u L2=%u L3=%u) CNF(en=%u mas=%u rad=%u eps=%u bld=%u) "
+               "EE(en=%u a=%u b=%u act=%u con=%u rad=%u) CCM=%u LSC=%u GAMMA=%u GTM=%u BPC=%u\n",
+               s_prof.statistics.engines, qst.wb_en, qst.wb_red_q8, qst.wb_green_q8, qst.wb_blue_q8,
+               qst.blc_en, qst.blc_pedestal, qst.blc_ofs[0], qst.blc_ofs[1], qst.blc_ofs[2], qst.blc_ofs[3],
+               qst.nr_en, qst.nr_mode, qst.nr_levels, qst.nr_l1_ll, qst.nr_l2_ll, qst.nr_l3_ll,
+               qst.cnf_en, qst.cnf_mas_valid, qst.cnf_radius, qst.cnf_gf_eps, qst.cnf_blend_q8,
+               qst.ee_en, qst.ee_alpha_q15, qst.ee_beta_q15, qst.ee_act_en, qst.ee_con_en, qst.ee_rad_en,
+               qst.ccm_en, qst.lsc_en, qst.gamma_en, qst.gtm_en, qst.bpc_en);
+    }
 
     Vp1902IspPort port = {
         .io = {&g_mmio, host_rd, host_wr, host_bar},
@@ -100,6 +132,9 @@ static void run_isp_contract_for_ver(uint32_t ver_id)
         .cpu_hz = 100000000u,
         .ch2_rgb_base = 0xD1000000u,
         .ch2_rgb_stride = 0x0012C000u,
+        .initial_profile = with_native_3a ? &s_prof : NULL,
+        .on_observation = NULL,
+        .obs_user = NULL,
     };
 
     Vp1902IspBridge br;
@@ -107,13 +142,38 @@ static void run_isp_contract_for_ver(uint32_t ver_id)
     assert(br.started);
     assert(br.fault == 0u);
 
-    /* Verify CH2-only VP_MIRROR setup: OUTPUT_ENABLE == 4, 4 slots 0xD1000000..0xD14AFFFF (end 0xD14B0000) */
+    /* Verify CH2-only VP_MIRROR setup: OUTPUT_ENABLE == 4 (CH0=0, CH1=0, CH2=1), CH1 completely off */
     assert(g_mmio.reg[R(OUTPUT_ENABLE) / 4] == 4u);
+    assert(g_mmio.reg[R(CH1_CROP_CTRL) / 4] == 0u);
+    assert(g_mmio.reg[R(CH1_RESIZER_CTRL) / 4] == 0u);
+    assert(g_mmio.reg[R(CH1_ODMA_BUF_FREE) / 4] == 0u);
+    assert(g_mmio.reg[R(CH1_ODMA_BUF_DONE) / 4] == 0u);
     assert(g_mmio.reg[R(CH2_ODMA_BUF_FREE) / 4] == 0xFu);
     assert(g_mmio.reg[R(CH2_ODMA_BUF_DONE) / 4] == 0x0u);
     const uint32_t expected_slots[4] = {0xD1000000u, 0xD112C000u, 0xD1258000u, 0xD1384000u};
     for (unsigned i = 0u; i < 4u; ++i) {
         assert(g_mmio.reg[(R(CH2_ODMA_Y_ADDR_L0) + 16u * i) / 4] == expected_slots[i]);
+    }
+
+    if (with_native_3a) {
+        /* Verify hardware ISP MMIO CSRs programmed by fx1_isp_iq_load + fx1_isp_iq_tables
+         * match FX1_MIPI_ISP_UART 1:1 for AWB, WB, BLC, 2DNR, CNF, and Sharpness (EE)! */
+        assert(g_mmio.reg[R(AEC_CTRL) / 4] == 1u);
+        assert((g_mmio.reg[R(AWB_CTRL) / 4] & 1u) == 1u);
+        assert(g_mmio.reg[R(WB_CTRL) / 4] == 1u);
+        assert(g_mmio.reg[R(WB_GAIN_R) / 4] == 425u);
+        assert(g_mmio.reg[R(WB_GAIN_G) / 4] == 256u);
+        assert(g_mmio.reg[R(WB_GAIN_B) / 4] == 420u);
+        assert(g_mmio.reg[R(BLC_CTRL) / 4] == 1u);
+        assert(g_mmio.reg[R(BLC_OFS_G0_DFT) / 4] == 200u);
+        assert(g_mmio.reg[R(NR_2D_CTRL) / 4] == 1u);
+        assert(g_mmio.reg[R(TUNE_NR_LL_SCALE) / 4] == 128u);
+        assert(g_mmio.reg[R(TUNE_NR_L2_LL_SCALE) / 4] == 256u);
+        assert(g_mmio.reg[R(TUNE_NR_L3_LL_SCALE) / 4] == 256u);
+        assert(g_mmio.reg[R(CNF_CTRL) / 4] == 5u);
+        assert(g_mmio.reg[R(CNF_GF_EPS) / 4] == (50u | (2u << 16)));
+        assert(g_mmio.reg[R(TUNE_CNF_BLEND) / 4] == 192u);
+        assert((g_mmio.reg[R(EE_CTRL) / 4] & 1u) == 1u);
     }
 
     /* Idle pump test: retiring a frame while idle immediately returns slot via DONE W1C + FREE W1S */
@@ -162,6 +222,7 @@ static void run_isp_contract_for_ver(uint32_t ver_id)
     Vp1902IspStatus st;
     vp1902_isp_get_status(&br, &st);
     assert(st.started && st.output_enable == 4u && st.total_frames == 5u);
+    assert(st.ch1_frame_count == 0u && st.ch1_buf_done == 0u && st.ch1_buf_free == 0u);
     assert(st.common_ver_id == ver_id && st.tune_rev == ver_id);
     assert(vp1902_isp_stop(&br));
     assert(!br.started);
@@ -174,9 +235,11 @@ int main(void)
     (void)mmio_admit;
     (void)mmio_retire;
 
-    /* Verify BOTH ISP v1.07 (0x00010007) and ISP v1.08 (0x00010008, profile2_1812 PDI) pass cleanly. */
-    run_isp_contract_for_ver(0x00010007u);
-    run_isp_contract_for_ver(0x00010008u);
+    /* Verify BOTH ISP v1.07 (0x00010007) and ISP v1.08 (0x00010008, profile2_1812 PDI)
+     * with both static baseline and full Native 3A + IMX274 tuned IQ (WB/BLC/2DNR/CNF/EE). */
+    run_isp_contract_for_ver(0x00010007u, false);
+    run_isp_contract_for_ver(0x00010008u, false);
+    run_isp_contract_for_ver(0x00010008u, true);
 
     /* Verify unsupported ISP versions (0x00010006, 0x00010009) are still strictly rejected. */
     const uint32_t bad_vers[2] = {0x00010006u, 0x00010009u};
@@ -197,7 +260,7 @@ int main(void)
         assert(!br.started);
     }
 
-    printf("PASS vp1902_isp_host_tests (ISP v1.07 + v1.08 accepted, unsupported rejected; "
-           "CH2-only init, CSR frame ID latest=12, stale recycle=2, DONE/FREE lock/unlock verified, clean stop)\n");
+    printf("PASS vp1902_isp_host_tests (ISP v1.07 + v1.08 + Native 3A IMX274 IQ [AWB/WB/BLC/2DNR/CNF/EE] accepted; "
+           "CH2-only CH1=0, CSR frame ID latest=12, stale recycle=2, DONE/FREE lock/unlock verified, clean stop)\n");
     return 0;
 }

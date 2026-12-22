@@ -10,6 +10,7 @@ extern "C" {
 #endif
 
 typedef uint32_t (*vp1902_cycles_fn)(void *user);
+typedef void (*vp1902_isp_obs_fn)(void *user, const neon_isp_session_observation_t *obs);
 
 typedef struct {
     fx1_isp_io_t io;
@@ -18,6 +19,9 @@ typedef struct {
     uint32_t cpu_hz;
     uint32_t ch2_rgb_base;
     uint32_t ch2_rgb_stride;
+    const fx1_isp_profile_t *initial_profile; /* Optional tuned startup profile (NULL = baseline) */
+    vp1902_isp_obs_fn on_observation;         /* Optional 3A observation hook */
+    void *obs_user;
 } Vp1902IspPort;
 
 typedef struct {
@@ -45,6 +49,9 @@ typedef struct {
     uint32_t dma_ctrl;
     uint32_t dma_stat;
     uint32_t input_stream_frames;
+    uint32_t ch1_frame_count;
+    uint32_t ch1_buf_done;
+    uint32_t ch1_buf_free;
     uint32_t ch2_frame_count;
     uint32_t ch2_buf_done;
     uint32_t ch2_buf_free;

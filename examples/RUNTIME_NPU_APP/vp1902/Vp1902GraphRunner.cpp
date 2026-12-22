@@ -291,6 +291,48 @@ void Vp1902GraphRunner::setTdmaShadowEnabled(bool enable)
 #endif
 }
 
+#ifdef FX1_VP1902
+void Vp1902GraphRunner::setUpsampleMode(CpuDirectExecutor::UpsampleMode mode)
+{
+    npu_.setUpsampleMode(mode);
+}
+
+CpuDirectExecutor::UpsampleMode Vp1902GraphRunner::upsampleMode() const
+{
+    return npu_.upsampleMode();
+}
+
+int Vp1902GraphRunner::runUpsampleTest(uint32_t src_addr, uint32_t dst_addr,
+                                       uint32_t C, uint32_t H, uint32_t W, uint32_t scale,
+                                       CpuDirectExecutor::UpsampleMode mode, uint32_t *out_cycles)
+{
+    if (!opgen_ready_) return -1;
+    const CpuDirectExecutor::UpsampleMode prev = npu_.upsampleMode();
+    npu_.setUpsampleMode(mode);
+    const uint32_t prog[11] = {
+        CDP_HEADER, NEON_CDP_MAGIC, 11u, VP1902_CDP_PLATFORM_ID,
+        static_cast<uint32_t>(CDP_UPSAMPLE) | (3u << 8) | (5u << 16) | ((scale & 0xFFu) << 24),
+        0u, 0u, C, H, W,
+        CDP_END
+    };
+    NeonCdProgramInstr ins{};
+    ins.opcode = static_cast<NeonOpcode>(0x0Bu);
+    ins.kind = 4u;
+    ins.prog_bytes = sizeof(prog);
+    CpuDirectExecutor::Bases b{};
+    b.sp[3] = src_addr;
+    b.sp[5] = dst_addr;
+    graphMemFence();
+    const uint32_t t0 = readCycles();
+    const int rc = npu_.run(ins, prog, b, nullptr, true);
+    graphMemFence();
+    const uint32_t dt = readCycles() - t0;
+    npu_.setUpsampleMode(prev);
+    if (out_cycles) *out_cycles = dt;
+    return rc;
+}
+#endif
+
 bool Vp1902GraphRunner::bramAccelEnabled() const
 {
 #ifdef FX1_VP1902

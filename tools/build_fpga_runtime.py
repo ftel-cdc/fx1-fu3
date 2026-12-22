@@ -34,7 +34,7 @@ ISP_APP = REPO / "examples/FX1_ISP_FPGA_UART"
 MDF = REPO / "neon-mdf"
 BUILD_DIR = APP / "build/FX1_VP1902_UNIFIED"
 DEFAULT_MODEL = APP / "models/yolov8n_full_integer_quant.cdg"
-DEFAULT_PDI = Path("/home/shared/fx1_fpga/runs/profile2_1812/m_fpt_fx1_camera_board_top.pdi")
+DEFAULT_PDI = Path("/home/balv/fpga_deploy/m_fpt_fx1_camera_board_top.pdi")
 DEFAULT_PORT = "/dev/ttyUSB2"
 MODEL_DDR_BASE = 0xDC000000
 UART_DIV_MAP = {115200: 54, 230400: 27, 460800: 13}
@@ -162,9 +162,12 @@ def run_host_tests(model_path: Path, pkg_path: Path):
     ])
     run_cmd([host_exec_bin, pkg_path])
 
-    # 3. C11 host live MMIO ISP bridge test (CH2-only RGB888, CH2_ODMA_BUF_DONE/FREE lock/unlock, CSR Frame ID)
+    # 3. C11 host live MMIO ISP bridge + Native 3A IMX274 IQ test
     host_isp_bin = BUILD_DIR / "vp1902_isp_host_tests"
     isp_dir = MDF / "components/driver/isp/platform/fx1"
+    isp_3a_dir = MDF / "components/neon_camera_runtime/algorithms/isp_3a"
+    isp_tuning_dir = MDF / "components/neon_camera_runtime/tuning/imx274"
+    mipi_dir = REPO / "examples/FX1_MIPI_ISP_UART"
     run_cmd([
         "gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
         "-DFX1_ISP_CH2_RGB_BASE=0xD1000000u",
@@ -174,14 +177,26 @@ def run_host_tests(model_path: Path, pkg_path: Path):
         f"-I{MDF / 'components/driver'}",
         f"-I{MDF / 'arch/RISCV/Device/FTEL/FX1/Include'}",
         f"-I{MDF / 'tests/camera_hal'}",
+        f"-I{isp_3a_dir / 'include'}",
+        f"-I{mipi_dir / 'src'}",
+        f"-Wa,-I{isp_tuning_dir}",
         APP / "tests/vp1902_isp_host_tests.c",
         APP / "vp1902/Vp1902IspBridge.c",
+        APP / "vp1902/Vp1902Isp3a.c",
+        APP / "vp1902/vp1902_native_bins.S",
+        mipi_dir / "src/imx274_control.c",
         isp_dir / "fx1_isp_backend.c",
         isp_dir / "fx1_isp_irq.c",
         isp_dir / "fx1_isp_profile_txn.c",
         isp_dir / "fx1_isp_stats.c",
         isp_dir / "fx1_isp_iq_loader.c",
         isp_dir / "fx1_isp_iq_tables.c",
+        isp_3a_dir / "core/isp_bin.c",
+        isp_3a_dir / "algorithms/3a/aec.c",
+        isp_3a_dir / "algorithms/3a/awb.c",
+        isp_3a_dir / "algorithms/3a/stats.c",
+        isp_3a_dir / "algorithms/iq.c",
+        isp_3a_dir / "algorithms/iq_interpolation.c",
         MDF / "components/driver/isp/platform/common/neon_isp_claim.c",
         "-o", host_isp_bin,
     ])
@@ -311,20 +326,49 @@ def xmodem_send(ser, data: bytes):
     raise RuntimeError("XMODEM EOT not ACKed")
 
 
-def uart_upload_fw(port: str, fw_bin: Path):
+def wait_for_ddr3_ready(ser, timeout_s: float = 60.0) -> str:
+    """Passively wait for CVA6 ISRAM resident firmware to finish DDR3 init/training/smoke test."""
+    print(f"[DDR3] Waiting up to {timeout_s:.0f}s for resident ISRAM 'DDR3 READY'...", flush=True)
+    t0 = time.monotonic()
+    text = read_until_any(ser, ["DDR3 READY", "CAMERA READY"], timeout_s=timeout_s)
+    elapsed = time.monotonic() - t0
+    if "DDR3 READY" in text:
+        print(f"\n[DDR3] Saw 'DDR3 READY' after {elapsed:.1f}s.", flush=True)
+        if "CAMERA READY" not in text:
+            rem = max(5.0, timeout_s - elapsed)
+            print(f"[DDR3] Waiting for 'CAMERA READY' monitor prompt ({rem:.0f}s max)...", flush=True)
+            text += read_until_any(ser, ["CAMERA READY"], timeout_s=rem)
+    else:
+        print(f"\n[DDR3] Saw 'CAMERA READY' after {elapsed:.1f}s (no 'DDR3 READY' banner before prompt).",
+              flush=True)
+    return text
+
+
+def uart_upload_fw(port: str, fw_bin: Path, wait_ddr3: bool = False, ddr3_timeout_s: float = 60.0):
     data = fw_bin.read_bytes()
     with open_serial(port, 115200, timeout=1.0) as ser:
-        ser.reset_input_buffer()
-        ser.write(b"\r\n")
-        ser.flush()
-        time.sleep(0.2)
+        if wait_ddr3:
+            wait_for_ddr3_ready(ser, timeout_s=ddr3_timeout_s)
+        else:
+            # Non-intrusive check: if board is mid-boot printing DDR3 init, wait for DDR3 READY / CAMERA READY
+            time.sleep(0.2)
+            pending = ser.read(ser.in_waiting or 0).decode("latin1", errors="replace")
+            if pending:
+                sys.stdout.write(pending)
+                sys.stdout.flush()
+                if ("DDR3" in pending and "DDR3 READY" not in pending and "CAMERA READY" not in pending):
+                    wait_for_ddr3_ready(ser, timeout_s=ddr3_timeout_s)
+            ser.reset_input_buffer()
+            ser.write(b"\r\n")
+            ser.flush()
+            time.sleep(0.2)
         ser.write(b"load\r\n")
         ser.flush()
         xmodem_send(ser, data)
         read_until_any(ser, ["LOAD OK", "CAMERA READY"], timeout_s=15.0)
         ser.write(b"run app\r\n")
         ser.flush()
-        read_until_any(ser, ["VP1902 ISP+NPU READY"], timeout_s=20.0)
+        read_until_any(ser, ["CMDS:", "VP1902 ISP+NPU READY", "STREAM_START"], timeout_s=25.0)
 
 
 def uart_upload_model(port: str, pkg_bin: Path, fast_baud: int = 115200):
@@ -339,7 +383,7 @@ def uart_upload_model(port: str, pkg_bin: Path, fast_baud: int = 115200):
         # stream if a previous model was already present in PL DDR4 0xDC000000).
         ser.write(b"\r\nhelp\r\n")
         ser.flush()
-        read_until_any(ser, ["| exit"], timeout_s=30.0)
+        read_until_any(ser, ["|exit", "| exit"], timeout_s=30.0)
         time.sleep(0.05)
         ser.reset_input_buffer()
         switched = False
@@ -405,11 +449,18 @@ def main() -> int:
     p_nat.add_argument("--port", default=DEFAULT_PORT)
     p_nat.add_argument("--riscv-prefix", default="")
 
+    p_wait = sub.add_parser("wait-ddr3", help="Wait for CVA6 ISRAM resident 'DDR3 READY' and 'CAMERA READY'")
+    p_wait.add_argument("--port", default=DEFAULT_PORT)
+    p_wait.add_argument("--timeout", type=float, default=60.0)
+
     p_fw = sub.add_parser("upload-fw", help="Upload runtime_npu_fpga_unified.bin over XMODEM and run app")
     p_fw.add_argument("--port", default=DEFAULT_PORT)
     p_fw.add_argument("--bin", type=Path,
                       default=resolve_default_artifact("runtime_npu_fpga_unified.bin",
                                                        BUILD_DIR / "runtime_npu_fpga_unified.bin"))
+    p_fw.add_argument("--wait-ddr3", action="store_true",
+                      help="Passively wait for resident ISRAM 'DDR3 READY' + 'CAMERA READY' before sending load")
+    p_fw.add_argument("--ddr3-timeout", type=float, default=60.0)
 
     p_mod = sub.add_parser("upload-model", help="Upload yolov8n_vp1902_pkg.bin into PL DDR4 0xDC000000 over UART")
     p_mod.add_argument("--port", default=DEFAULT_PORT)
@@ -427,6 +478,9 @@ def main() -> int:
                        default=resolve_default_artifact("yolov8n_vp1902_pkg.bin",
                                                         BUILD_DIR / "yolov8n_vp1902_pkg.bin"))
     p_dep.add_argument("--fast-baud", type=int, default=230400, choices=sorted(UART_DIV_MAP))
+    p_dep.add_argument("--wait-ddr3", action="store_true",
+                       help="Passively wait for resident ISRAM 'DDR3 READY' + 'CAMERA READY' before upload")
+    p_dep.add_argument("--ddr3-timeout", type=float, default=60.0)
     p_dep.add_argument("--skip-model", action="store_true", help="Skip UART model upload (if preloaded via JTAG)")
     p_dep.add_argument("--stream", action="store_true", help="Start continuous while(1) inference loop after deploy")
     p_dep.add_argument("--iters", type=int, default=1)
@@ -455,12 +509,15 @@ def main() -> int:
                 run_host_tests(args.model, pkg_out)
             fw_bin = BUILD_DIR / "runtime_npu_fpga_unified.bin"
             print_build_summary(fw_bin, pkg_out, summary_out, args.pdi, args.port)
+        elif args.command == "wait-ddr3":
+            with open_serial(args.port, 115200, timeout=1.0) as ser:
+                wait_for_ddr3_ready(ser, timeout_s=args.timeout)
         elif args.command == "upload-fw":
-            uart_upload_fw(args.port, args.bin)
+            uart_upload_fw(args.port, args.bin, wait_ddr3=args.wait_ddr3, ddr3_timeout_s=args.ddr3_timeout)
         elif args.command == "upload-model":
             uart_upload_model(args.port, args.pkg, args.fast_baud)
         elif args.command == "deploy":
-            uart_upload_fw(args.port, args.bin)
+            uart_upload_fw(args.port, args.bin, wait_ddr3=args.wait_ddr3, ddr3_timeout_s=args.ddr3_timeout)
             if not args.skip_model:
                 uart_upload_model(args.port, args.pkg, args.fast_baud)
                 if args.stream:

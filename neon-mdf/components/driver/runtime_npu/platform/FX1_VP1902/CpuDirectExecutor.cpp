@@ -1,5 +1,5 @@
 // CpuDirectExecutor.cpp -- Firmware interpreter for CpuDirect CD_PROGRAM (0x0B)
-// Synced with Q1 protocol v7 + FX1_VP1902 validateProgram / skip_structure_check / GraphHooks.
+// Synced with Q6 protocol v7 (mandatory upsampleStream default) + FX1_VP1902 runtime UpsampleMode.
 #include "CpuDirectExecutor.h"
 #ifndef NEON_FX1_FPGA
 #include "CpuDirectCoherence.h"
@@ -399,8 +399,12 @@ int CpuDirectExecutor::upsample(uint8_t src_sp, uint8_t dst_sp, uint8_t scale, c
   if (scale < 1u || scale > 15u || C == 0u || H == 0u || W == 0u) return -1;
   if (src_sp != CDP_SPACE_LOCAL && dst_sp != CDP_SPACE_LOCAL && !cd_is_gvu_bank(src_addr)) {
     const uint32_t ow = W * scale, oh = H * scale;
-#if defined(NEON_FX1_FPGA) && defined(NEON_FPGA_UPSAMPLE_STREAM)
-    if (C <= 0xFFFFu && H <= 0xFFFFu && W <= 0xFFFFu && uint64_t(W) * H * scale * scale <= 0xFFFFFFFFull)
+#if defined(NEON_FX1_FPGA) && !defined(NEON_FPGA_NO_UPSAMPLE_STREAM)
+    // Q6 default: INT8 streaming descriptor (HW §3.5C, TDMA_OP[27:26]: 01 packed-plane with 128-B row cache when
+    // ry == 1 || W <= 128, 11 per-output-row otherwise). FPGA_DEFS=-DNEON_FPGA_NO_UPSAMPLE_STREAM forces fallback;
+    // setUpsampleMode() also allows runtime selection after silicon A/B benchmarking.
+    if (upsample_mode_ == UPSAMPLE_STREAM &&
+        C <= 0xFFFFu && H <= 0xFFFFu && W <= 0xFFFFu && uint64_t(W) * H * scale * scale <= 0xFFFFFFFFull)
       return upsampleStream(src_addr, dst_addr, C, H, W, scale, scale);
 #endif
 #if defined(NEON_FX1_FPGA) && !defined(NEON_FPGA_UPSAMPLE_FULL)
@@ -409,7 +413,8 @@ int CpuDirectExecutor::upsample(uint8_t src_sp, uint8_t dst_sp, uint8_t scale, c
       const uint32_t plane_half = H * ow;
       /* Tier 1: Zero-wait-state DATA BRAM 2x horizontal expand + strided burst vertical COPY.
        * Replaces 409,600 1-byte PL DDR4 accesses with 128-bit bursts + 32-bit BRAM ALU ops! */
-      if (scale == 2u && (W & 3u) == 0u && bram_work_ != nullptr && bram_work_bytes_ >= 81920u &&
+      if (upsample_mode_ <= UPSAMPLE_BRAM &&
+          scale == 2u && (W & 3u) == 0u && bram_work_ != nullptr && bram_work_bytes_ >= 81920u &&
           plane_in <= 26624u && plane_half <= 55296u) {
         constexpr uint32_t kInCap = 26624u;
         constexpr uint32_t kOutCap = 55296u;
@@ -449,7 +454,7 @@ int CpuDirectExecutor::upsample(uint8_t src_sp, uint8_t dst_sp, uint8_t scale, c
       }
       /* Tier 2: 100% on-chip NPU SRAM_A -> SRAM_B horizontal upsample + strided burst vertical COPY.
        * Eliminates all 1-byte PL DDR4 reads/writes and eliminates PL DDR4 readback for odd rows! */
-      if (plane_in <= 98304u && plane_half <= 65536u) {
+      if (upsample_mode_ <= UPSAMPLE_SRAM && plane_in <= 98304u && plane_half <= 65536u) {
         const uint32_t c_chunk = std::min(C, std::min(98304u / plane_in, 65536u / plane_half));
         for (uint32_t c0 = 0u; c0 < C; c0 += c_chunk) {
           const uint32_t cc = std::min(c_chunk, C - c0);
@@ -776,7 +781,8 @@ int CpuDirectExecutor::run(const NeonCdProgramInstr &ins, const uint32_t *prog,
         const uint32_t s_addr = res(b1, a[0], b);
         const uint32_t len = a[2];
         const uint32_t base_bus = cd_bus_addr(bram_work_);
-        if (len <= 40960u) {
+        const uint32_t slot_cap = (bram_work_bytes_ >= 131072u) ? 65536u : 40960u;
+        if (len <= slot_cap) {
           int hit = -1;
           for (int s = 0; s < 2; ++s) {
             if (sramc_cache_[s].valid && sramc_cache_[s].src == s_addr && sramc_cache_[s].len == len) {
@@ -787,13 +793,13 @@ int CpuDirectExecutor::run(const NeonCdProgramInstr &ins, const uint32_t *prog,
           if (hit >= 0) {
             sramc_mru_ = static_cast<uint8_t>(hit);
             ++bram_sramc_hits_;
-            rc = cd_dma1d(base_bus + uint32_t(hit) * 40960u, a[1], len, 0, &stats_);
+            rc = cd_dma1d(base_bus + uint32_t(hit) * slot_cap, a[1], len, 0, &stats_);
           } else {
             const int victim = 1 - int(sramc_mru_);
-            if (victim == 1 && sramc_cache_[0].valid && sramc_cache_[0].len > 40960u) {
+            if (victim == 1 && sramc_cache_[0].valid && sramc_cache_[0].len > slot_cap) {
               sramc_cache_[0].valid = false;
             }
-            const uint32_t slot_bus = base_bus + uint32_t(victim) * 40960u;
+            const uint32_t slot_bus = base_bus + uint32_t(victim) * slot_cap;
             rc = cd_dma1d(s_addr, slot_bus, len, 0, nullptr);
             if (rc == 0) {
               sramc_cache_[victim] = {s_addr, len, true};
@@ -802,7 +808,7 @@ int CpuDirectExecutor::run(const NeonCdProgramInstr &ins, const uint32_t *prog,
             }
           }
         } else {
-          /* 64 KiB SRAM_C (21666f4 / profile2_1812): use full 0..len window as single slot. */
+          /* 64 KiB SRAM_C on 80 KiB BRAM buffer: use full 0..len window as single slot. */
           if (sramc_cache_[0].valid && sramc_cache_[0].src == s_addr && sramc_cache_[0].len == len) {
             sramc_mru_ = 0u;
             ++bram_sramc_hits_;

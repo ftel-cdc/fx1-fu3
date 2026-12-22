@@ -1,7 +1,7 @@
 // CpuDirectExecutor.h -- Firmware interpreter for CpuDirect CD_PROGRAM (0x0B)
-// Synced with Q1 protocol v7 (whole-graph CDP_BASES/CDP_TRACE, CDP_DFC_LOAD/START/WAIT,
-// CD_KIND_LUT_DIRECT, CD_HOST_LUT8, CD_HOST_PP_YOLOV8, upsampleStream) + FX1_VP1902
-// validateProgram() / skip_structure_check / GraphHooks extensions.
+// Synced with Q6 protocol v7 (whole-graph CDP_BASES/CDP_TRACE, CDP_DFC_LOAD/START/WAIT,
+// CD_KIND_LUT_DIRECT, CD_HOST_LUT8, CD_HOST_PP_YOLOV8, mandatory upsampleStream default) +
+// FX1_VP1902 validateProgram() / skip_structure_check / GraphHooks / runtime UpsampleMode.
 #pragma once
 #include <cstdint>
 #include "core/CpuDirectProgram.h"
@@ -42,6 +42,14 @@ public:
   bool bootOk() const { return boot_ok_; }
   void resetLutCache() { lut_hash_ = 0; lut_pending_ = false; }
 #ifdef NEON_FX1_FPGA
+  enum UpsampleMode : uint8_t {
+    UPSAMPLE_STREAM = 0u, // Q6 default: INT8 streaming TDMA_OP[27:26] = 01 (W<=128) / 11 (W>128)
+    UPSAMPLE_BRAM   = 1u, // Tier-1 DATA BRAM 2x expand + vertical COPY (falls back to SRAM/SPLIT)
+    UPSAMPLE_SRAM   = 2u, // Tier-2 on-chip SRAM_A -> SRAM_B + vertical COPY (falls back to SPLIT)
+    UPSAMPLE_SPLIT  = 3u, // Q5/Q6 opt-out: split-row TDMA_OP[27:26] = 00
+  };
+  void setUpsampleMode(UpsampleMode mode) { upsample_mode_ = mode; }
+  UpsampleMode upsampleMode() const { return upsample_mode_; }
   void resetHwShadow() {
     sauria_shadow_valid_ = false;
     tdma_shadow_valid_ = false;
@@ -134,6 +142,11 @@ private:
   uint8_t sramc_mru_ = 0u;
   uint32_t bram_sramc_hits_ = 0u;
   uint32_t bram_prog_refills_ = 0u;
+#if !defined(NEON_FPGA_NO_UPSAMPLE_STREAM)
+  UpsampleMode upsample_mode_ = UPSAMPLE_STREAM;
+#else
+  UpsampleMode upsample_mode_ = UPSAMPLE_BRAM;
+#endif
 #endif
   CdMmioStats stats_{};
 };

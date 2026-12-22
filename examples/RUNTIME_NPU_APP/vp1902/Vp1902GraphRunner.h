@@ -115,6 +115,13 @@ public:
     void setBramBuffers(uint32_t *prog_win, uint32_t prog_win_words,
                         uint8_t *work_buf, uint32_t work_buf_bytes);
     void setTdmaShadowEnabled(bool enable);
+#ifdef FX1_VP1902
+    void setUpsampleMode(CpuDirectExecutor::UpsampleMode mode);
+    CpuDirectExecutor::UpsampleMode upsampleMode() const;
+    int runUpsampleTest(uint32_t src_addr, uint32_t dst_addr,
+                        uint32_t C, uint32_t H, uint32_t W, uint32_t scale,
+                        CpuDirectExecutor::UpsampleMode mode, uint32_t *out_cycles);
+#endif
     bool bramAccelEnabled() const;
     bool tdmaShadowEnabled() const;
     bool npuReady() const { return npu_ready_; }

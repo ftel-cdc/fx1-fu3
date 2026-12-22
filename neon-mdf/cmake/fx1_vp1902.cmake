@@ -5,7 +5,7 @@ set(FX1_VP1902_PROFILE "ISRAM_48K" CACHE STRING
 set_property(CACHE FX1_VP1902_PROFILE PROPERTY STRINGS BRAM_200K ISRAM_48K UNIFIED)
 option(FX1_VP1902_UNIFIED_PDI "A combined ISP+NPU VP1902 PDI is available for this build" OFF)
 set(FX1_VP1902_UNIFIED_PDI_FILE
-    "/home/shared/fx1_fpga/runs/profile2_1812/m_fpt_fx1_camera_board_top.pdi"
+    "/home/balv/fpga_deploy/m_fpt_fx1_camera_board_top.pdi"
     CACHE FILEPATH "FPGA-server path to the combined ISP+NPU VP1902 PDI")
 set(FX1_VP1902_UNIFIED_EXEC_PROFILE "BRAM_200K" CACHE STRING
     "Executable region for a confirmed unified PDI")
@@ -156,7 +156,7 @@ target_include_directories(neon_mdf_device_FX1_VP1902 PUBLIC
   "${_vp1902_root}/Include")
 target_compile_definitions(neon_mdf_device_FX1_VP1902 PUBLIC
   FX1_VP1902 NEON_MDF_ARCH_RISCV "${_vp1902_profile_define}"
-  FX1_ISP_TARGET_COMMON_VER_ID=0x00010007u
+  FX1_ISP_TARGET_COMMON_VER_ID=0x00010008u
   FX1_VP1902_WORK_BASE=${VP1902_WORK_BASE_LD}u
   FX1_VP1902_CH2_RGB_BASE=${VP1902_CH2_BASE_LD}u
   FX1_VP1902_CH2_RGB_STRIDE=${VP1902_CH2_STRIDE_LD}u
