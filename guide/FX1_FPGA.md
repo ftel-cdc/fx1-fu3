@@ -356,14 +356,25 @@ Probe trên board 2026-12-22 (PASS), cycle:
 Code chạy từ ISRAM/SYSRAM **chậm hơn** CPU cũ: các target khác chạy được nhưng chậm hơn trên PDI này.
 
 **Lỗi còn mở (2026-12-23):**
-- Không có hình từ camera trên board ngày 2026-12-23, **không phải do CPU mới**: PDI 2212 và cả PDI 1812 (từng stream tốt
-  2026-12-18/19) đều báo `SNAP FAIL timeout` và `CSI LIVE CHECK delta=0` từ firmware boot. Trên 2212 bộ đếm khung CSI đứng
-  yên; trên 1812 nó tăng ~7 khung/s (cảm biến phát 30) và mọi khung đều bị rớt. Tối 2026-12-22 PDI 2212 còn báo
-  `CSI LIVE PASS`. Nghi phần cứng camera (cáp, FMC, nguồn cảm biến); chưa xác nhận.
-  `cam_open()` nay đòi bộ thu giao được ít nhất một khung, nếu không thì khởi động lại cảm biến + bộ thu (tối đa 3 lần;
-  điều kiện mới chưa chạy trên board).
-- Một lần ứng dụng treo cứng lúc khởi tạo mạng (không còn UART), không lặp lại ở 3 lần chạy sau. Gỡ treo:
-  build với `CFLAGS=-DNEON_FX1_DIAG_TICK=100`, ISR tick in task, `mepc`, số ngắt ra UART.
+- **Treo cứng, đã tái hiện** (không còn UART, ngắt tick cũng ngừng, không có exception; phải nạp lại PDI). Bài lặp `cam_open()` →
+  bật mạng → tắt mạng → `cam_close()` treo 3/3 lần chạy trên PDI 2212:
+
+  | Bố trí ảnh | Camera lúc boot | Treo ở |
+  |---|---|---|
+  | `FX1_FPGA_CAM_DUAL` (cached) | lỗi | vòng 8, trong `cam_open()`: đang cấu hình ISP hoặc nạp bảng IQ |
+  | `FX1_FPGA_CAM_DUAL` (cached) | tốt | vòng 1, camera đang phát, MAC vừa khởi động |
+  | `FX1_FPGA_CAM_DDR` (SYSRAM/ISRAM) | lỗi | vòng 35, trong `cam_open()`: đang cấu hình ISP (`FX1_SETUP_REST`) |
+
+  Đối chứng: PDI 1812 (CPU một nhân), đúng file ảnh `FX1_FPGA_CAM_DDR` đó, chạy đủ 40 vòng cả 2 lần → rất có thể lỗi thuộc PDI 2212.
+  Cả hai bố trí đều treo → không do target cached. Chưa thấy khi ứng dụng chạy ổn định (nhiều lần 1 phút). Đã loại trừ: `fence`
+  (~11 cycle), UART (36 000 loạt ghi 16 byte xen miss cache, ghi bẩn, DDR không cache: không treo). Gỡ treo:
+  `CFLAGS=-DNEON_FX1_DIAG_TICK=100`, ISR tick in task, `mepc`, số ngắt.
+- **Camera chập chờn theo từng lần nạp PDI**: tốt ở 2 lần boot (2026-12-22 22:32, 2026-12-23 13:43), lỗi ở các lần boot khác có log,
+  kể cả 2 lần với PDI 1812. Lúc lỗi firmware boot báo `SNAP FAIL`; trong cửa sổ đo 5 s (150 khung) số gói CSI như lúc tốt
+  (`delta_packets` 0x2864a), CRC 0, nhưng 0 khung kết thúc (`delta_csi_capture_ends`) và 2 lane abort mỗi khung
+  (`delta_aborts` 300) → cảm biến vẫn phát, bộ thu CSI-2 / D-PHY không nhận ranh giới khung. `cam_open()` nay đòi bộ thu giao
+  được ít nhất một khung, nếu không thì khởi động lại cảm biến + bộ thu (tối đa 3 lần): chạy đúng trên board nhưng không cứu được
+  camera; nạp lại PDI thì có lúc được.
 
 Lịch sử: PDI 1210 (`Xmipi_Fisp_Fh264_Feth_1210`, Xilinx CSI-2 RX, ISP v1.07, H.264 190 MHz, không PLIC/timer) chạy
 hai example bare metal (RAW 2.8 frame/s, H.264 9.2 frame/s với CPU bận); chi tiết `docs/md/net/cam_dual_stream.md`
