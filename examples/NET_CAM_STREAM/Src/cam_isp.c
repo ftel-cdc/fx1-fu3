@@ -573,7 +573,9 @@ static cam_status_t cam_link_up(const sensor_io_t *io) {
     return CAM_OK;
 }
 
-/* Frames reach the ISP: the receiver dropped fewer than CAM_LINK_CHECK_DROPS of the frames of CAM_LINK_CHECK_MS. */
+/* Frames reach the ISP: in CAM_LINK_CHECK_MS the receiver delivered at least one frame (FRAME_COUNT includes the
+ * dropped ones) and dropped fewer than CAM_LINK_CHECK_DROPS. A bad link may also count no frame at all, or a few per
+ * second and drop each of them (board 2026-12-23). */
 static bool cam_link_healthy(void) {
     cam_mipi_stats_t before;
     cam_mipi_stats_t after;
@@ -583,7 +585,9 @@ static bool cam_link_healthy(void) {
         pump();
     }
     cam_mipi_get_stats(&after);
-    return after.drops - before.drops < CAM_LINK_CHECK_DROPS;
+    const uint32_t drops = after.drops - before.drops;
+    const uint32_t counted = after.frames - before.frames;
+    return counted > drops && drops < CAM_LINK_CHECK_DROPS;
 }
 
 cam_status_t cam_open(const cam_config_t *config) {
@@ -706,7 +710,7 @@ static cam_status_t cam_start(void) {
         if (cam_link_healthy() || attempt >= CAM_LINK_ATTEMPTS) {
             break;
         }
-        ++link_restarts; /* the receiver drops every frame: sensor and receiver again */
+        ++link_restarts; /* the receiver delivers no frame or drops several: sensor and receiver again */
         if (!imx274_stream_off()) {
             record_fault(0xFD07u);
             return CAM_E_SENSOR;

@@ -8,7 +8,7 @@ get_filename_component(NEON_MDF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../neon-mdf
 include(${NEON_MDF_PATH}/tools/cmake/project.cmake)
 # FX1_FPGA_CAM: image in the monitor's window; FX1_FPGA_CAM_DDR (PDI profile1_crypto_1712 on): image in the DDR4
 # through the stage-2 loader, which also checks execution from the DDR4.
-if(NOT NEON_MDF_TARGET MATCHES "^FX1_FPGA_CAM(_DDR)?$")
+if(NOT NEON_MDF_TARGET MATCHES "^FX1_FPGA_CAM(_DDR|_DUAL)?$")
   message(FATAL_ERROR "FX1_CRYPTO_TEST runs on the FPGA camera image Profile 1 (cmake --preset FX1_FPGA_CAM or "
                       "FX1_FPGA_CAM_DDR)")
 endif()
@@ -40,7 +40,7 @@ target_link_libraries(fx1_crypto_test PRIVATE neon_mdf_mbedtls neon_mdf::freerto
 target_compile_options(fx1_crypto_test PRIVATE -Wall -Wextra)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-if(NEON_MDF_TARGET STREQUAL "FX1_FPGA_CAM_DDR")
+if(NEON_MDF_TARGET MATCHES "^FX1_FPGA_CAM_(DDR|DUAL)$")
   set(_crypto_loader --loader $<TARGET_FILE:fx1_fpga_loader>)
   set(_crypto_loader_target fx1_fpga_loader)
 endif()

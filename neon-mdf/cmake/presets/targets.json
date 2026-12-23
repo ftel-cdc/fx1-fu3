@@ -114,6 +114,18 @@
       }
     },
     {
+      "name": "FX1_FPGA_CAM_DUAL",
+      "displayName": "FX1 FPGA camera image Profile 1, dual-core CPU with cached DDR4 (image, heap and stacks at 0xB0000000, stage-2 loader)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/FX1_FPGA_CAM_DUAL",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "${fileDir}/../toolchain/fx1.cmake",
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "NEON_MDF_TARGET": "FX1_FPGA_CAM_DUAL",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
       "name": "FX1_FPGA_SYSRAM",
       "displayName": "FX1 FPGA, image in SYSRAM (stage-2 loader; needs a PDI that executes from SYSRAM)",
       "generator": "Ninja",
@@ -166,6 +178,10 @@
     {
       "name": "FX1_FPGA_CAM_DDR",
       "configurePreset": "FX1_FPGA_CAM_DDR"
+    },
+    {
+      "name": "FX1_FPGA_CAM_DUAL",
+      "configurePreset": "FX1_FPGA_CAM_DUAL"
     }
   ]
 }

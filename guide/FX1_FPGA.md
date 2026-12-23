@@ -16,6 +16,7 @@ Từ 2026-12-09 VP không còn được phát triển; mọi kiểm thử chạy
 | `FX1_FPGA_CAM` | như `FX1_FPGA`, cho **ảnh camera Profile 1** (FOX MIPI + ISP v1.08 + H.264 + MAC + crypto, PLIC + timer FU3: FreeRTOS), `.eth_dma` ở DDR4 | monitor camera (`CAMERA READY`, `load`/`run app`) | `NET_CAM_STREAM`, `NET_CAM_H264`, `FX1_CRYPTO_TEST` (§9) |
 | `FX1_FPGA_CAM_SYSRAM` | như `FX1_FPGA_SYSRAM` trên ảnh camera Profile 1 (`.eth_dma` ở DDR4) | loader tầng 2 qua monitor camera | `NET_WEBRTC_WHIP`, `NET_CAM_WEBRTC` (§9) |
 | `FX1_FPGA_CAM_DDR` | ảnh camera Profile 1 **từ PDI `profile1_crypto_1712`**: ảnh ở DDR4 `0xB0000000` (≤ 128 MiB), code "warm" chép vào cửa sổ 200 KiB, `.rodata/.data` chép vào SYSRAM, code "cold" chạy tại chỗ ở DDR4 (`fx1_fpga_ddr.ld.S`) | loader tầng 2 qua monitor camera (hoặc `load ddr`/`run ddr`) | `NET_CAM_WEBRTC` (mặc định), `FX1_CRYPTO_TEST` (§9.1) |
+| `FX1_FPGA_CAM_DUAL` | ảnh camera Profile 1 với **CPU hai nhân có cache** (PDI build `PROFILE1_DUAL_CACHE=ddr`): code, dữ liệu, heap và stack đều ở DDR4 cached `0xB0000000`, chạy tại chỗ (`fx1_fpga_ddr_cached.ld.S`); bộ nhớ DMA ở DDR4 không cache | loader tầng 2 qua monitor camera (hoặc `load ddr`/`run ddr`) | `FX1_CRYPTO_TEST` (mới build), ứng dụng ngoài repo (§9.3) |
 
 ## 1. Ảnh FPGA cung cấp gì
 
@@ -331,6 +332,38 @@ phần mềm 0; verify CertificateVerify SHA-384 của pion lấy 256 bit trái 
 Kiểm lại hai example camera theo `guide/FX1_CAM_STREAM_QUICKSTART.md` (PDI nạp lại 18:39, máy dev nhận qua USB-Eth):
 `NET_CAM_H264` ~9.7 frame/s, 1119 AU trong 120 s không mất gói, giải mã không lỗi; `NET_CAM_STREAM` ~2.1 frame/s,
 ~54 Mbit/s, 123 frame I420 đủ trong 60 s; 8 lần chạy liên tiếp không nạp lại PDI đều `link_restarts` 0, exit PASS.
+
+### 9.3 PDI `profile1_dualcpu_ddr4_2212`: CPU hai nhân có cache (2026-12-22)
+
+PDI `/home/shared/fx1_fpga/runs/profile1_dualcpu_ddr4_2212/m_fpt_fx1_camera_board_top.pdi`; tài liệu của nhóm FPGA:
+fx1_v2_fpga `dev` `4a57044` `camera_bringup/PROFILE_1_DUAL.md`. Bản đồ địa chỉ và ngắt như PDI 1812. Khác:
+- 2 × CVA6 100 MHz, L1 I$ 16 KiB / D$ 32 KiB write-back mỗi hart, L2 256 KiB chung. Ứng dụng chỉ chạy trên hart 0: firmware
+  boot cho hart 1 ngủ, mọi ngắt của hart 1 nối 0 trong RTL (`FX1_NUM_HARTS` vẫn 1).
+- CPU cache **một** vùng, chọn lúc build PDI, không coherent với DMA. PDI này là bản `ddr`: `0xB0000000..0xBFFFFFFF`
+  → target `FX1_FPGA_CAM_DUAL`. Bản `boot` thì dùng `FX1_FPGA_CAM_DDR`. Probe in `P cached_region`.
+- Quy tắc: buffer thiết bị đọc/ghi phải ở DDR4 dưới `0xB0000000` (`.eth_dma`, `.aes_dma`, vùng ISP/H.264). Driver ETH từ
+  chối con trỏ zero-copy vào vùng cached (`FX1_ETH_DMA_SIZE`). Không cần `cbo.*` khi giữ quy tắc này.
+
+Probe trên board 2026-12-22 (PASS), cycle:
+
+| | CPU 2212 | CPU một nhân (1712) |
+|---|---|---|
+| Lệnh từ DDR4 `0xB0000000` | 1.04 / lệnh | 18.9 / lệnh |
+| Lệnh từ ISRAM / SYSRAM | 10.6 / 15.4 | 3.2 / 8.0 |
+| Đọc 4 KiB lần hai: DDR4 cached / cửa sổ DMA `0xA1000000` | 3 081 / 49 942 | — |
+| `fence iorw, iorw` / `fence.i` | ~11 / ~86 000 | — |
+
+Code chạy từ ISRAM/SYSRAM **chậm hơn** CPU cũ: các target khác chạy được nhưng chậm hơn trên PDI này.
+
+**Lỗi còn mở (2026-12-23):**
+- Không có hình từ camera trên board ngày 2026-12-23, **không phải do CPU mới**: PDI 2212 và cả PDI 1812 (từng stream tốt
+  2026-12-18/19) đều báo `SNAP FAIL timeout` và `CSI LIVE CHECK delta=0` từ firmware boot. Trên 2212 bộ đếm khung CSI đứng
+  yên; trên 1812 nó tăng ~7 khung/s (cảm biến phát 30) và mọi khung đều bị rớt. Tối 2026-12-22 PDI 2212 còn báo
+  `CSI LIVE PASS`. Nghi phần cứng camera (cáp, FMC, nguồn cảm biến); chưa xác nhận.
+  `cam_open()` nay đòi bộ thu giao được ít nhất một khung, nếu không thì khởi động lại cảm biến + bộ thu (tối đa 3 lần;
+  điều kiện mới chưa chạy trên board).
+- Một lần ứng dụng treo cứng lúc khởi tạo mạng (không còn UART), không lặp lại ở 3 lần chạy sau. Gỡ treo:
+  build với `CFLAGS=-DNEON_FX1_DIAG_TICK=100`, ISR tick in task, `mepc`, số ngắt ra UART.
 
 Lịch sử: PDI 1210 (`Xmipi_Fisp_Fh264_Feth_1210`, Xilinx CSI-2 RX, ISP v1.07, H.264 190 MHz, không PLIC/timer) chạy
 hai example bare metal (RAW 2.8 frame/s, H.264 9.2 frame/s với CPU bận); chi tiết `docs/md/net/cam_dual_stream.md`

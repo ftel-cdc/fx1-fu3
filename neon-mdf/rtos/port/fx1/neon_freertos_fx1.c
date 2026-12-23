@@ -91,10 +91,34 @@ void vPortSetupTimerInterrupt(void)
 }
 #endif
 
+#if defined(NEON_FX1_DIAG_TICK)
+/* Chẩn đoán treo (-DNEON_FX1_DIAG_TICK=<số tick>): cứ mỗi chừng ấy tick, ISR in
+ * thẳng ra UART task đang chạy, mepc, số ngắt và ISR dài nhất. Hết in = CPU
+ * đứng hẳn (bus không trả lời); còn in với cùng mepc = kẹt trong phần mềm. */
+static uint32_t diag_ticks, diag_ext, diag_last_source, diag_isr_max;
+static void diag_report(void)
+{
+    uint32_t mepc;
+    __asm__ volatile("csrr %0, mepc" : "=r"(mepc));
+    fx1_puts("\nDIAG tick="); fx1_putdec(diag_ticks);
+    fx1_puts(" task="); fx1_puts(pcTaskGetName(NULL));
+    fx1_puts(" mepc="); fx1_puthex(mepc);
+    fx1_puts(" ext="); fx1_putdec(diag_ext);
+    fx1_puts(" src="); fx1_putdec(diag_last_source);
+    fx1_puts(" isr_max="); fx1_putdec(diag_isr_max);
+    fx1_puts("\n");
+    diag_isr_max = 0;
+}
+#endif
+
 static BaseType_t plic_dispatch(void)
 {
     uint32_t source = fx1_plic_claim(FX1_PLIC_CONTEXT_HART_M(0));
     BaseType_t woken = pdFALSE;
+#if defined(NEON_FX1_DIAG_TICK)
+    ++diag_ext;
+    diag_last_source = source;
+#endif
     if (source != 0) {
         if (source >= FX1_PLIC_NUM_SOURCES || irq_handlers[source].handler == NULL)
             fx1_fail(0xF102);
@@ -109,6 +133,9 @@ static BaseType_t plic_dispatch(void)
 void freertos_risc_v_application_interrupt_handler(uint32_t mcause)
 {
     BaseType_t woken = pdFALSE;
+#if defined(NEON_FX1_DIAG_TICK)
+    const uint64_t diag_start = fx1_mtime();
+#endif
     if (mcause == (FX1_MCAUSE_INTERRUPT | FX1_IRQ_M_EXT)) {
         woken = plic_dispatch();
 #if FX1_HAS_TICK_TIMER
@@ -120,6 +147,11 @@ void freertos_risc_v_application_interrupt_handler(uint32_t mcause)
     } else {
         fx1_fail(0xF101);
     }
+#if defined(NEON_FX1_DIAG_TICK)
+    const uint32_t diag_cycles = (uint32_t)(fx1_mtime() - diag_start);
+    if (diag_cycles > diag_isr_max) diag_isr_max = diag_cycles;
+    if (mcause == (FX1_MCAUSE_INTERRUPT | FX1_IRQ_M_TIMER) && ++diag_ticks % (NEON_FX1_DIAG_TICK) == 0) diag_report();
+#endif
     portYIELD_FROM_ISR(woken);
 }
 

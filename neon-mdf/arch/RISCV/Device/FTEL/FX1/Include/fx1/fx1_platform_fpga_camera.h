@@ -26,6 +26,12 @@
  * FU3 timer (ID 0x72130200, 1 kHz reload interrupt on MTIP) and FU3 PLIC
  * (MAC injection claimed as ID 6 on MEIP) present as on the Ethernet image.
  *
+ * Dual-core CPU (profile1_dualcpu_ddr4_2212 on, fx1_v2_fpga camera_bringup/PROFILE_1_DUAL.md): two CVA6 at 100 MHz
+ * with L1 and a shared 256 KiB L2, same address and interrupt map. Only hart 0 runs applications (hart 1 is parked by
+ * the resident firmware and takes no interrupt), so FX1_NUM_HARTS stays 1. The CPU caches one region, not coherent
+ * with DMA, chosen when the PDI is built: the DDR4 0xB0000000..0xBFFFFFFF (PROFILE1_DUAL_CACHE=ddr: target
+ * FX1_FPGA_CAM_DUAL) or the boot SRAM (boot: the other FX1_FPGA_CAM targets). tools/fx1_fpga/probe tells which.
+ *
  * Applications run FreeRTOS (tick: FU3 timer) with the MAC, the encoder and
  * the ISP on PLIC sources (rtos/port/fx1/neon_freertos_fx1.c).
  */
@@ -129,7 +135,13 @@
 #undef FX1_ETH_DMA_BASE
 #define FX1_ETH_DMA_BASE FX1_U32(0x00000000)
 #undef FX1_ETH_DMA_SIZE
+#if defined(FX1_FPGA_DDR_CACHED)
+/* Target FX1_FPGA_CAM_DUAL: the image and its heap lie in the cached DDR4 from FX1_FPGA_DDR_EXEC_BASE on, which the
+ * MAC would read behind the CPU's back: a payload pointer there is refused, as one into the SYSRAM. */
+#define FX1_ETH_DMA_SIZE FX1_FPGA_DDR_EXEC_BASE
+#else
 #define FX1_ETH_DMA_SIZE (FX1_FPGA_DDR4_BASE + FX1_FPGA_DDR4_SIZE)
+#endif
 /* ETH_DMA_AXI_CFG: bufferable + modifiable (0011) for reads and writes. It
  * resets to 0, and the 32 -> 512-bit upsizer in front of the DDR4 controller
  * (no narrow bursts) then splits the descriptor and data bursts: the DMA read

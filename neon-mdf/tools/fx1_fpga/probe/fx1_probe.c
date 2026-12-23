@@ -14,7 +14,7 @@
  * on MEIP, complete). Camera Profile 1 PDIs (AES CSR present): DDR4 execution
  * at 0xB0000000, fetch/load/store/copy speed of ISRAM, SYSRAM and DDR4, AES /
  * AES DMA / ECDSA register dumps and one 4 KiB DMA copy inside 0xA1000000
- * (profile1_crypto_1712 on).
+ * (profile1_crypto_1712 on); the region a dual-core CPU caches, mcycle through wfi.
  *
  * Build: tools/fx1_fpga/probe/build.sh; run: fx1_fpga_uart.py run fx1_probe.elf.
  */
@@ -668,6 +668,97 @@ static void probe_profile1(void)
     REG(P1_DMA_CSR + DMA_IRQ_CH) = 0xFFFFFFFFu;
 }
 
+/* Position-independent loops, copied into the DDR4 by copy_to_ddr(). */
+static uint32_t __attribute__((noinline, aligned(64))) read4k_loop(uint32_t address)
+{
+    const uint32_t start = cycles();
+    for (uint32_t i = 0; i < 1024u; ++i) (void)((volatile uint32_t *)(uintptr_t)address)[i];
+    return cycles() - start;
+}
+
+static uint32_t __attribute__((noinline, aligned(64))) fence_loop(uint32_t dirty, uint32_t count)
+{
+    if (dirty != 0u)
+        for (uint32_t i = 0; i < 8192u; ++i) ((volatile uint32_t *)(uintptr_t)dirty)[i] = i;
+    const uint32_t start = cycles();
+    for (uint32_t i = 0; i < count; ++i) __asm__ volatile("fence iorw, iorw" ::: "memory");
+    return cycles() - start;
+}
+
+static uint32_t __attribute__((noinline, aligned(64))) fence_i_once(uint32_t dirty)
+{
+    if (dirty != 0u)
+        for (uint32_t i = 0; i < 8192u; ++i) ((volatile uint32_t *)(uintptr_t)dirty)[i] = i;
+    const uint32_t start = cycles();
+    __asm__ volatile("fence.i" ::: "memory");
+    return cycles() - start;
+}
+
+static uintptr_t copy_to_ddr(uint32_t address, const void *code)
+{
+    const uint32_t *src = code;
+    for (uint32_t i = 0; i < 64u; ++i) REG(address + 4u * i) = src[i];
+    __asm__ volatile("fence iorw, iorw; fence.i" ::: "memory");
+    return (uintptr_t)address;
+}
+
+/* Dual-core CPU (fx1_v2_fpga camera_bringup/PROFILE_1_DUAL.md): which region the PDI caches (none on the single-core
+ * CPU). A second pass over 4 KiB that costs far less than the same pass over the uncached SYSRAM hits the cache. */
+static void probe_cache(void)
+{
+    uint32_t dummy;
+    line_dec("mhartid", CSR_READ(mhartid));
+    line_hex("hart1_ack", REG(0x0100FFC4u)); /* 1: hart 1 answered the boot handshake */
+    if (probe_try_load(P1_DDR_DATA, &dummy) != 0u) return;
+    /* The loops run from the DDR4: from the uncached SYSRAM their own fetches would hide the data cache. */
+    uint32_t (*const read4k)(uint32_t) = (uint32_t (*)(uint32_t))copy_to_ddr(P1_DDR_EXEC + 0x2000u, (const void *)&read4k_loop);
+    uint32_t (*const fence_n)(uint32_t, uint32_t) =
+        (uint32_t (*)(uint32_t, uint32_t))copy_to_ddr(P1_DDR_EXEC + 0x3000u, (const void *)&fence_loop);
+    uint32_t (*const fence_i)(uint32_t) = (uint32_t (*)(uint32_t))copy_to_ddr(P1_DDR_EXEC + 0x4000u, (const void *)&fence_i_once);
+    (void)read4k(P1_DDR_DATA);
+    const uint32_t ddr = read4k(P1_DDR_DATA);
+    (void)read4k(P1_DMA_WINDOW + 0x00100000u);
+    const uint32_t dma = read4k(P1_DMA_WINDOW + 0x00100000u);
+    (void)read4k(ISRAM_BASE);
+    const uint32_t boot = read4k(ISRAM_BASE);
+    const uint32_t sysram = read4k(SYSRAM_BASE + 0x00200000u);
+    /* 16 fences with nothing dirty, then each after dirtying 0 / 32 KiB of cached DDR4: a fence that writes the whole
+     * data cache back would make every driver barrier expensive. */
+    (void)fence_i(0u);
+    line_dec("fence16_cycles_clean", fence_n(0u, 16u));
+    line_dec("fence16_cycles_dirty32k", fence_n(P1_DDR_DATA, 16u));
+    line_dec("fence1_cycles_dirty32k", fence_n(P1_DDR_DATA, 1u));
+    line_dec("fence_i_cycles_clean", fence_i(0u));
+    line_dec("fence_i_cycles_dirty32k", fence_i(P1_DDR_DATA));
+    line_dec("cache_warm4k_ddr_b8", ddr);
+    line_dec("cache_warm4k_ddr_a1", dma);
+    line_dec("cache_warm4k_isram", boot);
+    line_dec("cache_warm4k_sysram", sysram);
+    put_text(ddr * 2u < dma ? "P cached_region ddr (target FX1_FPGA_CAM_DUAL)\n"
+             : boot * 2u < sysram ? "P cached_region boot or none (target FX1_FPGA_CAM_DDR)\n"
+                                  : "P cached_region none (target FX1_FPGA_CAM_DDR)\n");
+    expect(dma * 2u > sysram, "DMA window 0xA1000000 is uncached");
+
+    /* The time base of the BSP is mcycle: it must keep counting while the idle task sleeps in wfi. */
+    REG(TIMER_BASE + TIMER_CTRL) = 0u;
+    REG(TIMER_BASE + TIMER_STATUS) = 0xFu;
+    REG(TIMER_BASE + TIMER_PSC) = 0u;
+    REG(TIMER_BASE + TIMER_LOAD) = 999999u; /* 10 ms */
+    REG(TIMER_BASE + TIMER_CNT) = 0u;
+    REG(TIMER_BASE + TIMER_IER) = 1u;
+    __asm__ volatile("csrs mie, %0" :: "r"(MIE_MTIE)); /* mstatus.MIE = 0: wakes wfi, takes no trap */
+    const uint32_t start = cycles();
+    REG(TIMER_BASE + TIMER_CTRL) = 3u;
+    while ((REG(TIMER_BASE + TIMER_STATUS) & 1u) == 0u) __asm__ volatile("wfi");
+    const uint32_t slept = cycles() - start;
+    __asm__ volatile("csrc mie, %0" :: "r"(MIE_MTIE));
+    REG(TIMER_BASE + TIMER_CTRL) = 0u;
+    REG(TIMER_BASE + TIMER_IER) = 0u;
+    REG(TIMER_BASE + TIMER_STATUS) = 0xFu;
+    line_dec("wfi_10ms_mcycles", slept);
+    expect(slept > 990000u && slept < 1010000u, "mcycle counts at 100 MHz through wfi");
+}
+
 uint32_t probe_main(void)
 {
     put_text("\nFX1 PROBE start\n");
@@ -675,6 +766,7 @@ uint32_t probe_main(void)
     probe_memories();
     probe_exec();
     probe_profile1();
+    probe_cache();
     probe_timer();
     probe_plic();
     line_dec("failures", s_failures);
