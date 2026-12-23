@@ -1,0 +1,51 @@
+menu "ETH_ACCEPTANCE example"
+
+config ETH_ACC_COLOR
+    bool "Colour the results (ANSI escape codes)"
+    default y
+
+config ETH_ACC_STRESS_FRAMES
+    int "Random frames of the RMII / DMA stress check"
+    default 10000
+    range 100 100000
+
+config ETH_ACC_LINK_TIMEOUT_MS
+    int "Wait for auto-negotiation with the link partner (ms)"
+    default 8000
+    range 1000 60000
+
+config ETH_ACC_PEER_TIMEOUT_MS
+    int "Wait for a peer to answer ARP (ms)"
+    default 40000
+    range 1000 120000
+    help
+        A switch port running classic spanning tree forwards about 30 s after
+        the link comes up (lab LAN).
+
+config ETH_ACC_OWN_IP_A
+    string "Board address on network A"
+    default "192.168.54.12"
+
+config ETH_ACC_PEER_IP_A
+    string "Peer to ping on network A"
+    default "192.168.54.1"
+    help
+        USB-Ethernet adapter of the development PC, cabled to port 1.
+
+config ETH_ACC_OWN_IP_B
+    string "Board address on network B"
+    default "172.27.54.12"
+
+config ETH_ACC_PEER_IP_B
+    string "Peer to ping on network B"
+    default "172.27.54.10"
+    help
+        Gateway of the lab LAN. The test asks for both peers in turn and uses
+        the one that answers.
+
+config ETH_ACC_PINGS
+    int "Pings per frame size"
+    default 100
+    range 1 10000
+
+endmenu
