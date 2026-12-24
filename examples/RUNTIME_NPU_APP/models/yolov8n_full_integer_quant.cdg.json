@@ -3,7 +3,7 @@
  "steps": 109,
  "fragments": 87,
  "views": 27,
- "stream_bytes": 130460,
+ "stream_bytes": 55904,
  "kinds": {
   "0": 63,
   "1": 6,
@@ -14,9 +14,9 @@
  },
  "arena": 3276800,
  "arena_bound": 2867200,
- "const": 10985280,
- "bram": 3684864,
- "ddr": 12633984,
+ "const": 11836800,
+ "bram": 3611840,
+ "ddr": 13485504,
  "mem": "auto",
  "trace": "hash",
  "cross": true,
@@ -24,25 +24,25 @@
   "PROG": {
    "addr": "0xc0000000",
    "mem": "bram",
-   "bytes": 138496
+   "bytes": 65472
   },
   "STAGE": {
-   "addr": "0xc0021d00",
+   "addr": "0xc000ffc0",
    "mem": "bram",
    "bytes": 262144
   },
   "TRACE": {
-   "addr": "0xc0061d00",
+   "addr": "0xc004ffc0",
    "mem": "bram",
    "bytes": 696
   },
   "PP": {
-   "addr": "0xc0061fc0",
+   "addr": "0xc0050280",
    "mem": "bram",
    "bytes": 6672
   },
   "ARENA": {
-   "addr": "0xc0063a00",
+   "addr": "0xc0051cc0",
    "mem": "bram",
    "bytes": 3276800
   },
@@ -54,654 +54,654 @@
   "CONST": {
    "addr": "0xd0192840",
    "mem": "ddr",
-   "bytes": 10985280
+   "bytes": 11836800
   }
  },
  "io": [
   {
    "dir": 0,
    "index": 0,
-   "addr": "0xc01f3a00",
+   "addr": "0xc01e1cc0",
    "bytes": 1228800
   },
   {
    "dir": 1,
    "index": 0,
-   "addr": "0xc00e6e00",
+   "addr": "0xc00d50c0",
    "bytes": 16800
   },
   {
    "dir": 1,
    "index": 1,
-   "addr": "0xc0063a00",
+   "addr": "0xc0051cc0",
    "bytes": 537600
   },
   {
    "dir": 2,
    "index": 0,
-   "addr": "0xc0062240",
+   "addr": "0xc0050500",
    "bytes": 6032
   },
   {
    "dir": 3,
    "index": 0,
-   "addr": "0xc0061fc0",
+   "addr": "0xc0050280",
    "bytes": 640
   }
  ],
- "dfc_jobs": 49,
- "hoisted": 48,
- "patched": 30,
+ "dfc_jobs": 60,
+ "hoisted": 59,
+ "patched": 33,
  "dropped": 0,
- "dfc_words_written": 3223,
+ "dfc_words_written": 4130,
  "ops": [
   {
    "frag": 0,
    "src": 0,
    "op": "top.Conv",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 1638400
   },
   {
    "frag": 1,
    "src": 1,
    "op": "top.Conv",
-   "out": "0xc01f3a00",
+   "out": "0xc01e1cc0",
    "bytes": 819200
   },
   {
    "frag": 2,
    "src": 2,
    "op": "top.Conv",
-   "out": "0xc02bba00",
+   "out": "0xc02a9cc0",
    "bytes": 819200
   },
   {
    "frag": 3,
    "src": 4,
    "op": "top.Conv",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 409600
   },
   {
    "frag": 4,
    "src": 5,
    "op": "top.Conv",
-   "out": "0xc00c7a00",
+   "out": "0xc00b5cc0",
    "bytes": 409600
   },
   {
    "frag": 5,
    "src": 6,
    "op": "top.Add",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 409600
   },
   {
    "frag": 6,
    "src": 8,
    "op": "top.Concat",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 1228800
   },
   {
    "frag": 7,
    "src": 9,
    "op": "top.Conv",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 819200
   },
   {
    "frag": 8,
    "src": 10,
    "op": "top.Conv",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 409600
   },
   {
    "frag": 9,
    "src": 11,
    "op": "top.Conv",
-   "out": "0xc00c7a00",
+   "out": "0xc00b5cc0",
    "bytes": 409600
   },
   {
    "frag": 10,
    "src": 14,
    "op": "top.Conv",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 204800
   },
   {
    "frag": 11,
    "src": 15,
    "op": "top.Conv",
-   "out": "0xc0095a00",
+   "out": "0xc0083cc0",
    "bytes": 204800
   },
   {
    "frag": 12,
    "src": 16,
    "op": "top.Add",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 204800
   },
   {
    "frag": 13,
    "src": 17,
    "op": "top.Conv",
-   "out": "0xc0095a00",
+   "out": "0xc0083cc0",
    "bytes": 204800
   },
   {
    "frag": 14,
    "src": 18,
    "op": "top.Conv",
-   "out": "0xc012ba00",
+   "out": "0xc0119cc0",
    "bytes": 204800
   },
   {
    "frag": 15,
    "src": 19,
    "op": "top.Add",
-   "out": "0xc0095a00",
+   "out": "0xc0083cc0",
    "bytes": 204800
   },
   {
    "frag": 16,
    "src": 20,
    "op": "top.Concat",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 819200
   },
   {
    "frag": 17,
    "src": 21,
    "op": "top.Conv",
-   "out": "0xc012ba00",
+   "out": "0xc0119cc0",
    "bytes": 409600
   },
   {
    "frag": 18,
    "src": 22,
    "op": "top.Conv",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 153600
   },
   {
    "frag": 19,
    "src": 23,
    "op": "top.Conv",
-   "out": "0xc01f3a00",
+   "out": "0xc01e1cc0",
    "bytes": 204800
   },
   {
    "frag": 20,
    "src": 26,
    "op": "top.Conv",
-   "out": "0xc01a8a00",
+   "out": "0xc0196cc0",
    "bytes": 64000
   },
   {
    "frag": 21,
    "src": 27,
    "op": "top.Conv",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 102400
   },
   {
    "frag": 22,
    "src": 28,
    "op": "top.Add",
-   "out": "0xc0225a00",
+   "out": "0xc0213cc0",
    "bytes": 102400
   },
   {
    "frag": 23,
    "src": 29,
    "op": "top.Conv",
-   "out": "0xc01a8a00",
+   "out": "0xc0196cc0",
    "bytes": 76800
   },
   {
    "frag": 24,
    "src": 30,
    "op": "top.Conv",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 102400
   },
   {
    "frag": 25,
    "src": 31,
    "op": "top.Add",
-   "out": "0xc023ea00",
+   "out": "0xc022ccc0",
    "bytes": 102400
   },
   {
    "frag": 26,
    "src": 32,
    "op": "top.Concat",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 409600
   },
   {
    "frag": 27,
    "src": 33,
    "op": "top.Conv",
-   "out": "0xc0212e00",
+   "out": "0xc02010c0",
    "bytes": 204800
   },
   {
    "frag": 28,
    "src": 34,
    "op": "top.Conv",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 32000
   },
   {
    "frag": 29,
    "src": 35,
    "op": "top.Conv",
-   "out": "0xc01b5200",
+   "out": "0xc01a34c0",
    "bytes": 102400
   },
   {
    "frag": 30,
    "src": 38,
    "op": "top.Conv",
-   "out": "0xc019c200",
+   "out": "0xc018a4c0",
    "bytes": 16000
   },
   {
    "frag": 31,
    "src": 39,
    "op": "top.Conv",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 51200
   },
   {
    "frag": 32,
    "src": 40,
    "op": "top.Add",
-   "out": "0xc01ce200",
+   "out": "0xc01bc4c0",
    "bytes": 51200
   },
   {
    "frag": 33,
    "src": 41,
    "op": "top.Concat",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 153600
   },
   {
    "frag": 34,
    "src": 42,
    "op": "top.Conv",
-   "out": "0xc01c1a00",
+   "out": "0xc01afcc0",
    "bytes": 32000
   },
   {
    "frag": 35,
    "src": 43,
    "op": "top.Conv",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 51200
   },
   {
    "frag": 36,
    "src": 44,
    "op": "top.MaxPool",
-   "out": "0xc019c200",
+   "out": "0xc018a4c0",
    "bytes": 51200
   },
   {
    "frag": 37,
    "src": 45,
    "op": "top.MaxPool",
-   "out": "0xc01a8a00",
+   "out": "0xc0196cc0",
    "bytes": 51200
   },
   {
    "frag": 38,
    "src": 46,
    "op": "top.MaxPool",
-   "out": "0xc01b5200",
+   "out": "0xc01a34c0",
    "bytes": 51200
   },
   {
    "frag": 39,
    "src": 48,
    "op": "top.Conv",
-   "out": "0xc027ac80",
+   "out": "0xc0268f40",
    "bytes": 32000
   },
   {
    "frag": 40,
    "src": 49,
    "op": "top.Cast",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 32000
   },
   {
    "frag": 41,
    "src": 50,
    "op": "top.Interp",
-   "out": "0xc01f3a00",
+   "out": "0xc01e1cc0",
    "bytes": 128000
   },
   {
    "frag": 42,
    "src": 52,
    "op": "top.Conv",
-   "out": "0xc0244e00",
+   "out": "0xc02330c0",
    "bytes": 204800
   },
   {
    "frag": 43,
    "src": 55,
    "op": "top.Conv",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 64000
   },
   {
    "frag": 44,
    "src": 56,
    "op": "top.Conv",
-   "out": "0xc01daa00",
+   "out": "0xc01c8cc0",
    "bytes": 102400
   },
   {
    "frag": 45,
    "src": 57,
    "op": "top.Concat",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 307200
   },
   {
    "frag": 46,
    "src": 58,
    "op": "top.Conv",
-   "out": "0xc01fd000",
+   "out": "0xc01eb2c0",
    "bytes": 204800
   },
   {
    "frag": 47,
    "src": 59,
    "op": "top.Cast",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 204800
   },
   {
    "frag": 48,
    "src": 60,
    "op": "top.Interp",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 819200
   },
   {
    "frag": 49,
    "src": 62,
    "op": "top.Conv",
-   "out": "0xc018fa00",
+   "out": "0xc017dcc0",
    "bytes": 409600
   },
   {
    "frag": 50,
    "src": 65,
    "op": "top.Conv",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 204800
   },
   {
    "frag": 51,
    "src": 66,
    "op": "top.Conv",
-   "out": "0xc00f9a00",
+   "out": "0xc00e7cc0",
    "bytes": 204800
   },
   {
    "frag": 52,
    "src": 67,
    "op": "top.Concat",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 614400
   },
   {
    "frag": 53,
    "src": 68,
    "op": "top.Conv",
-   "out": "0xc00f9a00",
+   "out": "0xc00e7cc0",
    "bytes": 409600
   },
   {
    "frag": 54,
    "src": 69,
    "op": "top.Conv",
-   "out": "0xc01f3a00",
+   "out": "0xc01e1cc0",
    "bytes": 38400
   },
   {
    "frag": 55,
    "src": 71,
    "op": "top.Conv",
-   "out": "0xc00aea00",
+   "out": "0xc009ccc0",
    "bytes": 204800
   },
   {
    "frag": 56,
    "src": 74,
    "op": "top.Conv",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 38400
   },
   {
    "frag": 57,
    "src": 75,
    "op": "top.Conv",
-   "out": "0xc00e0a00",
+   "out": "0xc00cecc0",
    "bytes": 102400
   },
   {
    "frag": 58,
    "src": 76,
    "op": "top.Concat",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 307200
   },
   {
    "frag": 59,
    "src": 77,
    "op": "top.Conv",
-   "out": "0xc00aea00",
+   "out": "0xc009ccc0",
    "bytes": 204800
   },
   {
    "frag": 60,
    "src": 78,
    "op": "top.Conv",
-   "out": "0xc0276e00",
+   "out": "0xc02650c0",
    "bytes": 16000
   },
   {
    "frag": 61,
    "src": 80,
    "op": "top.Conv",
-   "out": "0xc0089200",
+   "out": "0xc00774c0",
    "bytes": 102400
   },
   {
    "frag": 62,
    "src": 83,
    "op": "top.Conv",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 16000
   },
   {
    "frag": 63,
    "src": 84,
    "op": "top.Conv",
-   "out": "0xc00a2200",
+   "out": "0xc00904c0",
    "bytes": 51200
   },
   {
    "frag": 64,
    "src": 85,
    "op": "top.Concat",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 153600
   },
   {
    "frag": 65,
    "src": 86,
    "op": "top.Conv",
-   "out": "0xc0089200",
+   "out": "0xc00774c0",
    "bytes": 102400
   },
   {
    "frag": 66,
    "src": 87,
    "op": "top.Conv",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 25600
   },
   {
    "frag": 67,
    "src": 88,
    "op": "top.Conv",
-   "out": "0xc0069e00",
+   "out": "0xc00580c0",
    "bytes": 25600
   },
   {
    "frag": 68,
    "src": 89,
    "op": "top.Conv",
-   "out": "0xc00e6e00",
+   "out": "0xc00d50c0",
    "bytes": 25600
   },
   {
    "frag": 69,
    "src": 91,
    "op": "top.Conv",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 25600
   },
   {
    "frag": 70,
    "src": 92,
    "op": "top.Conv",
-   "out": "0xc0069e00",
+   "out": "0xc00580c0",
    "bytes": 25600
   },
   {
    "frag": 71,
    "src": 93,
    "op": "top.Conv",
-   "out": "0xc023f680",
+   "out": "0xc022d940",
    "bytes": 800
   },
   {
    "frag": 72,
    "src": 95,
    "op": "top.Conv",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 102400
   },
   {
    "frag": 73,
    "src": 96,
    "op": "top.Conv",
-   "out": "0xc007ca00",
+   "out": "0xc006acc0",
    "bytes": 102400
   },
   {
    "frag": 74,
    "src": 97,
    "op": "top.Conv",
-   "out": "0xc0225a00",
+   "out": "0xc0213cc0",
    "bytes": 102400
   },
   {
    "frag": 75,
    "src": 99,
    "op": "top.Conv",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 102400
   },
   {
    "frag": 76,
    "src": 100,
    "op": "top.Conv",
-   "out": "0xc007ca00",
+   "out": "0xc006acc0",
    "bytes": 102400
   },
   {
    "frag": 77,
    "src": 101,
    "op": "top.Conv",
-   "out": "0xc023ea00",
+   "out": "0xc022ccc0",
    "bytes": 3200
   },
   {
    "frag": 78,
    "src": 103,
    "op": "top.Conv",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 409600
   },
   {
    "frag": 79,
    "src": 104,
    "op": "top.Conv",
-   "out": "0xc015da00",
+   "out": "0xc014bcc0",
    "bytes": 409600
   },
   {
    "frag": 80,
    "src": 105,
    "op": "top.Conv",
-   "out": "0xc01c1a00",
+   "out": "0xc01afcc0",
    "bytes": 409600
   },
   {
    "frag": 81,
    "src": 107,
    "op": "top.Concat",
-   "out": "0xc0063a00",
+   "out": "0xc0051cc0",
    "bytes": 537600
   },
   {
    "frag": 82,
    "src": 108,
    "op": "top.Conv",
-   "out": "0xc015da00",
+   "out": "0xc014bcc0",
    "bytes": 409600
   },
   {
    "frag": 83,
    "src": 109,
    "op": "top.Conv",
-   "out": "0xc00e6e00",
+   "out": "0xc00d50c0",
    "bytes": 409600
   },
   {
    "frag": 84,
    "src": 110,
    "op": "top.Conv",
-   "out": "0xc014ae00",
+   "out": "0xc01390c0",
    "bytes": 12800
   },
   {
    "frag": 85,
    "src": 112,
    "op": "top.Concat",
-   "out": "0xc00e6e00",
+   "out": "0xc00d50c0",
    "bytes": 16800
   },
   {
    "frag": 86,
    "src": 65535,
    "op": "yolov8_pp",
-   "out": "0xc0062240",
+   "out": "0xc0050500",
    "bytes": 0
   }
  ],
@@ -723,9 +723,9 @@
    0.4346156716346741,
    86
   ],
-  "region": "0xc0061fc0",
-  "ppb_addr": "0xc0061fc0",
-  "out_addr": "0xc0062240",
+  "region": "0xc0050280",
+  "ppb_addr": "0xc0050280",
+  "out_addr": "0xc0050500",
   "q_min": 116
  },
  "selection": {
@@ -740,19 +740,6 @@
    "cd",
    "cd",
    "dfc",
-   "cd",
-   "dfc",
-   "cd",
-   "cd",
-   "dfc",
-   "cd",
-   "cd",
-   "dfc",
-   "cd",
-   "cd",
-   "cd",
-   "cd",
-   "dfc",
    "dfc",
    "dfc",
    "dfc",
@@ -767,30 +754,22 @@
    "cd",
    "dfc",
    "dfc",
-   "cd",
-   "cd",
-   "dfc",
-   "dfc",
-   "cd",
-   "cd",
-   "cd",
-   "cd",
-   "cd",
    "dfc",
    "dfc",
    "dfc",
-   "cd",
    "dfc",
-   "cd",
    "dfc",
    "dfc",
    "dfc",
    "cd",
    "cd",
    "cd",
+   "cd",
    "dfc",
    "dfc",
    "cd",
+   "cd",
+   "dfc",
    "dfc",
    "cd",
    "cd",
@@ -803,25 +782,6 @@
    "cd",
    "dfc",
    "cd",
-   "cd",
-   "cd",
-   "dfc",
-   "dfc",
-   "cd",
-   "cd",
-   "dfc",
-   "cd",
-   "cd",
-   "cd",
-   "cd",
-   "dfc",
-   "cd",
-   "cd",
-   "dfc",
-   "cd",
-   "dfc",
-   "dfc",
-   "dfc",
    "dfc",
    "dfc",
    "dfc",
@@ -829,85 +789,124 @@
    "cd",
    "cd",
    "dfc",
+   "dfc",
+   "cd",
+   "dfc",
+   "dfc",
+   "dfc",
+   "cd",
+   "cd",
+   "cd",
+   "dfc",
+   "dfc",
+   "dfc",
+   "cd",
+   "dfc",
+   "cd",
+   "cd",
+   "cd",
+   "dfc",
+   "dfc",
+   "cd",
+   "cd",
+   "dfc",
    "cd",
    "cd",
    "cd",
    "cd",
+   "dfc",
    "cd",
+   "cd",
+   "dfc",
+   "cd",
+   "dfc",
+   "dfc",
+   "dfc",
+   "dfc",
+   "dfc",
+   "dfc",
+   "cd",
+   "dfc",
+   "dfc",
+   "dfc",
+   "cd",
+   "cd",
+   "cd",
+   "dfc",
+   "dfc",
    "cd",
    "cd",
    "cd",
    "cd"
   ],
   "predicted": {
-   "cd": 126145118.3,
-   "dp": 108339619.3,
-   "auto": 109318678.2
+   "cd": 124979998.6,
+   "dp": 93881144.4
   },
   "tier_iterations": 1,
   "option_b": [
    {
     "step": 0,
-    "n_cls": 9,
-    "cost_A": 3981054.0,
-    "cost_B": 3711843.5,
-    "saving": 269210.4
+    "n_cls": 3,
+    "cost_A": 3012048.8,
+    "cost_B": 2729512.4,
+    "saving": 282536.4
    },
    {
     "step": 1,
     "n_cls": 3,
-    "cost_A": 2747051.7,
-    "cost_B": 2211166.5,
+    "cost_A": 2048939.7,
+    "cost_B": 1513054.5,
     "saving": 535885.1
    },
    {
     "step": 3,
     "n_cls": 3,
-    "cost_A": 1456912.9,
-    "cost_B": 1179486.9,
+    "cost_A": 1084586.5,
+    "cost_B": 807160.5,
     "saving": 277426.0
    },
    {
     "step": 4,
     "n_cls": 3,
-    "cost_A": 1456912.9,
-    "cost_B": 1179486.9,
+    "cost_A": 1084586.5,
+    "cost_B": 807160.5,
     "saving": 277426.0
    },
    {
     "step": 10,
-    "n_cls": 9,
-    "cost_A": 3165670.9,
-    "cost_B": 2304799.7,
-    "saving": 860871.3
+    "n_cls": 3,
+    "cost_A": 1647168.9,
+    "cost_B": 1067587.1,
+    "saving": 579581.8
    },
    {
     "step": 12,
-    "n_cls": 9,
-    "cost_A": 1524462.7,
-    "cost_B": 1134445.5,
-    "saving": 390017.2
+    "n_cls": 3,
+    "cost_A": 742918.4,
+    "cost_B": 487771.4,
+    "saving": 255147.0
    },
    {
     "step": 13,
-    "n_cls": 9,
-    "cost_A": 1524462.7,
-    "cost_B": 1134445.5,
-    "saving": 390017.2
+    "n_cls": 3,
+    "cost_A": 742918.4,
+    "cost_B": 487771.4,
+    "saving": 255147.0
    },
    {
     "step": 15,
-    "n_cls": 9,
-    "cost_A": 1524462.7,
-    "cost_B": 1134445.5,
-    "saving": 390017.2
+    "n_cls": 3,
+    "cost_A": 742918.4,
+    "cost_B": 487771.4,
+    "saving": 255147.0
    },
    {
     "step": 16,
-    "n_cls": 9,
-    "cost_A": 1524462.7,
-    "cost_B": 1134445.5,
-    "saving": 390017.2
+    "n_cls": 3,
+    "cost_A": 742918.4,
+    "cost_B": 487771.4,
+    "saving": 255147.0
    },
    {
     "step": 23,
@@ -919,8 +918,8 @@
    {
     "step": 25,
     "n_cls": 3,
-    "cost_A": 778065.8,
-    "cost_B": 449085.4,
+    "cost_A": 692273.8,
+    "cost_B": 363293.4,
     "saving": 328980.5
    },
    {
@@ -933,8 +932,8 @@
    {
     "step": 28,
     "n_cls": 3,
-    "cost_A": 794705.0,
-    "cost_B": 449085.4,
+    "cost_A": 708913.0,
+    "cost_B": 363293.4,
     "saving": 345619.7
    },
    {
@@ -947,8 +946,8 @@
    {
     "step": 36,
     "n_cls": 3,
-    "cost_A": 1011272.3,
-    "cost_B": 439991.6,
+    "cost_A": 956120.3,
+    "cost_B": 384839.6,
     "saving": 571280.7
    },
    {
@@ -961,8 +960,8 @@
    {
     "step": 38,
     "n_cls": 2,
-    "cost_A": 480929.7,
-    "cost_B": 204544.8,
+    "cost_A": 436808.1,
+    "cost_B": 160423.2,
     "saving": 276384.9
    },
    {
@@ -975,8 +974,8 @@
    {
     "step": 44,
     "n_cls": 3,
-    "cost_A": 918214.4,
-    "cost_B": 333809.4,
+    "cost_A": 859385.6,
+    "cost_B": 274980.6,
     "saving": 584405.0
    },
    {
@@ -989,15 +988,15 @@
    {
     "step": 49,
     "n_cls": 3,
-    "cost_A": 1180789.7,
-    "cost_B": 427472.5,
+    "cost_A": 1125637.7,
+    "cost_B": 372320.5,
     "saving": 753317.3
    },
    {
     "step": 53,
     "n_cls": 3,
-    "cost_A": 778065.8,
-    "cost_B": 449085.4,
+    "cost_A": 692273.8,
+    "cost_B": 363293.4,
     "saving": 328980.5
    },
    {
@@ -1009,17 +1008,17 @@
    },
    {
     "step": 62,
-    "n_cls": 9,
-    "cost_A": 1524462.7,
-    "cost_B": 1134445.5,
-    "saving": 390017.2
+    "n_cls": 3,
+    "cost_A": 742918.4,
+    "cost_B": 487771.4,
+    "saving": 255147.0
    },
    {
     "step": 63,
-    "n_cls": 9,
-    "cost_A": 1524462.7,
-    "cost_B": 1134445.5,
-    "saving": 390017.2
+    "n_cls": 3,
+    "cost_A": 742918.4,
+    "cost_B": 487771.4,
+    "saving": 255147.0
    },
    {
     "step": 68,
@@ -1045,8 +1044,8 @@
    {
     "step": 76,
     "n_cls": 2,
-    "cost_A": 847483.6,
-    "cost_B": 313500.9,
+    "cost_A": 803362.0,
+    "cost_B": 269379.3,
     "saving": 533982.7
    },
    {
@@ -1059,8 +1058,8 @@
    {
     "step": 78,
     "n_cls": 2,
-    "cost_A": 480929.7,
-    "cost_B": 204544.8,
+    "cost_A": 436808.1,
+    "cost_B": 160423.2,
     "saving": 276384.9
    },
    {
@@ -1156,43 +1155,43 @@
    },
    {
     "step": 96,
-    "n_cls": 9,
-    "cost_A": 3247814.0,
-    "cost_B": 2453083.6,
-    "saving": 794730.4
+    "n_cls": 3,
+    "cost_A": 1691731.2,
+    "cost_B": 1178290.3,
+    "saving": 513440.9
    },
    {
     "step": 97,
-    "n_cls": 9,
-    "cost_A": 3247814.0,
-    "cost_B": 2453083.6,
-    "saving": 794730.4
+    "n_cls": 3,
+    "cost_A": 1691731.2,
+    "cost_B": 1178290.3,
+    "saving": 513440.9
    },
    {
     "step": 102,
-    "n_cls": 9,
-    "cost_A": 3247814.0,
-    "cost_B": 2453083.6,
-    "saving": 794730.4
+    "n_cls": 3,
+    "cost_A": 1691731.2,
+    "cost_B": 1178290.3,
+    "saving": 513440.9
    },
    {
     "step": 103,
-    "n_cls": 9,
-    "cost_A": 3247814.0,
-    "cost_B": 2453083.6,
-    "saving": 794730.4
+    "n_cls": 3,
+    "cost_A": 1691731.2,
+    "cost_B": 1178290.3,
+    "saving": 513440.9
    },
    {
     "step": 104,
-    "n_cls": 9,
-    "cost_A": 1366566.2,
-    "cost_B": 989728.3,
-    "saving": 376837.9
+    "n_cls": 3,
+    "cost_A": 567846.6,
+    "cost_B": 188610.9,
+    "saving": 379235.7
    }
   ],
   "tiling_v3": {
-   "config": "/workspace/ai_software/fx1_vp/SCRATCH/tiling_v3/nospill_96_40_64/ovl_new/neon_studio/device/VP_FX1_V2.0/fpga/hw_config/vp1902_tiling_v3.json",
-   "sha256": "9624388f9ea416295c850b4bcd61859ad2d46da6dc253eeb425d1e145f82af3b"
+   "config": "/workspace/ai_software/fx1_vp/SCRATCH/tiling_v3/vbank2_long_read/ovl/new_v3/neon_studio/device/VP_FX1_V2.0/fpga/hw_config/vp1902_tiling_v3.json",
+   "sha256": "9e070000779146277e3092d9f83fd2802a39195bb225d3b2c7ef60606ee6497a"
   }
  }
 }

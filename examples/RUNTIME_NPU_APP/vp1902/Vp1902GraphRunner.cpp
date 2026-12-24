@@ -331,7 +331,30 @@ int Vp1902GraphRunner::runUpsampleTest(uint32_t src_addr, uint32_t dst_addr,
     if (out_cycles) *out_cycles = dt;
     return rc;
 }
+
+uint32_t Vp1902GraphRunner::runGvuLongReadSelfTest(uint32_t bram_scratch, uint32_t ddr_scratch)
+{
+    g_cd_gvu_read_max = VP1902_GVU_BANK_READ_MAX;
+#ifdef NEON_FPGA_GVU_LONG_READ
+    if (npu_ready_ && (bitstream_id_ == FX1_VP1902_BS_27E9A41 || bitstream_id_ == FX1_VP1902_BS_509EDE1)) {
+        g_cd_gvu_read_max = npu_.gvuLongReadSelfTest(bram_scratch, ddr_scratch);
+    }
+#else
+    (void)bram_scratch;
+    (void)ddr_scratch;
 #endif
+    return g_cd_gvu_read_max;
+}
+#endif
+
+uint32_t Vp1902GraphRunner::gvuReadCap() const
+{
+#ifdef FX1_VP1902
+    return CD_GVU_READ_CAP();
+#else
+    return 32768u;
+#endif
+}
 
 bool Vp1902GraphRunner::bramAccelEnabled() const
 {
@@ -554,6 +577,15 @@ int Vp1902GraphRunner::runToOutputs(uint32_t input_nchw_bus_addr,
         local_st.last_rc = -100;
         if (stats) *stats = local_st;
         return -100;
+    }
+    if ((plan_.flags & VP1902_PKG_FLAG_GVU_LONG_READ) != 0u && !gvuLongReadVerified()) {
+#ifdef FX1_VP1902
+        uart_puts("[GraphRunner] ERROR model requires GVU long-read (>64 B) but runtime cap=64 B "
+                  "(needs errata-1-free bitstream + FX1_VP1902_GVU_LONG_READ=ON)\r\n");
+#endif
+        local_st.last_rc = -10;
+        if (stats) *stats = local_st;
+        return -10;
     }
 
     const uint8_t *pkg = busToConstPtr(plan_.pkg_base);

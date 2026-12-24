@@ -1,46 +1,50 @@
 # Unified ISP + NPU Runtime trên FPGA Huins VP1902 (`RUNTIME_NPU_APP`)
 
-`RUNTIME_NPU_APP` triển khai trọn luồng bare-metal **IMX274 / MIPI CSI-2 → FX1 ISP CH2 RGB888 (4 slot DDR) → NPU DMA 3D-stride Preprocess → YOLOv8n INT8 NPU Inference (`CDG1/MDP2`) → 4-Slot FIFO Output Ring** trên board FPGA **Huins MFP-VP1902** (`xcvp1902-vsva6865-2MP-e-S`, CPU CVA6 `rv32imc_zicsr_zifencei` 100 MHz, soft-float, không FPU/RVA/Cache).
+`RUNTIME_NPU_APP` triển khai luồng bare-metal **IMX274 / MIPI CSI-2 → FX1 ISP CH2 RGB888 + Native 3A → NPU DFC 1-Shot Preprocess → YOLOv8n INT8 NPU Inference → Hybrid NPU+CPU Post-processing → 4-Slot `BBoxSlot` Ring (`0xD2000000–0xD3FFFFFF`)** trên board FPGA **Huins MFP-VP1902-S**.
 
-- **Target chính:** `FX1_VP1902` (preset `FX1_VP1902_UNIFIED`, profile `BRAM_200K`, layout `VP_MIRROR`).
-- **PDI thống nhất (ISP + NPU):** `m_fpt_fx1_camera_board_top.pdi` (ISP `COMMON_VER_ID = 0x00010007`).
-- **Model đầu vào (`CDG1` whole-graph):** `models/yolov8n_full_integer_quant.cdg` → đóng gói relocate thành `yolov8n_vp1902_pkg.bin` (`MDP2`, 108 steps / 86 fragments, 0 CPU ops), input `[1,3,640,640]` INT8 (`zp=-128`), 2 output `reg [1,64,8400]` (`537,600 B`) và `cls [1,2,8400]` (`16,800 B`).
+- **Target chính:** `FX1_VP1902`.
+- **PDI thống nhất (ISP + NPU + FOX DDR3):** `/home/shared/fx1_fpga/runs/profile2_ddr3_2412/m_fpt_fx1_camera_board_top.pdi`.
+- **Model `MDP2`:** `models/yolov8n_full_integer_quant.cdg` (`109` OPs nguồn → đóng gói relocate `VP_MIRROR` thành `yolov8n_vp1902_pkg.bin` `MDP2`: `11,891,328 B`, `CRC32=0x104ed47d`, `60` DFC jobs, `88` SAURIA, `PROG=54,312 B`, `FLAG_GVU_LONG_READ=1`, `max_gvu_read=25,600 B`). Input `[1,3,640,640]` INT8 (`zp=-128`); 2 raw output `reg [1,64,8400]` (`537,600 B`) & `cls [1,2,8400]` (`16,800 B`) được hậu xử lý ra `BBoxRecord` (`0=HEAD`, `1=PERSON`).
 
 ---
 
 ## Kiến trúc luồng dữ liệu trên FPGA
 
 ```text
-IMX274 Sensor -> MIPI CSI-2 RX -> FX1 ISP (0x0821_0000, CH2-only RGB888 640x640)
-  └─► 4 slot CH2 trong PL DDR4 (0xD1000000..0xD14AFFFF, stride 0x0012C000 = 1,228,800 B):
-        Slot 0: 0xD1000000 .. 0xD112BFFF
-        Slot 1: 0xD112C000 .. 0xD1257FFF
-        Slot 2: 0xD1258000 .. 0xD1383FFF
-        Slot 3: 0xD1384000 .. 0xD14AFFFF   (kết thúc tại 0xD14B0000)
-          │
-          ▼  Vp1902IspBridge: đọc TUNE_CH2_BUF0..3_FRAME, chọn frame mới nhất, trả các slot cũ (CH2_ODMA_BUF_DONE W1C -> CH2_ODMA_BUF_FREE W1S), giữ KHÓA (FREE bit = 0) duy nhất slot đang đọc.
-  Vp1902Preprocess (100% NPU DMA + GVU on-chip):
-    - Mode mặc định `npu_sram_gvu` (19 strip x 34 dòng = 18x34 + 28):
-      1. DMA_1D 128-bit burst (<= 64 KiB): PL DDR4 -> SRAM_A (0x0000_0000)
-      2. TDMA_OP=0 COPY 3D-stride on-chip: SRAM_A -> SRAM_B (0x0004_0000)
-         (n0=640, n1=h_cur, n2=3, ROW_BYTES=1, RS=(3,1920,1), WS=(1,640,strip_plane))
-      3. Mỗi kênh c=0..2: DMA_1D SRAM_B[c] -> VBANK0 -> GVU LUT_DIRECT (^0x80)
-         -> VBANK2 -> TDMA 64-B (Errata-1 safe) on-chip -> SRAM_A[c]
-      4. 1 descriptor 3-plane 3D-stride TDMA_OP=0 COPY: SRAM_A -> PL DDR4 (0xD1800000)
-         (n0=1, n1=1, n2=3, ROW_BYTES=strip_plane, RS2=strip_plane, WS2=409600)
-          │
-          ▼  Mở khóa slot CH2 ngay sau preprocess (trước khi chạy graph)
-  Vp1902GraphRunner / CpuDirectExecutor (NPU 0x0850_0000):
-    - Chạy whole-graph MDP2 từ 0xDC000000 (108 steps, 1,620 SAURIA, Arena 0xDF000000)
-    - Tối ưu DATA BRAM (`bram=on`) chỉ phục vụ graph executor
-      (cửa sổ CDP1 16 KiB + cache bias SRAM_C 80 KiB + UPSAMPLE), độc lập với preprocess
-          │
-          ▼  Vp1902OutputRing (0xD2000000..0xD3FFFFFF, 4 slot x 8 MiB FIFO):
-             State machine: FREE -> NPU_WRITING -> READY -> HOST_READING -> FREE
-             Mỗi slot: +0x00 header (64 B), +0x40 reg[1,64,8400], +0x83440 cls[1,2,8400]
+IMX274 Sensor -> FTEL MIPI CSI-2 RX (0x0810_0000, auto 2-phase recovery)
+  -> FX1 ISP (0x0821_0000, CH2-only RGB888 640x640, Native 3A + Tuned IQ IMX274)
+     └─► 4 slot CH2 trong DDR (0xD1000000..0xD14AFFFF, stride 0x0012C000 = 1,228,800 B):
+           Slot 0: 0xD1000000 .. 0xD112BFFF
+           Slot 1: 0xD112C000 .. 0xD1257FFF
+           Slot 2: 0xD1258000 .. 0xD1383FFF
+           Slot 3: 0xD1384000 .. 0xD14AFFFF   (kết thúc tại 0xD14B0000)
+             │
+             ▼  Vp1902IspBridge: đọc TUNE_CH2_BUF0..3_FRAME, chọn frame mới nhất,
+                trả slot cũ (CH2_ODMA_BUF_DONE W1C -> CH2_ODMA_BUF_FREE W1S),
+                giữ KHÓA (FREE bit = 0) duy nhất slot đang đọc.
+  Vp1902Preprocess (100% NPU Hardware, 0 BRAM DMA):
+    - Mặc định `npu_dfc_sauria`: 1-shot autonomous 113-word DFC GEMM_FUSED (c=mini4,
+      ct=32 WALIGNED=1, 128 tile trong 1 lệnh DF_CTRL=1, template cache trên DATA BRAM)
+      ghi thẳng NCHW INT8 [1,3,640,640] (zp=-128) vào 0xD1800000..0xD192BFFF.
+    - Fallback tự động: `npu_sauria_gvu` -> `npu_sram_gvu` -> `npu_sram` -> `npu_dma`.
+             │
+             ▼  Mở khóa slot ISP CH2 ngay sau preprocess (trước khi chạy graph)
+  Vp1902GraphRunner / CpuDirectExecutor:
+    - Boot self-test 16 vòng VBANK2 -> BRAM/DDR (16 KiB + 4,112 B) nâng gvu_rd=32768.
+    - Chạy whole-graph MDP2 từ 0xDC000000 (108 steps: 60 DFC + 88 SAURIA + 2 upsampleStream,
+      Arena 0xDF000000, DATA BRAM 32 KiB CDP1 window + 128 KiB 2x64 KiB SRAM_C bias LRU).
+    - Ghi 2 raw tensor trung gian vào NPU_WORK: reg @ 0xD8400000, cls @ 0xD8490000.
+             │
+             ▼  Vp1902YoloPostproc (`npu_hybrid`, 0 FPU / 0 soft-float):
+                NPU PAD2D + GVU MAXPOOL 4x4 s4 -> DMA cls/reg vào DATA BRAM ->
+                CPU integer DFL/NMS/0-ULP Sigmoid LUT -> DMA writeback BBoxRecord[].
+             │
+             ▼  Vp1902OutputRing (0xD2000000..0xD3FFFFFF, 4 slot x 8 MiB latest-output-wins):
+                State machine: FREE -> NPU_WRITING -> READY -> HOST_READING -> FREE
+                Mỗi slot (12,352 B max): +0x00 header (64 B), +0x40 BBoxRecord[0..511] (24 B/box)
 ```
 
-Khi khởi động, nếu ISP, NPU và gói model `MDP2` tại `0xDC000000` đều hợp lệ, firmware tự động chạy vòng lặp liên tục `while(1)` (`stream`): luôn lấy frame mới nhất theo CSR Frame ID (bỏ qua frame cũ trong lúc inference) và ghi kết quả liên tục vào 4-slot FIFO ring.
+Khi khởi động, nếu ISP, NPU và `MDP2` tại `0xDC000000` đều hợp lệ, firmware tự động vào vòng lặp `while(1)` (`stream`): luôn lấy frame mới nhất theo CSR Frame ID và publish `BBoxSlot` liên tục vào 4-slot ring.
 
 ---
 
@@ -48,57 +52,43 @@ Khi khởi động, nếu ISP, NPU và gói model `MDP2` tại `0xDC000000` đ�
 
 | Vùng nhớ | Địa chỉ VP1902 | Kích thước | Nội dung |
 |---|---|---:|---|
-| `APP` (BRAM) | `0xC0000000–0xC0031FFF` | 200 KiB | Firmware `.bin` (entry `0xC0000000`, nạp qua XMODEM) |
-| `DATA` (BRAM) | `0xC0040000–0xC007FFFF` | 256 KiB | `.data`, `.bss` (gồm cửa sổ `CDP1` 16 KiB + buffer 80 KiB cho graph executor), stack (`__stack_top = 0xC0080000`) |
-| `RESIDENT_DDR` | `0xD0000000–0xD0FFFFFF` | 16 MiB | Dành riêng cho resident monitor PDI `CAMERA READY` (không chạm) |
+| `APP` (BRAM) | `0xC0000000–0xC0031FFF` | 200 KiB | Firmware `.bin` (`203,504 B`, XMODEM `203,520 B`, entry `0xC0000000`) |
+| `DATA` (BRAM) | `0xC0040000–0xC007FFFF` | 256 KiB | `.data`, `.bss` (`32 KiB` cửa sổ `CDP1` + `128 KiB` `2×64 KiB` `SRAM_C` bias LRU & postproc), stack (`__stack_top = 0xC0080000`, dư ~60 KiB) |
+| `RESIDENT_DDR` | `0xD0000000–0xD0FFFFFF` | 16 MiB | Dành riêng cho resident monitor PDI `CAMERA READY`|
 | `CH2` Pool (4 slot ISP) | `0xD1000000–0xD14AFFFF` | 4 × 1.17 MiB | 4 slot RGB888 640×640 (`0xD1000000`, `0xD112C000`, `0xD1258000`, `0xD1384000`) |
-| `WORK` / `RGB_ARCHIVE` | `0xD1500000` / `0xD1600000` | 1 MiB / 1.17 MiB | `.workspace` trạng thái ISP và vùng archive cho lệnh `snap` / `dump rgb` |
+| `WORK` / `RGB_ARCHIVE` | `0xD1500000` / `0xD1600000` | 1 MiB / 1.17 MiB | `.workspace` trạng thái ISP + Native 3A và vùng archive cho `snap` / `dump rgb` |
 | `NCHW` (Preprocess) | `0xD1800000–0xD1FFFFFF` | 8 MiB | Tensor input `[1,3,640,640]` INT8 NCHW (dùng `0xD1800000–0xD192BFFF`) |
-| `OUT_REGION` (4-Slot Ring) | `0xD2000000–0xD3FFFFFF` | 4 × 8 MiB | 4 slot FIFO (`0xD2000000`, `0xD2800000`, `0xD3000000`, `0xD3800000`) |
-| `NPU_WORK` | `0xD8000000–0xDBFFFFFF` | 64 MiB | `STAGE` (`0xD8000000`, 256 KiB) + `ROWSTK` (`0xD8040000`, ~1.47 MiB) |
-| `MODEL` (`BLOB`) | `0xDC000000–0xDEFFFFFF` | 48 MiB | Gói model `MDP2` (`yolov8n_vp1902_pkg.bin`, ~10 MiB), nạp riêng vào PL DDR4 |
+| `OUT_REGION` (4-Slot `BBoxSlot`) | `0xD2000000–0xD3FFFFFF` | 4 × 8 MiB | 4 slot `BBoxSlot` (`0xD2000000`, `0xD2800000`, `0xD3000000`, `0xD3800000`): `+0x00` header 64 B, `+0x40` `BBoxRecord[0..511]` (24 B/box, tối đa `12,352 B`) |
+| `NPU_WORK` | `0xD8000000–0xDBFFFFFF` | 64 MiB | `STAGE` (`0xD8000000`, 256 KiB) + `ROWSTK` (`0xD8040000`, `1,648,704 B`) + raw `reg` (`0xD8400000`, `537,600 B`) + raw `cls` (`0xD8490000`, `16,800 B`) + `pp_scratch` (`0xD84A0000`, 64 KiB) + DFC/GVU/Upsample scratch (`0xD84C0000–0xD84EFFFF`) |
+| `MODEL` (`BLOB`) | `0xDC000000–0xDEFFFFFF` | 48 MiB | Model (`yolov8n_vp1902_pkg.bin`, `11,891,328 B`, `CRC32=0x104ed47d`) |
 | `ARENA` | `0xDF000000–0xDFFFFFFF` | 16 MiB | Tensor Arena trung gian cho NPU (`3,276,800 B` với YOLOv8n) |
 
 ---
 
-## Build, Audit & Host Unit Tests
-
-### Cách 1 — Dùng helper script (khuyến nghị)
-
-Chạy từ thư mục gốc repository:
-
-```bash
-python3 tools/build_fpga_runtime.py native --test
-```
-
-Lệnh trên tự động thực hiện:
-1. Relocate `models/yolov8n_full_integer_quant.cdg` (`CDG1`) → `build/FX1_VP1902_UNIFIED/yolov8n_vp1902_pkg.bin` (`MDP2`).
-2. Cấu hình & build preset `FX1_VP1902_UNIFIED` bằng CMake/Ninja, tạo `runtime_npu_fpga_unified.bin` và chạy `audit_vp1902_elf.py` (kiểm tra entry `0xC0000000`, kích thước `<= 200 KiB`, soft-float, 0 lệnh FPU/RVA).
-3. Chạy kiểm chứng toàn bộ:
-   - `verify_vp1902_pkg.py` (CRC32, 65/65 CONST segments, kiểm tra địa chỉ sạch `VP_MIRROR`)
-   - `vp1902_host_tests` (preprocess 100% NPU-DMA zero-BRAM `npu_dma` / `npu_sram` / `npu_sram_gvu` + 4-slot FIFO ring + 6 lượt whole-graph 108 steps)
-   - `vp1902_executor_host_tests` (tương đương bit-exact `CpuDirectExecutor` 108 steps, `SRAM_C` bias cache, `UPSAMPLE`)
-   - `vp1902_isp_host_tests` (CH2-only init, chọn CSR Frame ID mới nhất, `DONE`/`FREE` lock/unlock)
-
-### Cách 2 — Build trực tiếp bằng CMake
+## Build, Pack & Audit
 
 ```bash
 cd examples/RUNTIME_NPU_APP
 
+# 1. Đóng gói & relocate CDG1 -> MDP2 (VP_MIRROR)
 python3 -B tools/pack_vp1902_model.py \
   --model models/yolov8n_full_integer_quant.cdg \
   --output build/FX1_VP1902_UNIFIED/yolov8n_vp1902_pkg.bin \
   --summary build/FX1_VP1902_UNIFIED/yolov8n_vp1902_pkg.json
 
-cmake --preset FX1_VP1902_UNIFIED \
-  -DRISCV_PREFIX=<path_to_toolchain>/bin/riscv-none-elf- \
-  -DFX1_VP1902_UNIFIED_PDI_FILE=<absolute_path_to_pdi>
+# 2. Xác thực độc lập gói MDP2 (CRC32, 65/65 CONST, memory map sạch, FLAG_GVU_LONG_READ)
+python3 -B tools/verify_vp1902_pkg.py \
+  --pkg build/FX1_VP1902_UNIFIED/yolov8n_vp1902_pkg.bin \
+  --model models/yolov8n_full_integer_quant.cdg
+
+# 3. Cấu hình, build firmware & audit ELF/BIN (BRAM_200K, 0 FPU/RVA/soft-float)
+cmake --preset FX1_VP1902_UNIFIED
 cmake --build --preset FX1_VP1902_UNIFIED --target audit_runtime_npu_app
 ```
 
-Output `examples/RUNTIME_NPU_APP/build/FX1_VP1902_UNIFIED/`:
-- `runtime_npu_fpga_unified.bin` — firmware nạp vào BRAM `0xC0000000` qua XMODEM.
-- `yolov8n_vp1902_pkg.bin` (và `.json`) — gói model `MDP2` nạp riêng vào PL DDR4 `0xDC000000`.
+Output: `examples/RUNTIME_NPU_APP/build/FX1_VP1902_UNIFIED/`:
+- `runtime_npu_fpga_unified.bin` — firmware nạp vào APP BRAM `0xC0000000` qua XMODEM (`203,504 B`).
+- `yolov8n_vp1902_pkg.bin` (và `.json`) — Model (`11,891,328 B`, `CRC32=0x104ed47d`) nạp riêng vào DDR `0xDC000000`.
 
 ### Các preset CMake khác
 
@@ -111,71 +101,60 @@ Output `examples/RUNTIME_NPU_APP/build/FX1_VP1902_UNIFIED/`:
 
 ---
 
-## Triển khai lên FPGA Huins VP1902
+## Triển khai lên FPGA Huins VP1902 (PDI FOX DDR3)
 
-### Bước 1 — Nạp bitstream PDI qua Vivado Tcl
+### Bước 1 — Nạp bitstream PDI & kích hoạt DDR3
 
-Mở terminal UART `picocom` (thay `<uart_port>`, ví dụ `/dev/ttyUSB0` hoặc `/dev/ttyUSB2`):
-
-```bash
-picocom -b 115200 --flow n --parity n --databits 8 --stopbits 1 \
-  --send-cmd '/usr/bin/sx' --logfile uart.log <uart_port>
-```
-
-Ở terminal khác, nạp PDI qua Vivado Tcl rồi đóng `hw_manager` để nhả cáp JTAG:
-
-```tcl
-open_hw_manager
-
-connect_hw_server -url localhost:3121
-
-open_hw_target
-
-set dev [lindex [get_hw_devices xcvp1902*] 0]
-
-set_property PROGRAM.FILE <path_to_pdi>/m_fpt_fx1_camera_board_top.pdi $dev
-
-program_hw_devices $dev
-
-close_hw_manager
-
-exit
-```
-
-Chờ UART hiện `CAMERA READY: snap | dump thumb | load | run app | help`.
+1. Mở terminal UART `picocom` (`Terminal 1`, thay `/dev/ttyUSB0` tùy cổng):
+   ```bash
+   picocom -b 115200 --flow n --parity n --databits 8 --stopbits 1 \
+     --send-cmd '/usr/bin/sx' --logfile uart.log /dev/ttyUSB0
+   ```
+2. Ở terminal khác (`Terminal 2`), nạp PDI qua Vivado Tcl rồi đóng `hw_manager` ngay để trả cáp JTAG:
+   ```tcl
+   open_hw_manager
+   connect_hw_server -url localhost:3121
+   open_hw_target
+   set dev [lindex [get_hw_devices xcvp1902*] 0]
+   set_property PROGRAM.FILE /home/shared/fx1_fpga/runs/profile2_ddr3_2412/m_fpt_fx1_camera_board_top.pdi $dev
+   program_hw_devices $dev
+   close_hw_manager
+   exit
+   ```
+3. **Kích hoạt & chờ DDR3 training trong `Terminal 1` (`picocom`):**
+   - Khi UART in: `Check FMC+03 VCCO = 1.5 V (SW194) and VTT. Press 'y' to enable DDR3.` → bấm phím **`y`**.
+   - Chờ in đủ **`DDR3 BOOT OK`** (`mismatch=00000000`), **`DDR3 SMOKE OK`** (`mismatch=00000000`), và **`CAMERA READY: snap | isp status | dump thumb | load | run app | help`** rồi mới sang Bước 2.
 
 ### Bước 2 — Nạp Firmware & Model lên board
 
-**Cách tự động qua script** (thoát `picocom` trước để nhả cổng UART):
-
-```bash
-python3 tools/build_fpga_runtime.py deploy --port <uart_port> --fast-baud 230400
-```
-
-Lệnh: `upload-fw`, `upload-model`, `infer`, `snap`.
-
-**Cách thủ công trong `picocom`:**
-1. `load` → bấm `Ctrl-A` rồi `Ctrl-S` → nhập `runtime_npu_fpga_unified.bin` → chờ `LOAD OK`.
-2. `run app` để khởi chạy firmware.
-3. PL DDR4 `0xDC000000` chưa có gói model `MDP2`, nạp `yolov8n_vp1902_pkg.bin` qua `python3 tools/build_fpga_runtime.py upload-model --port <uart_port>` (hoặc qua JTAG/XSDB vào địa chỉ `0xDC000000`), sau đó xác thực bằng `verify`.
-4. Nếu chỉ rebuild firmware mà không reset board (model vẫn còn hợp lệ ở `0xDC000000`), chỉ cần gõ `exit` → `load` → gửi lại `runtime_npu_fpga_unified.bin` → `run app`.
+1. Trong `picocom`: gõ `load` → bấm `Ctrl-A` rồi `Ctrl-S` → nhập `runtime_npu_fpga_unified.bin` → chờ `LOAD OK`.
+2. Gõ `run app` để khởi chạy firmware.
+3. Kiểm tra nhanh `diag ddr` và `probe` (xem mục Bước 3 bên dưới).
+4. Nếu DDR `0xDC000000` chưa có model `MDP2` (`MODEL_STATUS=NOT_LOADED`):
+   - Thoát tạm `picocom` bằng **`Ctrl-A`** rồi **`Ctrl-X`** (**KHÔNG** gõ `exit` để giữ firmware đang chạy).
+   - Nạp Model qua UART (`python3 -B upload_model.py`, mặc định `/dev/ttyUSB0` `115200` baud) đến khi hiện `UPLOAD_OK` và `VERIFY_OK`, rồi mở lại `picocom`.
+5. Nếu chỉ rebuild firmware mà không reset board (model vẫn còn hợp lệ ở `0xDC000000`), chỉ cần gõ `exit` → `load` → gửi lại `runtime_npu_fpga_unified.bin` → `run app`.
 
 ### Bước 3 — Kiểm tra & đo hiệu năng trên UART shell
 
-Boot thành công, kiểm tra dòng trạng thái:
-- `[PREPROC] sram_gvu=1 sram=1 npu_dma=1 selected=npu_sram_gvu`
-- `[NPU] boot_ok=1 opgen=1 ... bram=1 tdma_sh=1 gvu_xor=1 fnv=0 preproc=npu_sram_gvu`
-- `[ISP] CH2-only 640x640 RGB888 stream active @ 0xd1000000 stride=0x0012c000`
-
-*(Nếu model đã sẵn trong DDR, firmware tự vào `stream`; bấm phím bất kỳ để tạm dừng vào UART shell.)*
+Mốc xác nhận boot thành công trên PDI `profile2_ddr3_2412`:
+- `[ISP] CH2-only 640x640 RGB888 active ver=0x00010008 rev=0x00010008 @ 0xd1000000 stride=0x0012c000`
+- `[PREPROC] dfc_sauria=1(...c=mini4...) ... selected=npu_dfc_sauria`
+- `[UPSAMPLE] stream=192us ... selected=stream`
+- `[POSTPROC] npu_hybrid=1 ... selected=npu_hybrid`
+- `[NPU] boot_ok=1 opgen=1 bitstream=3 dfc_words=113 gvu_rd=32768 bram=1 tdma_sh=1 gvu_xor=1 fnv=0 ups=stream preproc=npu_dfc_sauria postproc=npu_hybrid`
 
 ```text
-probe       # kiểm tra ISP, NPU và kế hoạch memory map
-test dma    # benchmark bit-exact 64x64: npu_sram_gvu vs npu_sram vs npu_dma vs cpu
-infer 1     # chạy 1 frame và in telemetry DMA/NPU
-prof        # xem breakdown pre_dma_ms, pre_xor_ms, npu_ms, conv/add/pool/copy/up/lut
-stream      # chạy vòng lặp while(1) liên tục -> 4-slot FIFO ring
+diag ddr       # xác nhận 0:cpu256m=PASS và ReDMA 1..4 rc=0 trên DDR3
+probe          # xác nhận PROBE_ISP_OK=1 PROBE_NPU_OK=1 PROBE_BS=3 PROBE_DFC_WORDS=113 PROBE_GVU_RD=32768
+test postproc  # benchmark bit-exact 4 mode postproc (0-mismatch)
+infer 1        # chạy 1 frame và in telemetry pre_us / post_us / npu_ms / boxes
+prof           # xem breakdown PREPROC_US, POSTPROC_US, conv/add/pool/copy/up/lut
+dump bbox      # xem nội dung BBoxSlot vừa publish tại 0xD2000000..0xD3FFFFFF
+stream         # chạy vòng lặp while(1) liên tục (bấm phím bất kỳ để pause)
 ```
+
+*(Chụp 10 frame thực kèm vẽ BBox về server: thoát tạm `picocom` bằng `Ctrl-A` `Ctrl-X` không `exit`, rồi chạy `python3 -B capture_npu_bbox.py /dev/ttyUSB0 ./npu_capture --frames 10 --baud 230400`.)*
 
 ---
 
@@ -183,17 +162,20 @@ stream      # chạy vòng lặp while(1) liên tục -> 4-slot FIFO ring
 
 | Lệnh | Chức năng |
 |---|---|
-| `probe` / `status` | Xem trạng thái ISP (`CH2_ODMA_BUF_DONE`/`FREE`, `TUNE_CH2_BUF0..3_FRAME`), NPU và bản đồ DDR |
-| `verify` | Xác thực CRC32 và lập kế hoạch workspace cho gói `MDP2` tại `0xDC000000` |
-| `preproc <npu_sram_gvu\|npu_sram\|npu_dma\|cpu>` | Chọn đường preprocess (`npu_sram_gvu` là mặc định 100% NPU DMA + GVU on-chip) |
-| `xor <gvu\|cpu>` | Chọn GVU `LUT_DIRECT` hoặc CPU cho bước XOR `0x80` (dùng với `npu_sram` / `npu_dma`) |
-| `bram <on\|off>` | Bật/tắt tăng tốc DATA BRAM cho **graph executor** (`CDP1`/cache bias `SRAM_C`/`UPSAMPLE`), độc lập với preprocess |
-| `fnv <on\|off>` | Bật/tắt tính hash FNV-1a32 output sau mỗi inference (mặc định `off` để tối ưu độ trễ) |
-| `steplog <on\|off>` | Bật/tắt in log CSV chi tiết từng step (`ITER`/`STEP`/`ITER_END`) |
-| `test dma` | Benchmark bit-exact các đường NPU DMA so với CPU reference trên ảnh `64×64` |
-| `infer [N]` / `stream` | Chạy `N` frame hoặc vòng lặp liên tục `while(1)` (bấm phím bất kỳ để pause) |
-| `prof` | In thống kê thời gian (`pre_dma_ms`, `pre_xor_ms`, `npu_ms`, `total_ms`, `sramc_hits`, `slowest_step`) |
-| `ring` / `claim` / `release <slot> <gen>` | Kiểm tra và thao tác state machine 4-slot FIFO output ring (`0xD2000000–0xD3FFFFFF`) |
-| `snap` / `dump rgb` / `dump out <0\|1>` | Chụp ảnh CH2 RGB888 640×640 hoặc dump tensor output (`reg`/`cls`) kèm CRC32 |
-| `upload <addr> <len> <crc>` / `baud <div>` | Nạp binary vào PL DDR4 qua UART và đổi baudrate (`54`=115200, `27`=230400, `13`=460800) |
+| `probe` / `status` | Xem trạng thái ISP (`ver`/`rev`, `CH1=0`, `CH2_ODMA_BUF_DONE`/`FREE`, `TUNE_CH2_BUF0..3_FRAME`), NPU (`BS`, `DFC_WORDS`, `GVU_RD`) và bản đồ DDR |
+| `diag ddr` | Kiểm tra CPU 256 MiB DDR3 (`0xD1A00000..0xDF000000`) và 4 đường NPU ReDMA (`SRAM`, `DDR->SRAM`, `SRAM->DDR`, `TDMA DDR->DDR`) |
+| `iq` | Xem trạng thái live Native 3A & IQ IMX274 (AEC, AWB/WB, BLC, 2DNR, CNF, EE, CCM/LSC/Gamma) |
+| `csi <status\|recover\|tpg on\|tpg off\|exp shr pgc>` | Kiểm tra/phục hồi link MIPI CSI-2, bật/tắt TPG, chỉnh phơi sáng IMX274 |
+| `verify` | Xác thực CRC32 và lập kế hoạch workspace cho `MDP2` tại `0xDC000000` |
+| `preproc <npu_dfc_sauria\|npu_sauria_gvu\|npu_sram_gvu\|npu_sram\|npu_dma\|cpu>` | Chọn đường preprocess (mặc định `npu_dfc_sauria` 1-shot DFC, 0 BRAM DMA) |
+| `dfc_c <ddr\|mini\|mini4\|oc_m32\|oc_m4\|onchip>` | Chọn chế độ `START_C` cho `npu_dfc_sauria` |
+| `upsample <stream\|bram\|sram\|split>` | Chọn đường thực thi `CDP_UPSAMPLE` (mặc định Q6 `stream`) |
+| `postproc <npu_hybrid\|npu_n1_ddr\|cpu_bram\|cpu_only>` | Chọn đường post-processing YOLOv8n (mặc định `npu_hybrid`) |
+| `postcoord <isp\|1920\|640>` / `postconf <1..99>` | Chọn hệ tọa độ BBox đầu ra (mặc định `isp`) và ngưỡng confidence `%` (mặc định `25`) |
+| `bram <on\|off>` / `xor <gvu\|cpu>` / `fnv <on\|off>` / `steplog <on\|off>` | Bật/tắt DATA BRAM cho graph/postproc, chọn XOR, hash FNV-1a32 và log CSV từng step |
+| `test dma` / `test postproc` | Benchmark bit-exact các đường preprocess (`64×64`) và post-processing (`empty`/`typical`/`crowded`) |
+| `infer [N]` / `stream` / `prof` | Chạy `N` frame, chạy `while(1)` liên tục, và xem breakdown latency |
+| `ring` / `claim [fid]` / `release <epoch> <slot> <seq>` | Kiểm tra & thao tác giao thức 4-slot `BBoxSlot` ring (`0xD2000000–0xD3FFFFFF`) |
+| `archive <on\|off>` / `drawbbox` / `snap` / `dump rgb` / `dump bbox [s]` / `dump out <0\|1>` | Lưu/vẽ BBox trên ảnh RGB888, dump ảnh, `BBoxSlot` hoặc raw tensor `reg`/`cls` |
+| `upload <addr> <len> <crc>` / `baud <div>` | Nạp binary vào DDR qua UART và đổi baud (`54`=115200, `27`=230400, `13`=460800) |
 | `exit` | Dừng ISP sạch sẽ, trả UART về `115200` baud và quay về resident monitor `CAMERA READY` |

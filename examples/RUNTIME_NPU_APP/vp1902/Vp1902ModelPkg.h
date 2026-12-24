@@ -17,8 +17,9 @@ extern "C" {
 #define VP1902_PKG_MAX_OUTPUTS       4u
 #define VP1902_PKG_MAX_OVERRIDES     32u
 
-#define VP1902_PKG_FLAG_HAS_POSTPROC (1u << 0)
-#define VP1902_PKG_FLAG_HAS_TRACE    (1u << 1)
+#define VP1902_PKG_FLAG_HAS_POSTPROC  (1u << 0)
+#define VP1902_PKG_FLAG_HAS_TRACE     (1u << 1)
+#define VP1902_PKG_FLAG_GVU_LONG_READ (1u << 3) /* Matches CDG1 FLAG_GVU_LONG_READ (8): needs runtime gvu_read_max > 64 */
 
 #define VP1902_INPUT_ENC_UINT8       1u
 #define VP1902_INPUT_ENC_INT8_M128   2u

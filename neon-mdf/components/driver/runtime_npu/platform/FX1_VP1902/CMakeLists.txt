@@ -12,9 +12,11 @@ target_include_directories(neon_mdf_runtime_npu_vp1902 PUBLIC
   "${_vp1902_npu_root}/hal"
   "${_vp1902_arch_root}/Include")
 target_compile_features(neon_mdf_runtime_npu_vp1902 PUBLIC cxx_std_17)
+option(FX1_VP1902_GVU_LONG_READ "Enable Q7 GVU long-read boot self-test (32 KiB cap)" ON)
 target_compile_definitions(neon_mdf_runtime_npu_vp1902 PUBLIC
   NEON_FX1_FPGA=1
-  NEON_CD_SHARED_DRAM=1)
+  NEON_CD_SHARED_DRAM=1
+  $<$<BOOL:${FX1_VP1902_GVU_LONG_READ}>:NEON_FPGA_GVU_LONG_READ=1>)
 target_compile_options(neon_mdf_runtime_npu_vp1902 PRIVATE
   -march=rv32imc_zicsr_zifencei -mabi=ilp32 -mcmodel=medany -mno-relax
   -Os -ffreestanding -fno-builtin -fno-pic -fno-pie -msmall-data-limit=0

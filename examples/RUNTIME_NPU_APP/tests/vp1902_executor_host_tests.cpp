@@ -62,6 +62,8 @@ struct MockNpuChip {
     uint32_t upsample_stream_01 = 0u;
     uint32_t upsample_stream_11 = 0u;
     uint32_t total_mmio_writes = 0u;
+    uint32_t gvu_read_max = 32768u;
+    bool errata1_corrupt = false;
 
     void resetState() {
         memset(dfc_shadow, 0, sizeof(dfc_shadow));
@@ -331,10 +333,15 @@ void fx1_npu_mmio_write32(uint32_t off, uint32_t val) {
             memset(dst, 0, g_chip.dma_btt);
         } else {
             if (g_chip.dma_raddr >= 0x100000u && g_chip.dma_raddr < 0x180000u) {
-                assert(g_chip.dma_btt <= 64u);
+                assert(g_chip.dma_btt <= g_chip.gvu_read_max);
             }
             const uint8_t *src = g_chip.resolve(g_chip.dma_raddr, g_chip.dma_btt);
             memcpy(dst, src, g_chip.dma_btt);
+            if (g_chip.errata1_corrupt && g_chip.dma_raddr >= 0x100000u &&
+                g_chip.dma_raddr < 0x180000u && g_chip.dma_btt > 64u) {
+                /* Simulate Errata-1 16-B chunk corruption on long VBANK2 reads */
+                dst[64u] ^= 0xFFu;
+            }
         }
         if (g_chip.record_trace && g_chip.dma_waddr >= 0x80000u && g_chip.dma_waddr < 0x100000u) {
             /* Hash actual bytes delivered into SRAM_C to prove BRAM bias cache is 100% bit-exact! */
@@ -470,6 +477,25 @@ void testFullYolov8nExecutorEquivalence(const char *pkg_path)
     ins.prog_bytes = hdr->prog_bytes;
     CpuDirectExecutor::Bases init_b{};
 
+    /* Q7 Guard check: before gvuLongReadSelfTest(), cap is 64 B -> Q7 long-read graph MUST be refused (-10)! */
+    g_cd_gvu_read_max = VP1902_GVU_BANK_READ_MAX;
+    g_chip.resetState();
+    CpuDirectExecutor ex_guard;
+    ex_guard.boot();
+    ex_guard.setDfcWords(113u);
+    assert((hdr->flags & VP1902_PKG_FLAG_GVU_LONG_READ) != 0u);
+    assert(ex_guard.run(ins, prog_ddr, init_b, nullptr, true) == -10);
+
+    /* Q7 Boot Self-Test negative case: errata-1 corruption must keep cap at 64 B! */
+    g_chip.errata1_corrupt = true;
+    assert(ex_guard.gvuLongReadSelfTest(kBramBase + 0x10000u, kDdrBase + 0x004E0000u) == VP1902_GVU_BANK_READ_MAX);
+    g_chip.errata1_corrupt = false;
+
+    /* Q7 Boot Self-Test positive case: 16 rounds VBANK2 -> BRAM & DDR (16 KiB + 4,112 B) raises cap to 32768 B. */
+    const uint32_t verified_cap = ex_guard.gvuLongReadSelfTest(kBramBase + 0x10000u, kDdrBase + 0x004E0000u);
+    assert(verified_cap == VP1902_GVU_BANK_HALF);
+    g_cd_gvu_read_max = verified_cap;
+
     /* Run A: Baseline (no BRAM prog window, no BRAM bias cache, no TDMA shadow) */
     g_chip.resetState();
     g_chip.record_trace = true;
@@ -489,7 +515,7 @@ void testFullYolov8nExecutorEquivalence(const char *pkg_path)
     const uint32_t base_sauria_cnt = g_chip.sauria_launches;
     const uint32_t base_gvu_cnt = g_chip.gvu_launches;
     const uint32_t base_sramc_cnt = g_chip.sramc_writes;
-    assert(base_dfc_cnt == 49u && base_sauria_cnt == 344u && base_sramc_cnt > 0u);
+    assert(base_dfc_cnt == 60u && base_sauria_cnt == 88u && base_sramc_cnt > 0u);
     assert(g_chip.upsample_stream_01 == 2u && g_chip.upsample_stream_11 == 0u);
 
     /* Run B: Fully Optimized (16 KiB BRAM CDP1 window + 80 KiB SRAM_C 64 KiB bias cache + BRAM upsample + TDMA shadow) */
@@ -519,9 +545,9 @@ void testFullYolov8nExecutorEquivalence(const char *pkg_path)
     assert(g_chip.upsample_stream_01 == 2u && g_chip.upsample_stream_11 == 0u);
     assert(w_opt < w_base);
 
-    printf("PASS testFullYolov8nExecutorEquivalence (108 steps, %u DFC, %u SAURIA, %u SRAM_C, %u upsampleStream01 bit-exact! "
-           "sramc_hits=%u, prog_refills=%u, mmio_writes: %u -> %u)\n",
-           base_dfc_cnt, base_sauria_cnt, base_sramc_cnt, g_chip.upsample_stream_01,
+    printf("PASS testFullYolov8nExecutorEquivalence (Q7: 108 steps, guard -10 OK, gvu_rd=%u, %u DFC, %u SAURIA, %u SRAM_C, "
+           "%u upsampleStream01 bit-exact! sramc_hits=%u, prog_refills=%u, mmio_writes: %u -> %u)\n",
+           verified_cap, base_dfc_cnt, base_sauria_cnt, base_sramc_cnt, g_chip.upsample_stream_01,
            ex_opt.bramSramcHits(), ex_opt.bramProgRefills(), w_base, w_opt);
 }
 

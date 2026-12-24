@@ -7,19 +7,18 @@
   "image": "/workspace/ai_software/fx1_vp/Q/models/yolov8n_full_integer_quant/graph/yolov8n_full_integer_quant.cdg",
   "steps": 109,
   "fragments": 87,
-  "bytes": 11263424,
+  "bytes": 11967168,
   "selection": {
-    "dfc_steps": 49,
-    "cd_steps": 59,
+    "dfc_steps": 60,
+    "cd_steps": 48,
     "predicted": {
-      "cd": 126145118.3,
-      "dp": 108339619.3,
-      "auto": 109318678.2
+      "cd": 124979998.6,
+      "dp": 93881144.4
     },
     "tier_iterations": 1,
     "tiling_v3": {
-      "config": "/workspace/ai_software/fx1_vp/SCRATCH/tiling_v3/nospill_96_40_64/ovl_new/neon_studio/device/VP_FX1_V2.0/fpga/hw_config/vp1902_tiling_v3.json",
-      "sha256": "9624388f9ea416295c850b4bcd61859ad2d46da6dc253eeb425d1e145f82af3b"
+      "config": "/workspace/ai_software/fx1_vp/SCRATCH/tiling_v3/vbank2_long_read/ovl/new_v3/neon_studio/device/VP_FX1_V2.0/fpga/hw_config/vp1902_tiling_v3.json",
+      "sha256": "9e070000779146277e3092d9f83fd2802a39195bb225d3b2c7ef60606ee6497a"
     }
   }
 }

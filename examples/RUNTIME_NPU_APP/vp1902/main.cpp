@@ -351,6 +351,12 @@ int diagTdmaCopy(uint32_t src, uint32_t dst, uint32_t bytes)
     return -1;
 }
 
+void uartDrainShort(void)
+{
+    const uint32_t t0 = fx1_cycles();
+    while ((fx1_cycles() - t0) < 300000u) {} /* 3 ms so 16-B UART FIFO finishes shifting out */
+}
+
 void cmdDiagDdr(void)
 {
     /* 1. Non-destructive CPU R/W + 64/128/256 MiB aliasing sweep across 0xD1A00000..0xDF000000. */
@@ -370,75 +376,59 @@ void cmdDiagDdr(void)
     for (uint32_t i = 0u; i < 6u; ++i) {
         const uint32_t exp = 0xA55A0000u ^ (kAddrs[i] >> 12);
         const uint32_t got = *reinterpret_cast<volatile const uint32_t *>(static_cast<uintptr_t>(kAddrs[i]));
-        if (got == exp) {
-            pass_mask |= (1u << i);
-        } else {
-            uart_puts("[DDR_DIAG] CPU_BAD addr=0x");
-            uart_put_hex(kAddrs[i]);
-            uart_puts(" exp=0x");
-            uart_put_hex(exp);
-            uart_puts(" got=0x");
-            uart_put_hex(got);
-            uart_puts("\r\n");
-        }
+        if (got == exp) pass_mask |= (1u << i);
     }
     for (uint32_t i = 0u; i < 6u; ++i) {
         *reinterpret_cast<volatile uint32_t *>(static_cast<uintptr_t>(kAddrs[i])) = saved[i];
     }
     __asm__ volatile("fence iorw, iorw" ::: "memory");
-    uart_puts(pass_mask == 0x3Fu ? "[DDR_DIAG] cpu_256m=PASS mask=0x" : "[DDR_DIAG] cpu_256m=FAIL mask=0x");
+    uart_puts(pass_mask == 0x3Fu ? "[DDR_DIAG] 0:cpu256m=PASS mask=0x" : "[DDR_DIAG] 0:cpu256m=FAIL mask=0x");
     uart_put_hex(pass_mask);
     uart_puts("\r\n");
+    uartDrainShort();
 
     if (!g_npu_ok) return;
-    /* 2. NPU ReDMA (DMA_1D + TDMA COPY) <-> DDR check at 0xD1A00000 and 0xD84D0000. */
-    static constexpr uint32_t kDmaAddrs[2] = {0xD1A00000u, 0xD84D0000u};
-    const uint32_t bram_bus = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bram_work_buf));
-    for (uint32_t ti = 0u; ti < 2u; ++ti) {
-        const uint32_t base = kDmaAddrs[ti];
-        volatile uint8_t *ddr = reinterpret_cast<volatile uint8_t *>(static_cast<uintptr_t>(base));
-        for (uint32_t k = 0u; k < 64u; ++k) {
-            ddr[k] = static_cast<uint8_t>(0x30u + k + ti * 13u);
-            ddr[64u + k] = 0xAAu;
-            ddr[128u + k] = 0x55u;
-            g_bram_work_buf[k] = 0xEEu;
-        }
-        __asm__ volatile("fence iorw, iorw" ::: "memory");
-        uint32_t isr_r = 0u, isr_w = 0u;
-        int rc_r = diagDma1d(base, bram_bus, 64u, &isr_r);
-        __asm__ volatile("fence iorw, iorw" ::: "memory");
-        if (rc_r == 0) {
-            for (uint32_t k = 0u; k < 64u; ++k) {
-                if (g_bram_work_buf[k] != static_cast<uint8_t>(0x30u + k + ti * 13u)) { rc_r = -2; break; }
-            }
-        }
-        for (uint32_t k = 0u; k < 64u; ++k) {
-            g_bram_work_buf[k] = static_cast<uint8_t>(0x90u + k + ti * 7u);
-        }
-        __asm__ volatile("fence iorw, iorw" ::: "memory");
-        int rc_w = diagDma1d(bram_bus, base + 64u, 64u, &isr_w);
-        __asm__ volatile("fence iorw, iorw" ::: "memory");
-        if (rc_w == 0) {
-            for (uint32_t k = 0u; k < 64u; ++k) {
-                if (ddr[64u + k] != static_cast<uint8_t>(0x90u + k + ti * 7u)) { rc_w = -2; break; }
-            }
-        }
-        int rc_t = g_runner.opgenReady() ? diagTdmaCopy(base, base + 128u, 64u) : -3;
-        __asm__ volatile("fence iorw, iorw" ::: "memory");
-        if (rc_t == 0) {
-            for (uint32_t k = 0u; k < 64u; ++k) {
-                if (ddr[128u + k] != static_cast<uint8_t>(0x30u + k + ti * 13u)) { rc_t = -2; break; }
-            }
-        }
-        uart_puts("[DDR_DIAG] npu@0x");
-        uart_put_hex(base);
-        uart_puts(rc_r == 0 ? " r=PASS" : (rc_r == -1 ? " r=TO" : " r=ERR"));
-        uart_puts(rc_w == 0 ? " w=PASS" : (rc_w == -1 ? " w=TO" : " w=ERR"));
-        uart_puts(rc_t == 0 ? " tdma=PASS" : (rc_t == -1 ? " tdma=TO" : " tdma=ERR"));
-        uart_puts(" isr=0x");
-        uart_put_hex((isr_w << 8) | (isr_r & 0xFFu));
-        uart_puts("\r\n");
+    /* 2. Step-by-step NPU ReDMA isolation (SRAM-only -> DDR read -> DDR write -> TDMA DDR -> BRAM). */
+    volatile uint8_t *ddr = reinterpret_cast<volatile uint8_t *>(static_cast<uintptr_t>(kGvuTestScratchAddr));
+    for (uint32_t k = 0u; k < 64u; ++k) {
+        ddr[k] = static_cast<uint8_t>(0x30u + k);
+        ddr[64u + k] = 0xAAu;
+        ddr[128u + k] = 0x55u;
     }
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+
+    uint32_t isr = 0u;
+    uart_puts("[DDR_DIAG] 1:sramA->sramB ...");
+    uartDrainShort();
+    int r1 = diagDma1d(0x00000000u, 0x00040000u, 64u, &isr);
+    uart_put_u32(" rc=", static_cast<uint32_t>(r1 == 0 ? 0u : 1u), "\r\n");
+
+    uart_puts("[DDR_DIAG] 2:ddr->sramA ...");
+    uartDrainShort();
+    int r2 = diagDma1d(kGvuTestScratchAddr, 0x00000000u, 64u, &isr);
+    uart_put_u32(" rc=", static_cast<uint32_t>(r2 == 0 ? 0u : 1u), "\r\n");
+
+    uart_puts("[DDR_DIAG] 3:sramA->ddr ...");
+    uartDrainShort();
+    int r3 = diagDma1d(0x00000000u, kGvuTestScratchAddr + 64u, 64u, &isr);
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+    if (r3 == 0) {
+        for (uint32_t k = 0u; k < 64u; ++k) {
+            if (ddr[64u + k] != static_cast<uint8_t>(0x30u + k)) { r3 = -2; break; }
+        }
+    }
+    uart_put_u32(" rc=", static_cast<uint32_t>(r3 == 0 ? 0u : (r3 == -2 ? 2u : 1u)), "\r\n");
+
+    uart_puts("[DDR_DIAG] 4:tdma_ddr->ddr ...");
+    uartDrainShort();
+    int r4 = g_runner.opgenReady() ? diagTdmaCopy(kGvuTestScratchAddr, kGvuTestScratchAddr + 128u, 64u) : -3;
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+    if (r4 == 0) {
+        for (uint32_t k = 0u; k < 64u; ++k) {
+            if (ddr[128u + k] != static_cast<uint8_t>(0x30u + k)) { r4 = -2; break; }
+        }
+    }
+    uart_put_u32(" rc=", static_cast<uint32_t>(r4 == 0 ? 0u : (r4 == -2 ? 2u : 1u)), "\r\n");
 }
 
 bool probeBramDmaSelfTest(void)
@@ -1345,6 +1335,7 @@ void printModelPlan(void)
     uart_put_u32("FRAGS=", p.num_frags, " ");
     uart_put_u32("OVERRIDES=", p.num_overrides, " ");
     uart_put_u32("DFC_WORDS=", p.dfc_words, " ");
+    uart_put_u32("LONG_RD=", (p.flags & VP1902_PKG_FLAG_GVU_LONG_READ) ? 1u : 0u, " ");
     uart_put_u32("INPUT_ENC=", p.input_encoding, "\r\n");
     logHex("MODEL_ARENA_BASE", p.arena_base);
     logHex("MODEL_STAGE_BASE", p.stage_base);
@@ -1380,7 +1371,8 @@ void cmdProbe(void)
     uart_put_u32("PROBE_NPU_OK=", g_npu_ok ? 1u : 0u, " ");
     uart_put_u32("PROBE_OPGEN=", g_runner.opgenReady() ? 1u : 0u, " ");
     uart_put_u32("PROBE_BS=", g_runner.bitstreamId(), " ");
-    uart_put_u32("PROBE_DFC_WORDS=", g_runner.dfcWords(), "\r\n");
+    uart_put_u32("PROBE_DFC_WORDS=", g_runner.dfcWords(), " ");
+    uart_put_u32("PROBE_GVU_RD=", g_runner.gvuReadCap(), "\r\n");
     printModelPlan();
 }
 
@@ -2452,6 +2444,9 @@ int main(void)
     g_bram_accel_on = g_bram_dma_ok;
     if (g_bram_accel_on) {
         g_runner.setBramBuffers(g_bram_prog_win, 8192u, g_bram_work_buf, sizeof(g_bram_work_buf));
+        /* Q7 boot self-test: verify 16 KiB + 4,112 B VBANK2 -> BRAM & DDR reads before raising cap to 32 KiB. */
+        const uint32_t bram_bus = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bram_work_buf));
+        (void)g_runner.runGvuLongReadSelfTest(bram_bus, kUpsTestScratchAddr);
     }
     g_tdma_shadow_ok = probeTdmaShadowSelfTest();
     if (g_tdma_shadow_ok) {
@@ -2470,7 +2465,8 @@ int main(void)
     uart_put_u32("[NPU] boot_ok=", g_npu_ok ? 1u : 0u, " opgen=");
     uart_put_u32("", g_runner.opgenReady() ? 1u : 0u, " bitstream=");
     uart_put_u32("", g_runner.bitstreamId(), " dfc_words=");
-    uart_put_u32("", g_runner.dfcWords(), " bram=");
+    uart_put_u32("", g_runner.dfcWords(), " gvu_rd=");
+    uart_put_u32("", g_runner.gvuReadCap(), " bram=");
     uart_put_u32("", g_bram_dma_ok ? 1u : 0u, " tdma_sh=");
     uart_put_u32("", g_tdma_shadow_ok ? 1u : 0u, " gvu_xor=");
     uart_put_u32("", g_gvu_xor_ok ? 1u : 0u, " fnv=");
@@ -2490,7 +2486,8 @@ int main(void)
 
     /* Autonomous FPGA mode: if ISP, NPU, and preloaded model in PL DDR4 0xDC000000 are all ready,
      * immediately enter continuous while(1) ISP -> LatestFrameID -> NPU -> 4-slot FIFO ring loop! */
-    if (g_isp_ok && g_npu_ok && g_runner.plan().valid) {
+    if (g_isp_ok && g_npu_ok && g_runner.plan().valid &&
+        ((g_runner.plan().flags & VP1902_PKG_FLAG_GVU_LONG_READ) == 0u || g_runner.gvuLongReadVerified())) {
         runContinuousLoop();
     }
 

@@ -29,6 +29,10 @@ PKG_VERSION = 2
 PKG_MAX_OUTPUTS = 4
 PKG_FLAG_HAS_POSTPROC = 1 << 0
 PKG_FLAG_HAS_TRACE = 1 << 1
+PKG_FLAG_GVU_LONG_READ = 1 << 3
+CDG_FLAG_GVU_LONG_READ = 1 << 3
+VBANK2_READ_MAX_LONG = 32768
+DFC_RD_WORDS = (40, 30, 72, 94)  # DF_OPCODE, V2_BTT, GVU 0x0C, OPGEN TDMA_ROW_BYTES
 INPUT_ENC_UINT8 = 1
 INPUT_ENC_INT8_M128 = 2
 
@@ -288,6 +292,7 @@ def lint_relocated_stream(
     allowed_windows: list[tuple[str, int, int]],
     expect_no_trace: bool,
     expect_no_host: bool,
+    gvu_read_max: int = VBANK2_READ_MAX,
 ) -> dict:
     """Strict VP1902 hardware + VP_MIRROR memory-map linter over the whole-graph stream."""
     stats = {
@@ -303,6 +308,7 @@ def lint_relocated_stream(
         "dfc_loads": 0,
         "dfc_starts": 0,
         "dfc_addr_checks": 0,
+        "max_gvu_read_bytes": 0,
         "host_fallbacks": {},
         "traces": 0,
     }
@@ -388,8 +394,12 @@ def lint_relocated_stream(
         elif op == CDP_COPY3:
             stats["copy3"] += 1
             if b1 == SPACE_LOCAL and 0x100000 <= a[0] < 0x180000:
-                if a[4] > VBANK2_READ_MAX:
-                    raise AssertionError(f"Errata-1 COPY3 GVU-bank row_b={a[4]} > 64 at word {p}")
+                if a[4] > stats["max_gvu_read_bytes"]:
+                    stats["max_gvu_read_bytes"] = a[4]
+                if a[4] > gvu_read_max:
+                    raise AssertionError(
+                        f"COPY3 GVU-bank row_b={a[4]} > gvu_read_max={gvu_read_max} at word {p}"
+                    )
         elif op == CDP_UPSAMPLE:
             stats["upsample"] += 1
         elif op == CDP_GVU_REGS:
@@ -431,6 +441,18 @@ def lint_relocated_stream(
                     if v >= 0x00200000:
                         check_bus_addr(stats["steps"], 100 + idx, v)
                         stats["dfc_addr_checks"] += 1
+            if max(DFC_RD_WORDS) < dfc_words:
+                df_op = dfc_shadow[DFC_RD_WORDS[0]]
+                v2_btt = dfc_shadow[DFC_RD_WORDS[1]]
+                gvu_0c = dfc_shadow[DFC_RD_WORDS[2]]
+                row_b = dfc_shadow[DFC_RD_WORDS[3]]
+                dfc_rd = v2_btt if df_op != 0 else (row_b if (gvu_0c & 0x80) else 0)
+                if dfc_rd > stats["max_gvu_read_bytes"]:
+                    stats["max_gvu_read_bytes"] = dfc_rd
+                if dfc_rd > gvu_read_max:
+                    raise AssertionError(
+                        f"DFC job GVU-bank read={dfc_rd} B > gvu_read_max={gvu_read_max} at word {p}"
+                    )
             dfc_running = True
         elif op == CDP_DFC_WAIT:
             if not dfc_running:
@@ -814,13 +836,17 @@ def pack_cdg_to_mdp2(
         ("MODEL", model_base, model_base + model_size),
         ("ARENA", arena_base, arena_base + arena_size),
     ]
+    cdg_long_read = bool(img["flags"] & CDG_FLAG_GVU_LONG_READ)
+    gvu_read_max = VBANK2_READ_MAX_LONG if cdg_long_read else VBANK2_READ_MAX
     lint_stats = lint_relocated_stream(
         final_words,
         dfc_words=img["dfc_words"],
         allowed_windows=allowed_windows,
         expect_no_trace=not keep_trace,
         expect_no_host=not has_postproc,
+        gvu_read_max=gvu_read_max,
     )
+    needs_gvu_long_read = cdg_long_read or (lint_stats["max_gvu_read_bytes"] > VBANK2_READ_MAX)
 
     # Assemble binary MDP2 package
     pkg = bytearray(total_bytes)
@@ -831,7 +857,11 @@ def pack_cdg_to_mdp2(
     if ppb_bytes and ppb_seg is not None:
         pkg[ppb_offset : ppb_offset + ppb_bytes] = ppb_seg["data"]
 
-    pkg_flags = (PKG_FLAG_HAS_POSTPROC if has_postproc else 0) | (PKG_FLAG_HAS_TRACE if keep_trace else 0)
+    pkg_flags = (
+        (PKG_FLAG_HAS_POSTPROC if has_postproc else 0)
+        | (PKG_FLAG_HAS_TRACE if keep_trace else 0)
+        | (PKG_FLAG_GVU_LONG_READ if needs_gvu_long_read else 0)
+    )
     out_sizes = [o["bytes"] for o in io_out] + [0] * (PKG_MAX_OUTPUTS - len(io_out))
 
     # Write header fields [16..128) first so payload CRC32 covers [16..total_bytes)
@@ -897,6 +927,8 @@ def pack_cdg_to_mdp2(
         "input_bytes": in_bytes,
         "input_encoding": INPUT_ENC_INT8_M128,
         "dfc_words": img["dfc_words"],
+        "gvu_long_read": needs_gvu_long_read,
+        "max_gvu_read_bytes": lint_stats["max_gvu_read_bytes"],
         "has_postproc": has_postproc,
         "has_trace": keep_trace,
         "packed_bases": {

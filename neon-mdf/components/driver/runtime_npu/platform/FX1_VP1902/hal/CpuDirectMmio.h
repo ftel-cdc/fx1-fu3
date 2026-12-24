@@ -12,12 +12,21 @@
 #define CD_GVU    VP1902_NPU_GVU_OFF
 #define CD_DMA    VP1902_NPU_DMA_OFF
 #define CD_GVU_BANK_READ_MAX VP1902_GVU_BANK_READ_MAX
+/* GVU-bank read cap in force: CD_GVU_BANK_READ_MAX (errata 1) unless the long-read self-test raised it to
+ * VP1902_GVU_BANK_HALF (CpuDirectExecutor::gvuLongReadSelfTest, GVU_LONG_READ=1 builds). */
+#ifdef __cplusplus
+extern "C" uint32_t g_cd_gvu_read_max;
+#else
+extern uint32_t g_cd_gvu_read_max;
+#endif
+#define CD_GVU_READ_CAP() g_cd_gvu_read_max
 #else
 #include "soc/regs/soc_regs_npu_v4.h"
 #define CD_SAURIA CDC_NPU_VP_CPU_DIRECT_SAURIA_BASE
 #define CD_GVU    CDC_NPU_VP_CPU_DIRECT_GVU_BASE
 #define CD_DMA    CDC_NPU_VP_CPU_DIRECT_DMA_BASE
 #define CD_GVU_BANK_READ_MAX 65536u            /* VP model: no read-length errata */
+#define CD_GVU_READ_CAP() CD_GVU_BANK_READ_MAX
 #endif
 #define CD_POLL_LIMIT 50000000u
 
@@ -50,8 +59,9 @@ static inline int cd_poll(uint32_t off, uint32_t mask, uint32_t val, CdMmioStats
 }
 
 static inline int cd_dma1d(uint32_t src, uint32_t dst, uint32_t n, int zero, CdMmioStats *st) {
-  // GVU-bank sources are split into CD_GVU_BANK_READ_MAX-byte commands (65536 on the VP: unchanged behaviour).
-  const uint32_t cap = (!zero && cd_is_gvu_bank(src)) ? CD_GVU_BANK_READ_MAX : 65536u;
+  // GVU-bank sources are split into CD_GVU_READ_CAP()-byte commands (65536 on the VP: unchanged behaviour; 64 on the
+  // FPGA, 32768 after the long-read self-test).
+  const uint32_t cap = (!zero && cd_is_gvu_bank(src)) ? CD_GVU_READ_CAP() : 65536u;
   while (n) {
     const uint32_t k = n > cap ? cap : n;
     if (!zero) cd_wr32(CD_DMA + 0x10u, src, st);

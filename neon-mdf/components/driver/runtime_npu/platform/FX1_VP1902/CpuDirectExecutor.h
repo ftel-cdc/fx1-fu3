@@ -1,7 +1,7 @@
 // CpuDirectExecutor.h -- Firmware interpreter for CpuDirect CD_PROGRAM (0x0B)
-// Synced with Q6 protocol v7 (whole-graph CDP_BASES/CDP_TRACE, CDP_DFC_LOAD/START/WAIT,
-// CD_KIND_LUT_DIRECT, CD_HOST_LUT8, CD_HOST_PP_YOLOV8, mandatory upsampleStream default) +
-// FX1_VP1902 validateProgram() / skip_structure_check / GraphHooks / runtime UpsampleMode.
+// Synced with Q7 protocol v8 (whole-graph CDP_BASES/CDP_TRACE, CDP_DFC_LOAD/START/WAIT,
+// CD_KIND_LUT_DIRECT, CD_HOST_LUT8, CD_HOST_PP_YOLOV8, mandatory upsampleStream default,
+// gvuLongReadSelfTest 32 KiB cap + dfcLoad -10 guard) + FX1_VP1902 extensions.
 #pragma once
 #include <cstdint>
 #include "core/CpuDirectProgram.h"
@@ -81,6 +81,10 @@ public:
   uint32_t bramSramcHits() const { return bram_sramc_hits_; }
   uint32_t bramProgRefills() const { return bram_prog_refills_; }
   void setDfcWords(uint32_t n) { dfc_words_ = n; }
+  // Q7 long GVU-bank read self-test: returns VP1902_GVU_BANK_HALF (32768) when 16 rounds of single DMAs
+  // from VBANK2 to BRAM (and to DDR when ddr != 0) are bit-exact, else CD_GVU_BANK_READ_MAX (64).
+  // Needs an idle GVU and 32 KiB of free BRAM at scratch (and 16 KiB of free DDR at ddr if ddr != 0).
+  uint32_t gvuLongReadSelfTest(uint32_t scratch, uint32_t ddr);
 #endif
   uint32_t starts() const { return static_cast<uint32_t>(stats_.starts); }
   const CdMmioStats &stats() const { return stats_; }
@@ -123,6 +127,7 @@ private:
 #ifdef NEON_FX1_FPGA
   uint8_t sbank_sel_ = 0u;
   uint32_t dfc_words_ = 0u;
+  uint32_t dfc_rd_[4]{};    // DFC words that set a GVU-bank read length: opcode, V2_BTT, GVU 0x0C, OPGEN ROW_BYTES
   bool dfc_running_ = false;
   bool sauria_shadow_valid_ = false;
   uint32_t sauria_shadow_[29]{};

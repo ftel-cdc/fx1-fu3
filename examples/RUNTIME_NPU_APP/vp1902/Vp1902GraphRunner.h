@@ -121,7 +121,12 @@ public:
     int runUpsampleTest(uint32_t src_addr, uint32_t dst_addr,
                         uint32_t C, uint32_t H, uint32_t W, uint32_t scale,
                         CpuDirectExecutor::UpsampleMode mode, uint32_t *out_cycles);
+    /* Q7 boot self-test: verifies 16 KiB + 4,112 B single-DMA VBANK2 reads -> BRAM & DDR,
+     * raising g_cd_gvu_read_max to VP1902_GVU_BANK_HALF (32768) only on 16/16 bit-exact PASS. */
+    uint32_t runGvuLongReadSelfTest(uint32_t bram_scratch, uint32_t ddr_scratch);
 #endif
+    uint32_t gvuReadCap() const;
+    bool gvuLongReadVerified() const { return gvuReadCap() > 64u; }
     bool bramAccelEnabled() const;
     bool tdmaShadowEnabled() const;
     bool npuReady() const { return npu_ready_; }

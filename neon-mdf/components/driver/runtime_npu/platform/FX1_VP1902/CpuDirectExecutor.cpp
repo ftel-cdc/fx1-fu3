@@ -1,5 +1,5 @@
 // CpuDirectExecutor.cpp -- Firmware interpreter for CpuDirect CD_PROGRAM (0x0B)
-// Synced with Q6 protocol v7 (mandatory upsampleStream default) + FX1_VP1902 runtime UpsampleMode.
+// Synced with Q7 protocol v8 (mandatory upsampleStream default + GVU long-read 32 KiB self-test & dfcLoad -10 guard).
 #include "CpuDirectExecutor.h"
 #ifndef NEON_FX1_FPGA
 #include "CpuDirectCoherence.h"
@@ -372,7 +372,7 @@ int CpuDirectExecutor::copy3(uint8_t src_sp, uint8_t dst_sp, const uint32_t *a, 
 #ifdef NEON_FX1_FPGA
   if (src_sp == CDP_SPACE_LOCAL && cd_is_gvu_bank(src_addr)) {
     if (gvu_active_) { uart_puts("[CpuDirect] ERROR GVU-bank COPY3 while the GVU runs\r\n"); return -8; }
-    if (dst_sp != CDP_SPACE_LOCAL && row_b <= CD_GVU_BANK_READ_MAX)
+    if (dst_sp != CDP_SPACE_LOCAL && row_b <= CD_GVU_READ_CAP())
       return opgenDesc(0u, src_addr, dst_addr, n0, n1, n2, row_b,
                        rs0, ws0, rs1, ws1, rs2, ws2, 0u, 0u, 0u, 0u, 0u, 0u);
   }
@@ -533,6 +533,49 @@ int CpuDirectExecutor::upsampleStream(uint32_t src, uint32_t dst, uint32_t C, ui
   return 0;
 }
 
+// GVU-bank read cap in force (CpuDirectMmio.h CD_GVU_READ_CAP): errata 1 until gvuLongReadSelfTest passes.
+uint32_t g_cd_gvu_read_max = CD_GVU_BANK_READ_MAX;
+
+namespace {
+// DFC shadow words (word i at DFC 0x010 + 4 i) that set the length of one GVU-bank read of a job:
+// DF_OPCODE (0 = GEMM_FUSED), V2_BTT (RESIDUAL / MAXPOOL / LUT_DIRECT VBANK2 -> OUT repetition), GVU 0x0C (bit 7 =
+// OPGEN COPY write-back of GEMM_FUSED) and OPGEN TDMA_ROW_BYTES (that write-back's segment).
+constexpr uint32_t kDfcRdWord[4] = {(0xB0u - 0x10u) / 4u, (0x88u - 0x10u) / 4u, (0x124u + 0x0Cu - 0x10u) / 4u,
+                                    (0xECu + 0x9Cu - 0x10u) / 4u};   // 40, 30, 72, 94
+inline uint32_t dfcReadBytes(const uint32_t w[4]) {
+  if (w[0] != 0u) return w[1];
+  return (w[2] & 0x80u) ? w[3] : 0u;
+}
+} // namespace
+
+// Q7 long GVU-bank read self-test: a 16 KiB pattern goes BRAM -> VBANK2, then 16 rounds of single DMAs
+// VBANK2 -> BRAM and VBANK2 -> DDR (16 KiB at offset 0 and 4,112 B at offset 16) are compared byte for byte.
+__attribute__((optimize("Os")))
+uint32_t CpuDirectExecutor::gvuLongReadSelfTest(uint32_t scratch, uint32_t ddr) {
+  constexpr uint32_t kN = 16384u, kV2 = 0x00140000u;
+  if (fx1_npu_mmio_read32(CD_GVU) & 1u) return CD_GVU_BANK_READ_MAX;
+  cd_wr32(CD_DMA + 0x04u, 0x3u, &stats_);
+  uint8_t *pat = cd_host_ptr(scratch);
+  for (uint32_t i = 0; i < kN; ++i) pat[i] = uint8_t((i * 73u + 11u) ^ (i >> 8));
+  fx1_npu_mmio_fence();
+  const uint32_t saved = g_cd_gvu_read_max;
+  g_cd_gvu_read_max = VP1902_GVU_BANK_HALF;
+  bool ok = cd_dma1d(scratch, kV2, kN, 0, &stats_) == 0;
+  const uint32_t dst[2] = {scratch + kN, ddr};
+  for (uint32_t round = 0; ok && round < 16u; ++round) {
+    const uint32_t d = dst[round & 1u], off = (round & 2u) ? 16u : 0u, n = (round & 2u) ? 4112u : kN;
+    if (d == 0u) continue;
+    uint8_t *out = cd_host_ptr(d);
+    std::memset(out, 0xA5, n);
+    fx1_npu_mmio_fence();
+    ok = cd_dma1d(kV2 + off, d, n, 0, &stats_) == 0;
+    fx1_npu_mmio_fence();
+    ok = ok && std::memcmp(out, pat + off, n) == 0;
+  }
+  g_cd_gvu_read_max = saved;
+  return ok ? VP1902_GVU_BANK_HALF : CD_GVU_BANK_READ_MAX;
+}
+
 int CpuDirectExecutor::gvuBankRead(uint32_t src, uint32_t dst, uint32_t n) {
   if (gvu_active_) { uart_puts("[CpuDirect] ERROR GVU-bank read while the GVU runs\r\n"); return -8; }
   const uint32_t n0 = n / kGvuSeqSeg, done = n0 * kGvuSeqSeg;
@@ -543,6 +586,21 @@ int CpuDirectExecutor::gvuBankRead(uint32_t src, uint32_t dst, uint32_t n) {
 }
 
 int CpuDirectExecutor::dfcLoad(uint32_t n_relocs, uint32_t n, uint32_t mode, const uint32_t *a, const Bases &b) {
+  // Q7 guard: refuse (-10) any DFC job whose GVU-bank read segment exceeds the verified runtime cap.
+  uint32_t rd[4] = {dfc_rd_[0], dfc_rd_[1], dfc_rd_[2], dfc_rd_[3]};
+  for (uint32_t q = 0; q < 4u; ++q) {
+    if (mode == 0u) {
+      rd[q] = kDfcRdWord[q] < n ? a[n_relocs + kDfcRdWord[q]] : 0u;
+    } else {
+      for (uint32_t k = 0; k < n; ++k)
+        if ((a[2u * k] & 0xFFu) == kDfcRdWord[q]) rd[q] = a[2u * k + 1u];
+    }
+  }
+  if (dfcReadBytes(rd) > CD_GVU_READ_CAP()) {
+    uart_puts("[CpuDirect] ERROR DFC job reads a GVU bank in segments longer than this runtime verified\r\n");
+    return -10;
+  }
+  for (uint32_t q = 0; q < 4u; ++q) dfc_rd_[q] = rd[q];
   if (mode != 0u) {
     for (uint32_t k = 0; k < n; ++k)
       cd_wr32(CD_DFC + 0x10u + 4u * (a[2u * k] & 0xFFu), res(uint8_t((a[2u * k] >> 8) & 0xFFu), a[2u * k + 1u], b),
@@ -827,7 +885,8 @@ int CpuDirectExecutor::run(const NeonCdProgramInstr &ins, const uint32_t *prog,
       }
 #endif
 #if defined(NEON_FX1_FPGA) && !defined(NEON_FPGA_NO_GVU_SEQ_READ)
-      if ((b3 & 1u) == 0u && b1 == CDP_SPACE_LOCAL && b2 != CDP_SPACE_LOCAL && cd_is_gvu_bank(a[0]) && a[2] >= kGvuSeqMin) {
+      if ((b3 & 1u) == 0u && b1 == CDP_SPACE_LOCAL && b2 != CDP_SPACE_LOCAL && cd_is_gvu_bank(a[0]) && a[2] >= kGvuSeqMin &&
+          CD_GVU_READ_CAP() <= CD_GVU_BANK_READ_MAX) {
         rc = gvuBankRead(a[0], res(b2, a[1], b), a[2]);
       } else
 #endif

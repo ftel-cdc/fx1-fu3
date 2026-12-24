@@ -108,6 +108,8 @@ def main() -> int:
     words = list(struct.unpack_from(f"<{meta['prog_bytes'] // 4}I", pkg, meta["prog_offset"]))
     has_pp = bool(meta["flags"] & P.PKG_FLAG_HAS_POSTPROC)
     has_trace = bool(meta["flags"] & P.PKG_FLAG_HAS_TRACE)
+    has_long_read = bool(meta["flags"] & P.PKG_FLAG_GVU_LONG_READ)
+    gvu_read_max = P.VBANK2_READ_MAX_LONG if has_long_read else P.VBANK2_READ_MAX
     allowed_windows = [
         ("NCHW", P.DEFAULT_NCHW_BASE, P.DEFAULT_NCHW_BASE + 0x00800000),
         ("OUT_REGION", P.DEFAULT_OUT_BASE, P.DEFAULT_OUT_BASE + 0x02000000),
@@ -121,7 +123,12 @@ def main() -> int:
         allowed_windows=allowed_windows,
         expect_no_trace=not has_trace,
         expect_no_host=not has_pp,
+        gvu_read_max=gvu_read_max,
     )
+    if lint["max_gvu_read_bytes"] > P.VBANK2_READ_MAX:
+        assert has_long_read, (
+            f"Stream reads {lint['max_gvu_read_bytes']} B from GVU bank but PKG_FLAG_GVU_LONG_READ is not set"
+        )
     assert lint["steps"] == meta["num_steps"]
     assert lint["kinds"].get("7", 0) == 2, f"Expected 2 hardware GVU LUT_DIRECT steps, got {lint['kinds']}"
     assert lint["dfc_starts"] > 0 or lint["sauria_cfgs"] > 0, "Stream has neither DFC starts nor SAURIA launches"
@@ -198,7 +205,9 @@ def main() -> int:
         f"PASS VP1902 MDP2 verification: {args.pkg}\n"
         f"  CRC32=OK, source .cdg CRC32=OK, {len(const_segs)}/65 CONST segments bit-exact ({meta['const_bytes']} B)\n"
         f"  VP_MIRROR memory map=100% CLEAN (0 Q1 BRAM 0xC0xxxxxx, 0 Resident/CH2 0xD0xxxxxx..0xD17FFFFF, 0 VP 0x80xxxxxx)\n"
-        f"  steps={meta['num_steps']} frags={meta['num_frags']} kinds={lint['kinds']} dfc_starts={lint['dfc_starts']} (checked={lint['dfc_addr_checks']} DFC addrs) sauria_cfgs={lint['sauria_cfgs']}\n"
+        f"  steps={meta['num_steps']} frags={meta['num_frags']} kinds={lint['kinds']} dfc_starts={lint['dfc_starts']} "
+        f"(checked={lint['dfc_addr_checks']} DFC addrs, gvu_long_read={int(has_long_read)}, "
+        f"max_gvu_read={lint['max_gvu_read_bytes']} B) sauria_cfgs={lint['sauria_cfgs']}\n"
         f"  hardware GVU LUT_DIRECT=2/2, host_fallbacks={lint['host_fallbacks']} ({cpu_note}), traces={lint['traces']}\n"
         f"  dynamic overrides={len(meta['overrides'])} (step0 IN0 -> 0xD1800000, reg -> 0xD2000040, cls -> 0xD2083440)"
     )
