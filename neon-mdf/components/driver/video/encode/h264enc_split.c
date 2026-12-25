@@ -46,7 +46,7 @@ void h264enc_split_reset(h264enc_split_t *a)
 static void put_unit(h264enc_split_unit_t *u, const uint8_t *pre, uint32_t pre_len, uint8_t hdr, uint32_t addr,
                      uint32_t len)
 {
-    for (uint32_t i = 0; i < 3u; ++i) u->prefix[i] = i < pre_len ? pre[i] : 0u;
+    for (uint32_t i = 0; i < H264ENC_SPLIT_PREFIX_MAX; ++i) u->prefix[i] = i < pre_len ? pre[i] : 0u;
     u->prefix_len = (uint8_t)pre_len;
     u->hdr = hdr;
     u->type = hdr & 0x1fu;
@@ -57,7 +57,7 @@ static void put_unit(h264enc_split_unit_t *u, const uint8_t *pre, uint32_t pre_l
 uint32_t h264enc_split_chunk(h264enc_split_t *a, uint32_t addr, uint32_t len, char type, int first,
                        h264enc_split_unit_t *u)
 {
-    uint8_t head[H264ENC_SPLIT_HEAD], tail[H264ENC_SPLIT_TAIL], carried[3];
+    uint8_t head[H264ENC_SPLIT_HEAD], tail[H264ENC_SPLIT_TAIL], carried[H264ENC_SPLIT_PREFIX_MAX];
     if (len == 0u) return 0u;
     const uint32_t hn = len < H264ENC_SPLIT_HEAD ? len : H264ENC_SPLIT_HEAD;
     const uint32_t tn = len < H264ENC_SPLIT_TAIL ? len : H264ENC_SPLIT_TAIL;
@@ -93,13 +93,12 @@ uint32_t h264enc_split_chunk(h264enc_split_t *a, uint32_t addr, uint32_t len, ch
             start = sc[nsc - 1u];
         }
     } else if (a->mode == H264ENC_SPLIT_MODE_CARRY) {
-        /* intact boundary: header bytes 1..3 were at the end of the previous
-         * chunk, this chunk starts with header byte 4 */
-        carried[0] = a->carry[0];                 /* a->carry is reused for this chunk's tail */
-        carried[1] = a->carry[1];
-        carried[2] = a->carry[2];
+        /* intact boundary: the first header bytes were at the end of the previous
+         * chunk, this chunk starts with the next one */
+        for (uint32_t i = 0; i < H264ENC_SPLIT_PREFIX_MAX; ++i) carried[i] = a->carry[i]; /* reused below */
         pre = carried;
-        pre_len = 3u;
+        pre_len = a->carry_len;
+        a->carried4 += pre_len == 4u;
         a->ok++;
         if (ti >= 0 && !same3(a->carry, TYPE_HDR[ti])) {
             a->hdr_mismatch++;
@@ -137,6 +136,13 @@ uint32_t h264enc_split_chunk(h264enc_split_t *a, uint32_t addr, uint32_t len, ch
         a->carry[0] = TB(len - 3u);
         a->carry[1] = TB(len - 2u);
         a->carry[2] = TB(len - 1u);
+        a->carry_len = 3u;
+        a->mode = H264ENC_SPLIT_MODE_CARRY;
+    } else if (tn >= 8u && TB(len - 8u) == 0u && TB(len - 7u) == 0u && TB(len - 6u) == 0u && TB(len - 5u) == 1u &&
+               slice_type(TB(len - 4u))) {
+        end = len - 8u;                           /* ... 00 00 00 01 h1 h2 h3 h4 */
+        for (uint32_t i = 0; i < 4u; ++i) a->carry[i] = TB(len - 4u + i);
+        a->carry_len = 4u;
         a->mode = H264ENC_SPLIT_MODE_CARRY;
     } else {
         uint32_t e = len;

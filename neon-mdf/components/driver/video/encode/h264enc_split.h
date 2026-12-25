@@ -27,6 +27,9 @@
  * board (42 captures, 2026-11-30, fw/tests/host/test_fx1_nal.c):
  *   00 00 00 01 h1 h2 h3        intact; the next chunk starts at header byte 4
  *                               (most common): h1..h3 are carried over
+ *   00 00 00 01 h1 h2 h3 h4     intact, one byte more (FX1 board 2026-12-25, QP 36, 1 IDR in 5): the
+ *                               next chunk starts at header byte 5; h1..h4 are carried over. Before,
+ *                               h4 (00 of an IDR) was lost and the picture did not decode
  *   00 00 00 01                 intact; the next chunk starts with h1 h2 h3
  *   >= 3 zero bytes             broken: the next chunk gets the type header back
  *   00 00 00 01 0b (+ 0s)       end of stream (STOP); the next chunk starts a
@@ -52,15 +55,16 @@ extern "C" {
 #define H264ENC_SPLIT_HEAD      64u   /* SPS + PPS + slice start must be in the first 64 bytes */
 #define H264ENC_SPLIT_TAIL      16u
 #define H264ENC_SPLIT_MAX_UNITS 4u
+#define H264ENC_SPLIT_PREFIX_MAX 4u   /* restored or carried header bytes of a unit */
 
 /* Boundary carried from one chunk to the next. */
 #define H264ENC_SPLIT_MODE_SEQ     0u   /* next chunk starts a sequence (SPS first) */
 #define H264ENC_SPLIT_MODE_HDR     1u   /* previous chunk ended with 00 00 00 01 */
 #define H264ENC_SPLIT_MODE_BROKEN  2u   /* previous chunk ended in zeros (WA1) */
-#define H264ENC_SPLIT_MODE_CARRY   3u   /* previous chunk ended with 00 00 00 01 h1 h2 h3 */
+#define H264ENC_SPLIT_MODE_CARRY   3u   /* previous chunk ended with 00 00 00 01 h1 h2 h3 [h4] */
 
 typedef struct {
-    uint8_t prefix[3];      /* NAL bytes that come before `addr` (restored header) */
+    uint8_t prefix[H264ENC_SPLIT_PREFIX_MAX]; /* NAL bytes that come before `addr` (restored header) */
     uint8_t prefix_len;
     uint8_t hdr;            /* first NAL byte (nal_ref_idc, nal_unit_type) */
     uint8_t type;           /* nal_unit_type */
@@ -70,10 +74,12 @@ typedef struct {
 
 typedef struct {
     uint32_t mode;          /* H264ENC_SPLIT_MODE_* for the next chunk */
-    uint8_t carry[3];       /* H264ENC_SPLIT_MODE_CARRY: header bytes 1..3 of the next slice */
+    uint8_t carry[H264ENC_SPLIT_PREFIX_MAX]; /* H264ENC_SPLIT_MODE_CARRY: first header bytes of the next slice */
+    uint8_t carry_len;      /* 3 or 4 */
     uint32_t no_repair;     /* bit per frame type (I, P, B): header disagreed */
     uint32_t chunks;        /* chunks split */
     uint32_t ok;            /* intact boundaries */
+    uint32_t carried4;      /* of these: with header byte 4 */
     uint32_t repaired;      /* broken boundaries repaired */
     uint32_t bad;           /* broken boundaries left as they were */
     uint32_t hdr_mismatch;  /* intact boundaries whose header disagreed with the table */

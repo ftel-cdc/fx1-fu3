@@ -33,8 +33,8 @@ extern "C" {
 
 /** One NAL unit of a job. */
 typedef struct {
-    uint8_t prefix[3];    /**< NAL bytes that come before `addr` (WA1 restored header) */
-    uint8_t prefix_bytes; /**< 0..3 */
+    uint8_t prefix[4];    /**< NAL bytes that come before `addr` (WA1 restored header) */
+    uint8_t prefix_bytes; /**< 0..4 */
     uint32_t addr;        /**< rest of the NAL unit: encoder chunk (DDR4) or a CPU copy (SPS/PPS) */
     uint32_t size_bytes;
 } cam_whip_unit_t;
