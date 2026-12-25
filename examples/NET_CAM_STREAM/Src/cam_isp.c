@@ -758,8 +758,12 @@ static CAM_COLD cam_status_t cam_start(void) {
         return primed;
     }
     fpga_profile(&work.profile);
-    work.profile.iq.output.y_stride_bytes = CAM_WIDTH; /* a constraint checked against the session's strides */
-    work.profile.iq.output.uv_stride_bytes = CAM_WIDTH;
+#if defined(CONFIG_CAM_STREAM_ISP_720P)
+    /* Strides in the profile only constrain the session's; 0: none. native.c checks every new profile against its own
+     * 1920-byte stride, the loader against this session's (tests/test_720p_profile.c). */
+    work.profile.iq.output.y_stride_bytes = 0U;
+    work.profile.iq.output.uv_stride_bytes = 0U;
+#endif
     if (!native_init(&native.algorithm, &work.profile)) {
         return CAM_E_PROFILE;
     }
