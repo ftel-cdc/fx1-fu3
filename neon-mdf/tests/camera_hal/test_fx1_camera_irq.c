@@ -669,8 +669,73 @@ static void lsc_restart_unclearable_error(void)
     CHECK_EQ(m.reg[R(COMMON_FRAME_WIDTH)/4],0);CHECK_EQ(m.inits[0],0);
     m.fail_lsc_clear=false;shutdown_session(&s,&m);
 }
+static void ch2_only_rgb_slots_and_vp_direct_ingress(void)
+{
+    static fx1_isp_profile_t p = FX1_ISP_PROFILE_INITIALIZER;
+    neon_camera_session_t s = {0}; fx1_isp_backend_t b; isp_mmio_t m;
+    mmio_init(&m);
+    /* Emulate VP_FX1_V3.0 caps (bits 0..21 only; no TUNE_CAPS_INPUT_STREAM). */
+    m.reg[R(TUNE_CAPS)/4] = 0x003FFFFFu;
+    m.reg[R(CH2_GEOMETRY_STATUS)/4] = M(CH2_GEOMETRY_STATUS_VALID);
+    m.reg[R(CH2_RESIZER_OUT_W)/4] = 640u; m.reg[R(CH2_RESIZER_OUT_H)/4] = 640u;
+    fx1_isp_backend_port_t port = mmio_port(&m);
+    CHECK_EQ(fx1_isp_backend_init(&b, &port), NEON_CAMERA_OK);
+    b.vp_direct_ingress = true;
+    neon_camera_session_config_t c = {
+        .device = &b, .backend = fx1_isp_backend_ops(),
+        .baseline = {&p, sizeof(p), 7},
+        .stream = {.width = 1920, .height = 1080, .dma_alignment = 16,
+                   .raw_depth = 10, .bayer_pattern = 0,
+                   .source = NEON_ISP_SOURCE_STREAM, .input_policy = NEON_ISP_INPUT_PAD,
+                   .stream_drop = true, .output_rgb888_640x640 = true}};
+    CHECK_EQ(neon_camera_session_init(&s, &c), NEON_CAMERA_OK);
+    m.owner = &s;
+    CHECK_EQ(neon_camera_session_start(&s), NEON_CAMERA_PENDING);
+    mmio_recovery_done(&m, 0);
+    for (unsigned n = 0; n < 256 && !b.outputs_armed; ++n) (void)neon_camera_session_poll(&s);
+    CHECK(b.outputs_armed); CHECK(b.ch2_only); CHECK(b.ch2_rgb); CHECK(!b.ch1_only);
+    CHECK_EQ(m.reg[R(OUTPUT_ENABLE)/4], 4u);
+    CHECK_EQ(m.reg[R(DMA_CTRL)/4], (63u << 8) | M(DMA_CTRL_ODMA_EN));
+    CHECK_EQ(m.reg[R(ODMA_BUF_FREE)/4], 0u);
+    CHECK_EQ(m.reg[R(CH1_ODMA_BUF_FREE)/4], 0u);
+    CHECK_EQ(m.reg[R(CH2_ODMA_BUF_FREE)/4], 15u);
+    CHECK_EQ(m.reg[R(CH2_ODMA_Y_STRIDE)/4], FX1_ISP_CH2_RGB_STRIDE);
+    const uint32_t expected[4] = {0x81000000u, 0x8112C000u, 0x81258000u, 0x81384000u};
+    for (unsigned i = 0; i < 4; ++i) {
+        CHECK_EQ(m.reg[(R(CH2_ODMA_Y_ADDR_L0) + 16u * i)/4], expected[i]);
+        CHECK_EQ(m.reg[(R(CH2_ODMA_Y_ADDR_H0) + 16u * i)/4], 0u);
+    }
+    mmio_admit(&m); CHECK_EQ(neon_camera_session_poll(&s), NEON_CAMERA_OK);
+    CHECK(s.status.hardware.ingress_ready);
+
+    /* Simulate 3 frames completing in CH2 slots 0..2 with frame IDs 10..12. */
+    m.reg[R(CH2_ODMA_BUF_FREE)/4] = 8u; /* slot 3 still free, slots 0..2 done */
+    m.reg[R(CH2_ODMA_BUF_DONE)/4] = 7u;
+    for (unsigned i = 0; i < 3; ++i) {
+        m.reg[(R(TUNE_CH2_BUF0_FRAME) + 4u * i)/4] = 10u + i;
+        m.reg[(R(TUNE_CH2_BUF0_PROFILE) + 4u * i)/4] = 7u;
+    }
+    CHECK_EQ(neon_camera_session_poll(&s), NEON_CAMERA_OK);
+    CHECK_EQ(s.status.ready, 3u);
+
+    /* Acquire newest frame (ID=12, slot 2): stale slots 0..1 unlocked, slot 2 locked. */
+    neon_camera_frame_t frame = {0};
+    CHECK_EQ(neon_camera_session_acquire_latest_rgb(&s, &frame), NEON_CAMERA_OK);
+    CHECK_EQ(frame.slot, 2u);
+    CHECK_EQ(frame.identity.ingress_frame, 12u);
+    CHECK(frame.rgb.valid); CHECK_EQ(frame.rgb.address, 0x81258000u);
+    CHECK_EQ(m.reg[R(CH2_ODMA_BUF_DONE)/4], 4u); /* only slot 2 held */
+    CHECK_EQ(m.reg[R(CH2_ODMA_BUF_FREE)/4], 0xBu); /* slots 0,1,3 free; slot 2 locked */
+
+    /* Unlock slot 2 after preprocess. */
+    CHECK_EQ(neon_camera_session_return(&s, &frame), NEON_CAMERA_OK);
+    CHECK_EQ(m.reg[R(CH2_ODMA_BUF_DONE)/4], 0u);
+    CHECK_EQ(m.reg[R(CH2_ODMA_BUF_FREE)/4], 0xFu);
+    shutdown_session(&s, &m);
+}
 int main(void)
 {
+    RUN(ch2_only_rgb_slots_and_vp_direct_ingress);
     RUN(lsc_restart_recovery);
     RUN(lsc_restart_unclearable_error);
     RUN(package_stride_constraints);

@@ -6,13 +6,11 @@ config NEON_MDF_CAMERA_RUNTIME
         implementing neon_isp_session.h; optionally enable the FX1 scalar backend.
         The core alone does not enable CSI, simulation or legacy ISP writes.
 
-if NEON_MDF_CAMERA_RUNTIME
-
 config NEON_MDF_CAMERA_FX1_BACKEND
-    bool "Build FX1 MAS v1.07 scalar profile register backend"
+    bool "Build FX1 MAS v1.07 scalar profile register backend and session core"
     default n
     help
-        Linear native RAW10/RAW12 DDR/STREAM, CH0 NV12, receiver-owned full
-        profiles, table loading and statistics. Board/FPGA qualification is separate.
-
-endif
+        Linear native RAW10/RAW12 DDR/STREAM, CH0/CH1 NV12, CH2 RGB888,
+        receiver-owned full profiles, table loading and statistics. Can be
+        enabled standalone (pure C session core) without the soft-float 3A
+        archive adapters.

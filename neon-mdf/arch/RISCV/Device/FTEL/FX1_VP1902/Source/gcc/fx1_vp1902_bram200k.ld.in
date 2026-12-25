@@ -1,0 +1,38 @@
+OUTPUT_ARCH(riscv)
+ENTRY(_start)
+MEMORY {
+  APP (rx)          : ORIGIN = 0xC0000000, LENGTH = 200K
+  DATA (rw)         : ORIGIN = 0xC0040000, LENGTH = 256K
+  RESIDENT_DDR (rw) : ORIGIN = 0xD0000000, LENGTH = 16M
+  CH2 (rw)          : ORIGIN = @VP1902_CH2_BASE_LD@, LENGTH = @VP1902_CH2_LENGTH_LD@
+  WORK (rw)         : ORIGIN = @VP1902_WORK_BASE_LD@, LENGTH = 1M
+  NCHW (rw)         : ORIGIN = @VP1902_NCHW_BASE_LD@, LENGTH = @VP1902_NCHW_LENGTH_LD@
+  OUT_REGION (rw)   : ORIGIN = @VP1902_OUT_BASE_LD@, LENGTH = @VP1902_OUT_LENGTH_LD@
+  NPU_WORK (rw)     : ORIGIN = @VP1902_NPU_WORK_BASE_LD@, LENGTH = @VP1902_NPU_WORK_LENGTH_LD@
+  MODEL (rw)        : ORIGIN = @VP1902_MODEL_BASE_LD@, LENGTH = @VP1902_MODEL_LENGTH_LD@
+  ARENA (rw)        : ORIGIN = @VP1902_ARENA_BASE_LD@, LENGTH = @VP1902_ARENA_LENGTH_LD@
+}
+SECTIONS {
+  .text : { KEEP(*(.text.init)) *(.text .text.*) } > APP
+  .rodata : ALIGN(4) { *(.rodata .rodata.* .srodata .srodata.*) } > APP
+  .data : ALIGN(4) {
+    __data_start = .; *(.data .data.* .sdata .sdata.*) . = ALIGN(4); __data_end = .;
+  } > DATA AT> APP
+  __data_load = LOADADDR(.data);
+  .bss (NOLOAD) : ALIGN(4) {
+    __bss_start = .; *(.sbss .sbss.* .bss .bss.* COMMON); . = ALIGN(4); __bss_end = .;
+  } > DATA
+  .workspace (NOLOAD) : ALIGN(64) { __work_start = .; *(.workspace .workspace.*); . = ALIGN(64); __work_end = .; } > WORK
+  __stack_top = ORIGIN(DATA) + LENGTH(DATA);
+  __app_end = LOADADDR(.data) + SIZEOF(.data);
+  /DISCARD/ : { *(.eh_frame*) *(.comment) *(.riscv.attributes) }
+}
+ASSERT(_start == ORIGIN(APP), "VP1902 BRAM profile entry must be C0000000")
+ASSERT(__app_end <= ORIGIN(APP) + LENGTH(APP), "VP1902 image exceeds the 200 KiB monitor load window")
+ASSERT(__bss_end + 8192 <= __stack_top, "VP1902 BRAM profile leaves less than 8 KiB stack")
+ASSERT(ORIGIN(CH2) + 4 * @VP1902_CH2_STRIDE_LD@ <= ORIGIN(NCHW), "VP1902 CH2 slots overlap NCHW")
+ASSERT(ORIGIN(NCHW) + 0x0012C000 <= ORIGIN(OUT_REGION), "VP1902 NCHW overlaps OUT region")
+ASSERT(ORIGIN(OUT_REGION) + LENGTH(OUT_REGION) <= ORIGIN(NPU_WORK), "VP1902 OUT overlaps NPU_WORK")
+ASSERT(ORIGIN(NPU_WORK) + LENGTH(NPU_WORK) <= ORIGIN(MODEL), "VP1902 NPU_WORK overlaps MODEL")
+ASSERT(ORIGIN(MODEL) + LENGTH(MODEL) <= ORIGIN(ARENA), "VP1902 MODEL overlaps ARENA")
+ASSERT(ORIGIN(ARENA) + LENGTH(ARENA) == 0xE0000000, "VP1902 DDR4 map end mismatch")

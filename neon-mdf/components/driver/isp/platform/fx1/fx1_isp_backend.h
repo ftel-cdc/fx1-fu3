@@ -4,6 +4,19 @@
 #include "fx1_isp_irq.h"
 #include "fx1_isp_profile.h"
 #include "fx1_isp_stats.h"
+#ifndef FX1_ISP_CH2_RGB_BASE
+#define FX1_ISP_CH2_RGB_BASE 0x81000000u
+#endif
+#define FX1_ISP_CH2_RGB_SLOT_BYTES 0x0012C000u
+#ifndef FX1_ISP_CH2_RGB_SLOT_STRIDE
+#define FX1_ISP_CH2_RGB_SLOT_STRIDE FX1_ISP_CH2_RGB_SLOT_BYTES
+#endif
+#define FX1_ISP_CH2_RGB_SLOT_COUNT 4u
+#define FX1_ISP_CH2_RGB_END_EXCLUSIVE \
+    (FX1_ISP_CH2_RGB_BASE + FX1_ISP_CH2_RGB_SLOT_STRIDE * FX1_ISP_CH2_RGB_SLOT_COUNT)
+#define FX1_ISP_CH2_RGB_WIDTH 640u
+#define FX1_ISP_CH2_RGB_HEIGHT 640u
+#define FX1_ISP_CH2_RGB_STRIDE 1920u
 typedef struct {
     fx1_isp_io_t io;
     /* Cache hooks required even on coherent/no-cache platforms (explicit no-op).
@@ -23,7 +36,9 @@ typedef struct {
     neon_isp_session_config_t config;
     neon_isp_session_transaction_t transaction;
     neon_isp_hw_snapshot_t evidence;
-    uint32_t version, tune_id, capabilities, published, submitted, recovery_sequence, stop_sequence, setup_sequence;
+    uint32_t version, tune_id, capabilities, published, rgb_published, submitted, recovery_sequence, stop_sequence, setup_sequence;
+    uint32_t ch2_rgb_base; /* Target DDR address; defaults to FX1_ISP_CH2_RGB_BASE. */
+    uint32_t ch2_rgb_slot_stride; /* Address spacing; payload size remains SLOT_BYTES. */
     neon_isp_session_request_t requests[4];
     /* Select CH1 NV12 instead of default CH0; set before begin. */
     bool ch1_only;
@@ -31,7 +46,10 @@ typedef struct {
     /* CH0 only, set before begin: FullRes crop to ch0_crop_height rows from row ch0_crop_top, full width
      * (both even; 0 = no crop). A height in whole 16-row macroblocks lets an encoder read the output as is. */
     uint16_t ch0_crop_top, ch0_crop_height;
+    bool ch2_only; /* Derived when output_rgb888_640x640 is set with zero NV12 spans. */
+    bool vp_direct_ingress; /* VP_FX1_V3.0 ISP_INGRESS direct stream mode (IDMA_EN=0). */
     uint8_t output_head;
+    uint8_t rgb_slot[NEON_ISP_SESSION_SLOTS];
     uint32_t stats_discarded[3], stats_frame[3], stats_profile[3];
     uint32_t stream_error, stream_error_seen, stream_drops, lsc_error, ee_status;
     uint32_t admission_origin, retirement_origin;

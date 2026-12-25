@@ -26,8 +26,8 @@ neon_mdf_add_freertos(${NEON_MDF_TARGET} ${CMAKE_CURRENT_SOURCE_DIR}/Inc)
 # flashmap.CH32V003F4P6.csv so: FreeRTOS-Kernel I'm missing ~8.5KB flash/~2KB RAM (that's true
 # 2026-08-11: text+data=8488B/12032B, bss=1936B/2048B - via sat tran RAM), can't fit 2 image
 # (factory+ota)
-# + bootloader in 16KB flash/2KB real RAM of the chip - see early comment Src/main.c and
-# .claude/plans/proud-sniffing-teacup.md) - only build 1 executable via
+# + bootloader in 16KB flash/2KB real RAM of the chip - see early comment in Src/main.c)
+# - only build 1 executable via
 # neon_mdf_add_app_executable() (linker script is specified from YAML's `bootloader:`, see
 # tools/cmake/project.cmake). The bootloader validates header/CRC32 at boot and accepts UART updates,
 # but flash cannot hold A/B images or automatic rollback metadata.

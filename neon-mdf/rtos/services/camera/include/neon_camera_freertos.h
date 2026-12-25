@@ -8,7 +8,7 @@
 #include "queue.h"
 #include "task.h"
 #include "csi/neon_csi.h"
-#define NEON_CAMERA_FREERTOS_ABI 2u
+#define NEON_CAMERA_FREERTOS_ABI 3u
 /* Board transport only; geometry/depth/CFA come exclusively from session.stream.
  * validate is pure, prepare selects mode and guarantees standby/LP-11 and applies
  * initial controls. Callbacks are bounded synchronous task-context calls (OK
@@ -28,7 +28,8 @@ typedef struct {
 } neon_camera_source_config_t;
 #define NEON_CAMERA_SERVICE_REQUESTS 8u
 typedef enum { NEON_CAMERA_CMD_START, NEON_CAMERA_CMD_SUBMIT, NEON_CAMERA_CMD_SUBMIT_BATCH, NEON_CAMERA_CMD_APPLY,
-    NEON_CAMERA_CMD_COLLECT_REQUEST, NEON_CAMERA_CMD_ACQUIRE, NEON_CAMERA_CMD_RETURN, NEON_CAMERA_CMD_RETURN_BATCH, NEON_CAMERA_CMD_STATUS, NEON_CAMERA_CMD_CAPTURE_EVIDENCE, NEON_CAMERA_CMD_COLLECT_PROPOSAL } neon_camera_command_kind_t;
+    NEON_CAMERA_CMD_COLLECT_REQUEST, NEON_CAMERA_CMD_ACQUIRE, NEON_CAMERA_CMD_RETURN, NEON_CAMERA_CMD_RETURN_BATCH, NEON_CAMERA_CMD_STATUS, NEON_CAMERA_CMD_CAPTURE_EVIDENCE, NEON_CAMERA_CMD_COLLECT_PROPOSAL,
+    NEON_CAMERA_CMD_ACQUIRE_LATEST_RGB } neon_camera_command_kind_t;
 typedef struct {
     neon_camera_capture_evidence_t capture;
     neon_camera_command_kind_t kind;

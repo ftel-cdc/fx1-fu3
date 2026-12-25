@@ -5,6 +5,7 @@ import sys
 app = Path(__file__).resolve().parents[1]
 repo = app.parents[1]
 build = Path(sys.argv[1]).resolve()
+toolchain_root = Path(sys.argv[2] + 'gcc').resolve().parents[1] if len(sys.argv) > 2 else None
 allowed = [app, repo/'neon-mdf/components/driver',
            repo/'neon-mdf/components/neon_camera_runtime',
            repo/'neon-mdf/arch']
@@ -22,7 +23,8 @@ for dep in build.glob('*.d'):
         p = Path(word)
         p = (app/p).resolve() if not p.is_absolute() else p.resolve()
         # Freestanding compiler-provided stdint/stddef/etc are system headers.
-        if p.suffix == '.h' and p.is_relative_to('/opt/riscv-tools'):
+        if p.suffix == '.h' and (p.is_relative_to('/opt/riscv-tools') or
+                                 (toolchain_root and p.is_relative_to(toolchain_root))):
             continue
         assert any(p.is_relative_to(root) for root in allowed), (dep, p)
 print('PASS native layout: one build, one Makefile, physical profile, component-only dependencies')

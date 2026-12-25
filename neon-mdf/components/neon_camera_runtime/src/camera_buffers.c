@@ -59,6 +59,79 @@ neon_camera_result_t neon_camera_session_acquire(neon_camera_session_t *s, neon_
     }
     return NEON_CAMERA_NO_DATA;
 }
+neon_camera_result_t neon_camera_session_recycle_stale_rgb(neon_camera_session_t *s)
+{
+    if (!s || !s->config.backend || !s->config.backend->release_outputs)
+        return NEON_CAMERA_INVALID;
+
+    unsigned ready_count = 0;
+    unsigned newest = NEON_ISP_SESSION_SLOTS;
+    for (unsigned i = 0; i < NEON_ISP_SESSION_SLOTS; ++i) {
+        if (s->buffers[i] != NEON_CAMERA_BUFFER_READY || !s->frames[i].rgb.valid) continue;
+        const uint32_t required_identity = NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE;
+        if ((s->frames[i].identity.valid & required_identity) != required_identity)
+            return NEON_CAMERA_HW_ERROR;
+        ++ready_count;
+        if (newest == NEON_ISP_SESSION_SLOTS ||
+            (int32_t)(s->frames[i].identity.ingress_frame -
+                      s->frames[newest].identity.ingress_frame) > 0)
+            newest = i;
+    }
+    if (ready_count < 2u || newest == NEON_ISP_SESSION_SLOTS) return NEON_CAMERA_NO_DATA;
+
+    uint32_t stale = 0;
+    for (unsigned i = 0; i < NEON_ISP_SESSION_SLOTS; ++i)
+        if (i != newest && s->buffers[i] == NEON_CAMERA_BUFFER_READY && s->frames[i].rgb.valid)
+            stale |= 1u << i;
+    if (!stale) return NEON_CAMERA_NO_DATA;
+
+    neon_camera_result_t r = s->config.backend->release_outputs(s->config.device, stale);
+    if (r != NEON_CAMERA_OK) return r;
+    for (unsigned i = 0; i < NEON_ISP_SESSION_SLOTS; ++i) if (stale & (1u << i)) {
+        s->buffers[i] = s->status.claimed && !s->stop_requested &&
+            s->status.state != NEON_CAMERA_FAULTED ?
+            NEON_CAMERA_BUFFER_ARMED : NEON_CAMERA_BUFFER_FREE;
+        --s->status.ready;
+    }
+    (void)camera_finish_stop(s);
+    return NEON_CAMERA_OK;
+}
+neon_camera_result_t neon_camera_session_acquire_latest_rgb(neon_camera_session_t *s, neon_camera_frame_t *out)
+{
+    if (!s || !out) return NEON_CAMERA_INVALID;
+    unsigned newest = NEON_ISP_SESSION_SLOTS;
+    for (unsigned i = 0; i < NEON_ISP_SESSION_SLOTS; ++i) {
+        if (s->buffers[i] != NEON_CAMERA_BUFFER_READY || !s->frames[i].rgb.valid) continue;
+        /* A completed RGB buffer without its hardware-published ingress frame
+         * identity cannot safely participate in latest-frame selection. */
+        const uint32_t required_identity = NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE;
+        if ((s->frames[i].identity.valid & required_identity) != required_identity)
+            return NEON_CAMERA_HW_ERROR;
+        if (newest == NEON_ISP_SESSION_SLOTS ||
+            (int32_t)(s->frames[i].identity.ingress_frame -
+                      s->frames[newest].identity.ingress_frame) > 0)
+            newest = i;
+    }
+    if (newest == NEON_ISP_SESSION_SLOTS) return NEON_CAMERA_NO_DATA;
+
+    uint32_t stale = 0;
+    for (unsigned i = 0; i < NEON_ISP_SESSION_SLOTS; ++i)
+        if (i != newest && s->buffers[i] == NEON_CAMERA_BUFFER_READY && s->frames[i].rgb.valid)
+            stale |= 1u << i;
+    if (stale) {
+        neon_camera_result_t r = s->config.backend->release_outputs(s->config.device, stale);
+        if (r != NEON_CAMERA_OK) return r;
+        for (unsigned i = 0; i < NEON_ISP_SESSION_SLOTS; ++i) if (stale & (1u << i)) {
+            s->buffers[i] = s->status.claimed && !s->stop_requested && s->status.state != NEON_CAMERA_FAULTED ?
+                NEON_CAMERA_BUFFER_ARMED : NEON_CAMERA_BUFFER_FREE;
+            --s->status.ready;
+        }
+    }
+    s->buffers[newest] = NEON_CAMERA_BUFFER_CONSUMER;
+    --s->status.ready; ++s->status.consumer_held;
+    *out = s->frames[newest];
+    return NEON_CAMERA_OK;
+}
 neon_camera_result_t neon_camera_session_return_batch(neon_camera_session_t *s, const neon_camera_frame_t *frames, size_t count)
 {
     if (!s || !frames || !count || count > NEON_ISP_SESSION_SLOTS) return NEON_CAMERA_INVALID;

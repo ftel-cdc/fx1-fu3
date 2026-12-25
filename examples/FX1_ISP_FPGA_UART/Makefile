@@ -13,7 +13,7 @@ IMX274_TIMING_MODE ?= 0
 HOST_PYTHON ?= /usr/bin/python3
 export TMPDIR := $(BUILD)/tmp
 export PYTHONDONTWRITEBYTECODE := 1
-CFLAGS := -march=rv32imc_zicsr_zifencei -mabi=ilp32 -mcmodel=medany -mno-relax -Os -g -std=c11 -ffreestanding -fno-builtin -fno-pic -fno-pie -msmall-data-limit=0 -ffunction-sections -fdata-sections -Wall -Wextra -Werror -fstack-usage -DIMX274_TIMING_MODE=$(IMX274_TIMING_MODE) -I$(APP)/src -I$(BUILD) -I$(V)/include -I$(DRV) -I$(ARCH)
+CFLAGS := -march=rv32imc_zicsr_zifencei -mabi=ilp32 -mcmodel=medany -mno-relax -Os -g -std=c11 -ffreestanding -fno-builtin -fno-pic -fno-pie -msmall-data-limit=0 -ffunction-sections -fdata-sections -Wall -Wextra -Werror -fstack-usage -DIMX274_TIMING_MODE=$(IMX274_TIMING_MODE) -DFX1_ISP_CH2_RGB_BASE=0xD3400000u -DFX1_ISP_CH2_RGB_SLOT_STRIDE=0x00200000u -I$(APP)/src -I$(BUILD) -I$(V)/include -I$(DRV) -I$(ARCH)
 DRIVERS := fx1_isp_backend fx1_isp_irq fx1_isp_profile_txn fx1_isp_stats fx1_isp_iq_loader fx1_isp_iq_tables
 OBJECTS := $(addprefix $(BUILD)/,main.o port.o profile.o native.o imx274_control.o startup.o native_bins.o) $(addprefix $(BUILD)/,$(addsuffix .o,$(DRIVERS)))
 LIBS := $(V)/lib/fx1/libisp_sdk.a $(V)/lib/fx1/libisp_3a.a $(V)/lib/fx1/libisp_iq.a
@@ -45,7 +45,7 @@ $(BUILD)/fx1_isp_fpga_uart_native.bin: $(BUILD)/fx1_isp_fpga_uart_native.elf
 	$(RISCV_PREFIX)objcopy -O binary $< $@
 check: $(BUILD)/fx1_isp_fpga_uart_native.bin
 	/usr/bin/python3 -E -B tools/check_native.py $(BUILD) $(RISCV_PREFIX)
-	/usr/bin/python3 -E -B tools/audit_layout.py $(BUILD)
+	/usr/bin/python3 -E -B tools/audit_layout.py $(BUILD) $(RISCV_PREFIX)
 test: all
 	gcc -std=c11 -Wall -Wextra -Werror -I$(APP)/src -DIMX274_TIMING_MODE=0 tests/sensor_tests.c src/imx274_control.c -o $(BUILD)/sensor_tests_0
 	$(BUILD)/sensor_tests_0

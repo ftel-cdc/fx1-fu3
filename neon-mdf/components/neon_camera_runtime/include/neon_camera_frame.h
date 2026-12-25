@@ -13,6 +13,7 @@ typedef struct {
     uint64_t generation, lease, request_serial;
     uint8_t slot, input_slot;
     neon_isp_frame_identity_t identity;
+    neon_isp_rgb_output_t rgb;
     neon_camera_controls_t effective, proposed;
     neon_camera_iq_trace_t iq_source;
     uint64_t profile_serial; /* Identity only; not a retained payload lease. */

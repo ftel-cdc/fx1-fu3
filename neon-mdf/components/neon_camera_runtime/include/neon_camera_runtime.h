@@ -67,6 +67,13 @@ neon_camera_result_t neon_camera_session_submit(neon_camera_session_t *, const n
  * this queue is independent of output leases and hardware context credits. */
 neon_camera_result_t neon_camera_session_collect_request(neon_camera_session_t *, neon_camera_request_result_t *);
 neon_camera_result_t neon_camera_session_acquire(neon_camera_session_t *, neon_camera_frame_t *);
+/* Keep at most the newest completed RGB frame READY. Older READY RGB slots
+ * are retired immediately; CONSUMER slots are never touched. Returns NO_DATA
+ * when fewer than two eligible READY RGB frames exist. */
+neon_camera_result_t neon_camera_session_recycle_stale_rgb(neon_camera_session_t *);
+/* Acquire the newest READY RGB frame by wrap-safe ISP frame ID. Older READY
+ * RGB leases are discarded and returned to the backend before this returns. */
+neon_camera_result_t neon_camera_session_acquire_latest_rgb(neon_camera_session_t *, neon_camera_frame_t *);
 neon_camera_result_t neon_camera_session_return_batch(neon_camera_session_t *, const neon_camera_frame_t *, size_t count);
 neon_camera_result_t neon_camera_session_return(neon_camera_session_t *, const neon_camera_frame_t *);
 neon_camera_result_t neon_camera_session_apply(neon_camera_session_t *, const neon_isp_session_transaction_t *, uint32_t observed_next_frame);

@@ -120,6 +120,7 @@ static const setting_t stream_on[]={
 };
 static const setting_t stream_off[]={
  {0x30F4,0x01,0},
+ {0x3000,0x12,2000}, /* Standby may leave lanes LP-00/Hi-Z on VP1902. */
 };
 static void delay_us(uint32_t us)
 {
@@ -143,17 +144,28 @@ bool imx274_prepare(const sensor_io_t *io)
  imx274_gpio_write(IMX274_GPIO_BASE,7u);delay_us(10000);
  imx274_gpio_write(IMX274_GPIO_BASE,6u);delay_us(10000);
  imx274_gpio_write(IMX274_GPIO_BASE,7u);delay_us(100000);
- if(!SETTINGS(init_settings) || !SETTINGS(res_settings))return false;
+ if(!SETTINGS(stream_off) || !SETTINGS(init_settings) || !SETTINGS(res_settings))return false;
  const setting_t timing[]={
   {0x30F6,(uint8_t)IMX274_HMAX,0},{0x30F7,(uint8_t)(IMX274_HMAX>>8),0},
   {0x30F8,(uint8_t)IMX274_VMAX,0},{0x30F9,(uint8_t)(IMX274_VMAX>>8),0},{0x30FA,(uint8_t)(IMX274_VMAX>>16),0},
   {0x300E,(uint8_t)IMX274_SVR,0},{0x300F,(uint8_t)(IMX274_SVR>>8),0},
-  {0x3A43,0x00,0}
+  {0x3A43,0x01,0} /* Phase 1: frame gaps provide LP-11 to complete T_INIT. */
  };
  if(!SETTINGS(timing) || !SETTINGS(stream_off))return false;
  prepared=true;return true;
 }
 bool imx274_stream_on(void) {return prepared && SETTINGS(stream_on);}
+bool imx274_warm_continuous(uint8_t *readback)
+{
+ if(!prepared || !readback)return false;
+ prepared=false; /* A failed warm switch must not be resumed accidentally. */
+ const setting_t warm[]={ {0x3000,0x12,0}, {0x3A43,0x00,0} };
+ if(!write_settings(warm,1))return false;
+ delay_us(100000u); /* Resident warm-clear: 100 ms in standby, no RX reset. */
+ if(!write_settings(warm+1,1) || sensor_read_register(&sensor,0x3A43,readback)!=SENSOR_OK || *readback!=0)
+  return false;
+ prepared=true;return true;
+}
 bool imx274_stream_off(void)
 {
  /* A failed prepare may have written part of the table: quiesce it too. */

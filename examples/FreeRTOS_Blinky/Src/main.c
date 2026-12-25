@@ -48,8 +48,7 @@
  *     synchronous RISC-V exception and works independently of PFIC/CLINT. It does not
  *     require additional code.
  *   - Hardware verification was pending when this was written because the RISC-V board had not arrived.
- *     The design above follows the official documentation; Phase 4/5 verification is recorded in
- *     .claude/plans/proud-sniffing-teacup.md.
+ *     The design above follows the official documentation.
  *
  * OTA (WEACT_F412 only): the same source is built twice (see
  * CMakeLists.txt): "freertos_blinky" (factory, NEON_OTA_APP_VERSION=1) and
@@ -65,7 +64,7 @@
  * FreeRTOS-Kernel alone uses about 8.5KB flash/2KB RAM, measured from the
  * build, after reducing memory use: 1.25KB heap, 256B per task stack, timer service task disabled).
  * Two images (factory+OTA) plus the bootloader cannot fit in the physical 16KB flash/2KB RAM. See
- * CMakeLists.txt/flashmap.WEACT_F412.csv and .claude/plans/proud-sniffing-teacup.md.
+ * CMakeLists.txt and flashmap.WEACT_F412.csv.
  * On CH32V003F4P6, NEON_OTA_APP_VERSION=1 (defined in CMakeLists.txt) only determines period_ms for
  * vLed1Task; it does not mean
  * an "OTA version" as it does on WEACT_F412).

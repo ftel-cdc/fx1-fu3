@@ -7,156 +7,216 @@ extern "C" {
 }
 
 namespace {
-enum : uint32_t { kFree, kWriting, kReady, kInUse };
-constexpr uint32_t kInputWidth = 640u;
-constexpr uint32_t kInputHeight = 640u;
-constexpr uint32_t kInputChannels = 3u;
-constexpr uint32_t kInputRowBytes = kInputWidth * kInputChannels;
-constexpr uint32_t kInputSlotBytes = kInputRowBytes * kInputHeight;
-constexpr uint32_t kInputDmaRegionBytes = FX1_CDC_RAW_IN0_SIZE / 2u;
-constexpr uintptr_t kPreprocessBase = FX1_CDC_RAW_IN0_BASE + kInputDmaRegionBytes;
-constexpr uint32_t kPreprocessCapacityBytes = FX1_CDC_RAW_IN0_SIZE - kInputDmaRegionBytes;
-constexpr uint32_t kIspRgbSlotCount = 4u;
+constexpr uint32_t kFrameBytes = RUNTIME_INPUT_RGB_FRAME_BYTES;
+constexpr uintptr_t kInputBase = RUNTIME_INPUT_ISP_BASE;
+constexpr uintptr_t kInputPoolEnd = RUNTIME_INPUT_ISP_END_EXCLUSIVE;
+constexpr uintptr_t kInputLimit = kInputBase + RUNTIME_INPUT_ISP_BYTES;
+constexpr uintptr_t kPreprocessBase = RUNTIME_INPUT_PREPROCESS_BASE;
+constexpr uintptr_t kPreprocessLimit = kPreprocessBase + RUNTIME_INPUT_PREPROCESS_BYTES;
 
-static_assert((kInputRowBytes & 15u) == 0u, "RGB DMA stride must be 16-byte aligned");
-static_assert(kIspRgbSlotCount * kInputSlotBytes <= kInputDmaRegionBytes,
-              "four 640x640 ISP RGB slots must fit below the preprocessing window");
-static_assert(kPreprocessCapacityBytes != 0u, "preprocessing window must not be empty");
+static_assert(kFrameBytes == 1228800u, "unexpected RGB frame size");
+static_assert((kInputBase & 15u) == 0u, "CH2 RGB pool base must be DMA aligned");
+static_assert(RUNTIME_INPUT_ISP_SLOT_COUNT == 4u, "expected 4 CH2 RGB slots");
+static_assert(RUNTIME_INPUT_ISP_SLOT_BYTES == 0x0012C000u, "expected 640x640 RGB payload size");
+static_assert(RUNTIME_INPUT_ISP_SLOT_STRIDE >= RUNTIME_INPUT_ISP_SLOT_BYTES,
+              "slot address stride must contain the RGB payload");
+static_assert(kInputPoolEnd == kInputBase +
+              RUNTIME_INPUT_ISP_SLOT_COUNT * RUNTIME_INPUT_ISP_SLOT_STRIDE,
+              "CH2 RGB pool end disagrees with slot layout");
+static_assert(kInputPoolEnd <= kInputLimit, "4 CH2 RGB slots exceed configured ISP input region");
+static_assert(kInputLimit == kPreprocessBase,
+              "ISP and preprocessing regions must be adjacent");
+static_assert(kPreprocessLimit == kInputLimit + RUNTIME_INPUT_PREPROCESS_BYTES,
+              "preprocessing region end disagrees with configured input windows");
 
-volatile uint32_t g_state = kFree;
-runtime_input_metadata_t g_metadata{};
-TaskHandle_t g_producer_task = nullptr;
-TaskHandle_t g_consumer_task = nullptr;
+TaskHandle_t g_owner_task;
+TaskHandle_t g_waiter_task;
+runtime_input_owner_cmd_t g_pending_cmd = RUNTIME_INPUT_CMD_NONE;
+bool g_cmd_done;
+runtime_input_status_t g_cmd_status = RUNTIME_INPUT_OK;
+runtime_input_metadata_t g_cmd_metadata{};
+bool g_slot_locked;
+bool g_stopped;
 
-void notifyTask(TaskHandle_t task)
+TickType_t remainingTicks(TickType_t wait_ticks, TickType_t start)
 {
-    if (task) xTaskNotifyGive(task);
+    if (wait_ticks == portMAX_DELAY) return portMAX_DELAY;
+    const TickType_t elapsed = xTaskGetTickCount() - start;
+    return elapsed >= wait_ticks ? 0 : wait_ticks - elapsed;
 }
 
-bool inputRangeValid(const runtime_input_metadata_t *metadata)
+bool metadataSlotValid(const runtime_input_metadata_t *m)
 {
-    if (!metadata || !metadata->data || !metadata->buffer_bytes || !metadata->data_bytes ||
-        metadata->data_bytes > metadata->buffer_bytes) return false;
-    const uintptr_t base = static_cast<uintptr_t>(FX1_CDC_RAW_IN0_BASE);
-    const uintptr_t limit = base + static_cast<uintptr_t>(kInputDmaRegionBytes);
-    const uintptr_t address = reinterpret_cast<uintptr_t>(metadata->data);
-    if (address < base || address >= limit) return false;
-    const uintptr_t available = limit - address;
-    return metadata->buffer_bytes <= available && metadata->data_bytes <= available;
-}
+    if (!m || !m->data || m->slot >= RUNTIME_INPUT_ISP_SLOT_COUNT ||
+        m->data_bytes != kFrameBytes || m->buffer_bytes < kFrameBytes ||
+        (m->identity_valid & (NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE |
+                              NEON_ISP_ID_OUTPUT_TIME)) !=
+            (NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE | NEON_ISP_ID_OUTPUT_TIME))
+        return false;
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(m->data);
+    const uintptr_t expected = kInputBase + static_cast<uintptr_t>(m->slot) * RUNTIME_INPUT_ISP_SLOT_STRIDE;
+    return addr == expected && addr + m->data_bytes <= kInputPoolEnd;
 }
 
-extern "C" runtime_input_status_t runtime_input_begin_write(TickType_t wait_ticks,
-                                                              void **buffer,
-                                                              uint32_t *capacity_bytes)
+runtime_input_status_t sendOwnerCommand(runtime_input_owner_cmd_t cmd,
+                                        TickType_t wait_ticks,
+                                        runtime_input_metadata_t *out_metadata)
 {
-    if (!buffer || !capacity_bytes) return RUNTIME_INPUT_BAD_ARGUMENT;
-    g_producer_task = xTaskGetCurrentTaskHandle();
-    taskENTER_CRITICAL();
-    const bool available = g_state == kFree;
-    if (available) g_state = kWriting;
-    taskEXIT_CRITICAL();
-    if (!available) {
-        if (wait_ticks == 0 || ulTaskNotifyTake(pdTRUE, wait_ticks) == 0)
-            return RUNTIME_INPUT_TIMEOUT;
+    const TaskHandle_t current = xTaskGetCurrentTaskHandle();
+    const TickType_t start = xTaskGetTickCount();
+
+    /* Wait until the ISP owner task has registered itself. */
+    for (;;) {
         taskENTER_CRITICAL();
-        const bool became_available = g_state == kFree;
-        if (became_available) g_state = kWriting;
+        const bool ready = g_owner_task != nullptr;
         taskEXIT_CRITICAL();
-        if (!became_available) return RUNTIME_INPUT_BUSY;
+        if (ready) break;
+        if (remainingTicks(wait_ticks, start) == 0) return RUNTIME_INPUT_TIMEOUT;
+        vTaskDelay(1);
     }
-    *buffer = reinterpret_cast<void *>(static_cast<uintptr_t>(FX1_CDC_RAW_IN0_BASE));
-    *capacity_bytes = kInputDmaRegionBytes;
-    return RUNTIME_INPUT_OK;
-}
 
-extern "C" runtime_input_status_t runtime_input_get_preprocess_buffer(void **buffer,
-                                                                       uint32_t *capacity_bytes)
-{
-    if (!buffer || !capacity_bytes) return RUNTIME_INPUT_BAD_ARGUMENT;
-    *buffer = reinterpret_cast<void *>(kPreprocessBase);
-    *capacity_bytes = kPreprocessCapacityBytes;
-    return RUNTIME_INPUT_OK;
-}
-
-extern "C" runtime_input_status_t runtime_input_cancel_write(void)
-{
-    TaskHandle_t producer = nullptr;
+    TaskHandle_t owner = nullptr;
     taskENTER_CRITICAL();
-    if (g_state != kWriting) {
+    if (g_pending_cmd != RUNTIME_INPUT_CMD_NONE || g_waiter_task != nullptr) {
+        taskEXIT_CRITICAL();
+        return RUNTIME_INPUT_BUSY;
+    }
+    if (g_stopped && cmd != RUNTIME_INPUT_CMD_STOP) {
+        taskEXIT_CRITICAL();
+        return RUNTIME_INPUT_STOPPED;
+    }
+    if (cmd == RUNTIME_INPUT_CMD_ACQUIRE_LATEST && g_slot_locked) {
         taskEXIT_CRITICAL();
         return RUNTIME_INPUT_BAD_STATE;
     }
-    g_state = kFree;
-    producer = g_producer_task;
-    taskEXIT_CRITICAL();
-    notifyTask(producer);
-    return RUNTIME_INPUT_OK;
-}
-
-extern "C" runtime_input_status_t runtime_input_publish_ready(
-    const runtime_input_metadata_t *metadata)
-{
-    if (!inputRangeValid(metadata)) return RUNTIME_INPUT_BAD_ARGUMENT;
-    /* Make ODMA writes visible to the CPU before preprocessing reads the
-     * published RGB frame. Producers may call this after their own completion
-     * hook; repeating the platform fence/cache operation is safe. */
-    fx1_dma_complete(metadata->data, metadata->data_bytes, FX1_DMA_FROM_DEVICE);
-    TaskHandle_t consumer = nullptr;
-    taskENTER_CRITICAL();
-    if (g_state != kWriting) {
+    if (cmd == RUNTIME_INPUT_CMD_RELEASE && !g_slot_locked) {
         taskEXIT_CRITICAL();
         return RUNTIME_INPUT_BAD_STATE;
     }
-    g_metadata = *metadata;
-    fx1_release();
-    g_state = kReady;
-    consumer = g_consumer_task;
+    g_pending_cmd = cmd;
+    g_cmd_done = false;
+    g_cmd_status = RUNTIME_INPUT_TIMEOUT;
+    g_cmd_metadata = runtime_input_metadata_t{};
+    g_waiter_task = current;
+    owner = g_owner_task;
     taskEXIT_CRITICAL();
-    notifyTask(consumer);
-    return RUNTIME_INPUT_OK;
+
+    if (owner) xTaskNotifyGive(owner);
+
+    for (;;) {
+        taskENTER_CRITICAL();
+        const bool done = g_cmd_done;
+        const runtime_input_status_t status = g_cmd_status;
+        const runtime_input_metadata_t meta = g_cmd_metadata;
+        if (done) {
+            g_pending_cmd = RUNTIME_INPUT_CMD_NONE;
+            g_waiter_task = nullptr;
+            if (cmd == RUNTIME_INPUT_CMD_ACQUIRE_LATEST && status == RUNTIME_INPUT_OK) {
+                g_slot_locked = true;
+            } else if (cmd == RUNTIME_INPUT_CMD_RELEASE && status == RUNTIME_INPUT_OK) {
+                g_slot_locked = false;
+            } else if (cmd == RUNTIME_INPUT_CMD_STOP && status == RUNTIME_INPUT_OK) {
+                g_stopped = true;
+                g_slot_locked = false;
+            }
+        }
+        taskEXIT_CRITICAL();
+
+        if (done) {
+            if (out_metadata && status == RUNTIME_INPUT_OK) {
+                fx1_acquire();
+                *out_metadata = meta;
+            }
+            return status;
+        }
+
+        const TickType_t remaining = remainingTicks(wait_ticks, start);
+        if (remaining == 0 || ulTaskNotifyTake(pdTRUE, remaining) == 0) {
+            taskENTER_CRITICAL();
+            if (!g_cmd_done) {
+                g_pending_cmd = RUNTIME_INPUT_CMD_NONE;
+                g_waiter_task = nullptr;
+            }
+            taskEXIT_CRITICAL();
+            return RUNTIME_INPUT_TIMEOUT;
+        }
+    }
+}
+} // namespace
+
+extern "C" void runtime_input_owner_register(void)
+{
+    taskENTER_CRITICAL();
+    g_owner_task = xTaskGetCurrentTaskHandle();
+    taskEXIT_CRITICAL();
 }
 
-extern "C" runtime_input_status_t runtime_input_wait_ready(TickType_t wait_ticks,
-                                                            runtime_input_metadata_t *metadata)
+extern "C" void runtime_input_service_poll(void)
+{
+    uint32_t mstatus = 0u;
+    __asm__ volatile("csrr %0, mstatus" : "=r"(mstatus));
+    if ((mstatus & FX1_MSTATUS_MIE) == 0u) return;
+
+    const TaskHandle_t current = xTaskGetCurrentTaskHandle();
+    TaskHandle_t owner = nullptr;
+    taskENTER_CRITICAL();
+    owner = g_owner_task;
+    taskEXIT_CRITICAL();
+
+    if (owner != nullptr && owner != current) xTaskNotifyGive(owner);
+}
+
+extern "C" runtime_input_owner_cmd_t runtime_input_owner_poll_cmd(void)
+{
+    taskENTER_CRITICAL();
+    const runtime_input_owner_cmd_t cmd = g_cmd_done ? RUNTIME_INPUT_CMD_NONE : g_pending_cmd;
+    taskEXIT_CRITICAL();
+    return cmd;
+}
+
+extern "C" void runtime_input_owner_complete_acquire(runtime_input_status_t status,
+                                                     const runtime_input_metadata_t *metadata)
+{
+    if (status == RUNTIME_INPUT_OK && !metadataSlotValid(metadata)) {
+        status = RUNTIME_INPUT_BAD_ARGUMENT;
+    }
+    TaskHandle_t waiter = nullptr;
+    taskENTER_CRITICAL();
+    g_cmd_status = status;
+    if (status == RUNTIME_INPUT_OK && metadata) {
+        g_cmd_metadata = *metadata;
+        fx1_release();
+    }
+    g_cmd_done = true;
+    waiter = g_waiter_task;
+    taskEXIT_CRITICAL();
+    if (waiter) xTaskNotifyGive(waiter);
+}
+
+extern "C" void runtime_input_owner_complete_simple(runtime_input_status_t status)
+{
+    TaskHandle_t waiter = nullptr;
+    taskENTER_CRITICAL();
+    g_cmd_status = status;
+    g_cmd_done = true;
+    waiter = g_waiter_task;
+    taskEXIT_CRITICAL();
+    if (waiter) xTaskNotifyGive(waiter);
+}
+
+extern "C" runtime_input_status_t runtime_input_acquire_latest(TickType_t wait_ticks,
+                                                               runtime_input_metadata_t *metadata)
 {
     if (!metadata) return RUNTIME_INPUT_BAD_ARGUMENT;
-    g_consumer_task = xTaskGetCurrentTaskHandle();
-    taskENTER_CRITICAL();
-    bool ready = g_state == kReady;
-    if (ready) {
-        *metadata = g_metadata;
-        g_state = kInUse;
-    }
-    taskEXIT_CRITICAL();
-    if (ready) {
-        fx1_acquire();
-        return RUNTIME_INPUT_OK;
-    }
-
-    if (ulTaskNotifyTake(pdTRUE, wait_ticks) == 0) return RUNTIME_INPUT_TIMEOUT;
-    taskENTER_CRITICAL();
-    ready = g_state == kReady;
-    if (ready) {
-        *metadata = g_metadata;
-        g_state = kInUse;
-    }
-    taskEXIT_CRITICAL();
-    if (ready) fx1_acquire();
-    return ready ? RUNTIME_INPUT_OK : RUNTIME_INPUT_BUSY;
+    return sendOwnerCommand(RUNTIME_INPUT_CMD_ACQUIRE_LATEST, wait_ticks, metadata);
 }
 
 extern "C" runtime_input_status_t runtime_input_release(void)
 {
-    TaskHandle_t producer = nullptr;
-    taskENTER_CRITICAL();
-    if (g_state != kInUse) {
-        taskEXIT_CRITICAL();
-        return RUNTIME_INPUT_BAD_STATE;
-    }
-    g_state = kFree;
-    producer = g_producer_task;
-    taskEXIT_CRITICAL();
-    notifyTask(producer);
-    return RUNTIME_INPUT_OK;
+    return sendOwnerCommand(RUNTIME_INPUT_CMD_RELEASE, portMAX_DELAY, nullptr);
+}
+
+extern "C" runtime_input_status_t runtime_input_request_producer_stop(void)
+{
+    return sendOwnerCommand(RUNTIME_INPUT_CMD_STOP, portMAX_DELAY, nullptr);
 }

@@ -1,5 +1,5 @@
 #include "run_history.h"
-/* Single serialized owner. Numerical work may run inside UART service;
+/* Single serialized owner. Numerical work runs only in the main loop;
  * text records are deferred to the command loop, outside binary payloads. */
 #define NATIVE_LOG_CAPACITY 1024u
 typedef struct {
@@ -24,7 +24,7 @@ static struct {
  uint32_t log_head,log_tail,log_dropped;
  bool have_anchor, have_ae, have_awb, processing, pending;
 } native __attribute__((section(".workspace")));
-static bool logging;
+
 /* No per-frame framing-error metadata exists. A fresh observed error excludes
  * every frame through NEXT_FRAME+4 (all possible in-flight contexts plus a quiet
  * guard). Later candidates may resume only if no new sticky event was observed.
@@ -67,14 +67,37 @@ static void native_drain_engines(unsigned mask)
  for(unsigned round=0;round<2;++round)for(unsigned e=0;e<2;++e) {
   if(!(mask&(1u<<e)))continue;
   neon_camera_result_t r=fx1_isp_backend_read_stats_selected(&work.backend,e,&native.pair[e],native_accept_stats,0);
-  if(r==NEON_CAMERA_NO_DATA || r==NEON_CAMERA_BUSY)continue;
-  if(r==NEON_CAMERA_CANCELLED) {++native.fast_discard[e];continue;}
-  if(r==NEON_CAMERA_INVALID) {++native.invalid;native.have_ae=native.have_awb=false;continue;}
-  if(r!=NEON_CAMERA_OK) {if(!fault)fault=0xFA00u+(uint32_t)r;return;}
-  if(e==0)native.have_ae=true;else native.have_awb=true;
+  bool failed=false;
+  if(r==NEON_CAMERA_CANCELLED)++native.fast_discard[e];
+  else if(r==NEON_CAMERA_INVALID) {++native.invalid;native.have_ae=native.have_awb=false;}
+  else if(r==NEON_CAMERA_OK) {if(e==0)native.have_ae=true;else native.have_awb=true;}
+  else if(r!=NEON_CAMERA_NO_DATA && r!=NEON_CAMERA_BUSY) {
+   if(!fault)fault=0xFA00u+(uint32_t)r;
+   failed=true;
+  }
+  /* Bookkeeping precedes poll so a fresh framing event can invalidate this pair. */
+  dma_service();
+  if(failed)return;
  }
 }
-static void native_drain(void) {native_drain_engines(3u);}
+static void native_drain_body(void)
+{
+ if(!started || returning)return;
+ if(capture_meta.collecting) {capture_drain();capture_match();return;}
+ if(work.config.stats_capture_mask&4u) {
+  neon_camera_result_t r=fx1_isp_backend_read_stats_selected(&work.backend,2,&work.stats,native_accept_stats,0);
+  if(r==NEON_CAMERA_CANCELLED) {++native.fast_discard[2];r=NEON_CAMERA_NO_DATA;}
+  if(r==NEON_CAMERA_OK)++af_reads;
+  else if(r!=NEON_CAMERA_NO_DATA && r!=NEON_CAMERA_BUSY)record_fault(0xF100u+(uint32_t)r);
+  dma_service();
+ }
+ native_drain_engines(3u);
+}
+static void native_drain(void)
+{
+ dma_gap_tag=DMA_SITE_DRAIN;uint32_t start=cycles();
+ native_drain_body();native_max_us(&dma_metrics.max_drain_us,cycles()-start);
+}
 static void native_dump_begin(void)
 { native.dumping=true;native.have_ae=native.have_awb=false; }
 static void native_dump_end(void)
@@ -124,6 +147,16 @@ static void native_record(bool retry)
  if(native.log_head-native.log_tail<NATIVE_LOG_CAPACITY)native.log[native.log_head++%NATIVE_LOG_CAPACITY]=native.latest;
  else ++native.log_dropped;
 }
+static sensor_result_t native_sensor_apply(uint32_t lines,uint32_t gain)
+{
+ dma_gap_tag=DMA_SITE_SENSOR;dma_service();
+ if(fault || returning || work.backend.stopping ||
+    (native.algorithm.have_frame && !native_frame_after_guard(native.pair[0].data.aec.identity.frame)))return SENSOR_ERR_BUSY;
+ uint32_t start=cycles();
+ sensor_result_t r=sensor_apply(&native.sensor,lines,gain);
+ native_max_us(&native.algorithm.timing.max_sensor_us,cycles()-start);
+ return r;
+}
 static bool native_sensor_boot(const sensor_io_t *io)
 {
  const isp_sensor_mode_t *m=&native.algorithm.package.sensor_mode;
@@ -132,7 +165,7 @@ static bool native_sensor_boot(const sensor_io_t *io)
  native.sensor_request_gain=native.algorithm.initial.analog_gain_q8;
  native.processing=true;native.sensor_attempted=true;
  native.algorithm.feedback_valid=false;
- (void)sensor_apply(&native.sensor,native.sensor_request_lines,native.sensor_request_gain);
+ (void)native_sensor_apply(native.sensor_request_lines,native.sensor_request_gain);
  native_record(false);native.processing=false;
  return true; /* IIC failures remain visible/retryable, never fabricate feedback. */
 }
@@ -193,7 +226,7 @@ static void native_worker(void)
    /* Partial writes may have latched mixed values: repair the whole group
     * before another AEC call, without treating the old commit as effective. */
    native.sensor_attempted=true;native.algorithm.feedback_valid=false;
-   (void)sensor_apply(&native.sensor,native.sensor_request_lines,native.sensor_request_gain);
+   (void)native_sensor_apply(native.sensor_request_lines,native.sensor_request_gain);
    native_record(true);
   }
   native.processing=false;return;
@@ -202,9 +235,18 @@ static void native_worker(void)
  native.algorithm.feedback.exposure_lines=feedback.exposure_lines;
  native.algorithm.feedback.analog_gain_q8=feedback.analog_gain_q8;
  native.algorithm.feedback_valid=true;
- native.candidate=work.profile;
  uint32_t ae_before=native.algorithm.ae_results,awb_before=native.algorithm.awb_results;
- bool result=native_process(&native.algorithm,&native.pair[0].data.aec,&native.pair[1].data.awb,&native.candidate);
+ const native_service_t service={.service=dma_service,.cycles=cycles,.site=dma_site};
+ bool result=native_process(&native.algorithm,&native.pair[0].data.aec,&native.pair[1].data.awb,
+  &native.candidate,&work.profile,&service);
+ dma_service();
+ /* DMA callbacks can observe a new framing event while numerical work runs.
+  * Pair/candidate RAM remains pinned; reject it before any sensor/profile apply. */
+ if(fault || returning || work.backend.stopping ||
+    !native_frame_after_guard(native.pair[0].data.aec.identity.frame)) {
+  native.algorithm.held=5;++native.invalid;++native.framing_held;
+  native_record(false);native.processing=false;return;
+ }
  /* AEC completes before AWB/IQ. A missing CCT must not prevent exposure
   * recovery; only this call's successful AEC may supply a new request. */
  bool ae_updated=native.algorithm.ae_results!=ae_before;
@@ -215,23 +257,33 @@ static void native_worker(void)
   native.sensor_request_lines=native.algorithm.proposed.exposure_lines;
   native.sensor_request_gain=native.algorithm.proposed.analog_gain_q8;
   native.sensor_attempted=true;native.algorithm.feedback_valid=false;
-  written=sensor_apply(&native.sensor,native.sensor_request_lines,native.sensor_request_gain);
+  written=native_sensor_apply(native.sensor_request_lines,native.sensor_request_gain);
   if(written!=SENSOR_OK && written!=SENSOR_SKIPPED_UNCHANGED) {
    if(result)native.algorithm.held=11;
    native_save_run(history_success,0);native_record(false);native.processing=false;return;
   }
  }
- if(result && ae_updated && (written==SENSOR_OK || written==SENSOR_SKIPPED_UNCHANGED) &&
-    fx1_isp_iq_valid(&native.candidate) && fx1_isp_iq_geometry(&native.candidate,&work.config)) {
-  if(fault || work.backend.stopping || returning) {
-   native.algorithm.held=7;native_save_run(history_success,0);native_record(false);native.processing=false;return;
-  }
-  neon_isp_session_transaction_t tx={.profile={&native.candidate,sizeof(native.candidate),++native.next_id},.mode=NEON_ISP_APPLY_NEXT};
-  neon_camera_result_t r=ops->apply(&work.backend,&tx);
-  if(r==NEON_CAMERA_OK || r==NEON_CAMERA_PENDING) {
-   native.pending=true;native.pending_id=tx.profile.id;++native.queued;history_profile_id=tx.profile.id;
-  } else if(r==NEON_CAMERA_BUSY) {++native.skipped;native.algorithm.held=6;}
-  else {if(!fault)fault=0xFB00u+(uint32_t)r;}
+ if(result && ae_updated && (written==SENSOR_OK || written==SENSOR_SKIPPED_UNCHANGED)) {
+  dma_gap_tag=DMA_SITE_APPLY;uint32_t apply_start=cycles();
+  bool valid=fx1_isp_iq_valid(&native.candidate) && fx1_isp_iq_geometry(&native.candidate,&work.config);
+  uint32_t apply_cycles=cycles()-apply_start;
+  if(valid) {
+   dma_service();
+   if(fault || work.backend.stopping || returning || !native_frame_after_guard(native.pair[0].data.aec.identity.frame)) {
+    native_max_us(&dma_metrics.max_apply_us,apply_cycles);
+    native.algorithm.held=7;native_save_run(history_success,0);native_record(false);native.processing=false;return;
+   }
+   neon_isp_session_transaction_t tx={.profile={&native.candidate,sizeof(native.candidate),++native.next_id},.mode=NEON_ISP_APPLY_NEXT};
+   apply_start=cycles();
+   neon_camera_result_t r=ops->apply(&work.backend,&tx);
+   apply_cycles+=cycles()-apply_start;
+   if(r==NEON_CAMERA_OK || r==NEON_CAMERA_PENDING) {
+    native.pending=true;native.pending_id=tx.profile.id;++native.queued;history_profile_id=tx.profile.id;
+   } else if(r==NEON_CAMERA_BUSY) {++native.skipped;native.algorithm.held=6;}
+   else {if(!fault)fault=0xFB00u+(uint32_t)r;}
+  } else {native.algorithm.held=7;++native.invalid;}
+  native_max_us(&dma_metrics.max_apply_us,apply_cycles);
+  dma_service();
  } else if(result) {native.algorithm.held=7;++native.invalid;}
  native_save_run(history_success,history_profile_id);
  native_record(false);
@@ -264,15 +316,27 @@ static bool native_measure_capture(const neon_isp_aec_snapshot_t *a,const neon_i
 {
  sensor_controls_t feedback;
  if(!sensor_feedback(&native.sensor,a->identity.frame,&feedback))return false;
- native_state_t *n=&capture_algorithm;*n=native.algorithm;
- if(!native_map(n,a,w))return false;
+ native_state_t *n=&capture_algorithm;
+ /* Uncached DDR: bound each copy interval so DMA keeps returning slots.
+  * Live numerical state is pinned by native.dumping throughout capture. */
+ for(size_t offset=0;offset<sizeof(*n);offset+=16384u) {
+  size_t bytes=sizeof(*n)-offset;if(bytes>16384u)bytes=16384u;
+  memcpy((unsigned char *)n+offset,(const unsigned char *)&native.algorithm+offset,bytes);
+  dma_service();
+ }
+ const native_service_t service={.service=dma_service};
+ bool mapped=native_map(n,a,w,&service);dma_service();
+ if(!mapped)return false;
  n->proposed=n->initial;
  n->proposed.exposure_lines=feedback.exposure_lines;n->proposed.analog_gain_q8=feedback.analog_gain_q8;
  n->proposed.wb_red_q8=work.profile.iq.wb.gain_q8[0];n->proposed.wb_blue_q8=work.profile.iq.wb.gain_q8[2];
  memset(&n->debug,0,sizeof(n->debug));
+ dma_service();
  isp_ae_update_for_mode_stateful(&n->stats,&n->package.sensor_mode,&n->package.tuning,&n->proposed,&n->ae,&n->debug);
+ dma_service();
  if(!(n->debug.valid_mask&ISP_3A_DEBUG_VALID_LUX_INDEX) || !n->ae.final_luma_target_q16_16)return false;
  isp_awb_update_for_lux_stateful_debug(&n->stats,&n->package.tuning,&n->proposed,n->debug.lux_index_q16_16,&n->awb,&n->debug);
+ dma_service();
  *r=(native_log_t){.frame=a->identity.frame,.profile=a->identity.profile,
   .red=n->proposed.wb_red_q8,.blue=n->proposed.wb_blue_q8,
   .cct=(n->debug.valid_mask&ISP_3A_DEBUG_VALID_CCT) && !(n->debug.valid_mask&ISP_3A_DEBUG_CCT_INITIAL)?n->debug.cct_kelvin:0,

@@ -564,7 +564,17 @@ typedef enum {
 /* Giới hạn thăm dò cho các ghi lớp IDLE, theo MAS 9.9.3. */
 #define ISP_IDLE_DRAIN_TIMEOUT      100000u
 
-/* ABI */
-#define ISP_ABI_VERSION             FX1_ISP_EXPECTED_VER_ID
+/* ABI: v1.07 (0x00010007) and v1.08 (0x00010008) share 100% identical CSR offsets/masks for all 626 common regs. */
+#define FX1_ISP_COMMON_VER_ID_V107  0x00010007u
+#define FX1_ISP_COMMON_VER_ID_V108  0x00010008u
+#ifndef FX1_ISP_TARGET_COMMON_VER_ID
+#define FX1_ISP_TARGET_COMMON_VER_ID FX1_ISP_EXPECTED_VER_ID
+#endif
+#define ISP_ABI_VERSION             FX1_ISP_TARGET_COMMON_VER_ID
+#ifndef FX1_ISP_VER_ID_SUPPORTED
+#define FX1_ISP_VER_ID_SUPPORTED(v) \
+    (((v) == FX1_ISP_COMMON_VER_ID_V107) || ((v) == FX1_ISP_COMMON_VER_ID_V108) || \
+     ((v) == FX1_ISP_TARGET_COMMON_VER_ID))
+#endif
 
 #endif /* FTEL_ISP_REGS_H */

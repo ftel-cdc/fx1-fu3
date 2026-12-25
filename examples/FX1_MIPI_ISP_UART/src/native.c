@@ -105,15 +105,22 @@ static bool native_static_iq(native_state_t *n,fx1_isp_profile_t *p)
  q->input.crop_top=in.crop[2];q->input.crop_bottom=in.crop[3];
  return profile_valid(p);
 }
+static void native_service(const native_service_t *s) {if(s && s->service)s->service();}
+static void native_site(const native_service_t *s,uint32_t site) {if(s && s->site)s->site(site);}
+static uint32_t native_cycles(const native_service_t *s) {return s && s->cycles?s->cycles():0;}
 static bool native_frame_iq(native_state_t *n,fx1_isp_profile_t *p,
- const isp_controls_t *controls,const isp_iq_trigger_context_t *triggers)
+ const isp_controls_t *controls,const isp_iq_trigger_context_t *triggers,const native_service_t *service)
 {
  isp_lsc_setting_t lsc;
  const isp_pipeline_block_view_t *lb=isp_pipeline_block_find(&n->package.pipeline,ISP_PIPELINE_LSC);
  const isp_pipeline_block_view_t *gb=isp_pipeline_block_find(&n->package.pipeline,ISP_PIPELINE_GAMMA);
- if(isp_iq_frame_setting_with_triggers(&n->package.pipeline,controls,n->package.tuning.default_profile_id,triggers,&n->iq)!=ISP_OK ||
-    isp_iq_lsc_setting(lb,triggers,&lsc)!=ISP_OK || isp_iq_gamma_setting(gb,triggers,&n->gamma)!=ISP_OK ||
-    4u*lsc.nx*lsc.ny>FX1_ISP_IQ_LSC_MAX_COEFFICIENTS) return false;
+ isp_status_t status=isp_iq_frame_setting_with_triggers(&n->package.pipeline,controls,n->package.tuning.default_profile_id,triggers,&n->iq);
+ native_service(service);if(status!=ISP_OK)return false;
+ status=isp_iq_lsc_setting(lb,triggers,&lsc);
+ native_service(service);if(status!=ISP_OK)return false;
+ status=isp_iq_gamma_setting(gb,triggers,&n->gamma);
+ native_service(service);
+ if(status!=ISP_OK || 4u*lsc.nx*lsc.ny>FX1_ISP_IQ_LSC_MAX_COEFFICIENTS)return false;
  fx1_isp_iq_payload_t *q=&p->iq;
  q->wb.gain_q8[0]=controls->wb_red_q8;q->wb.gain_q8[1]=256;q->wb.gain_q8[2]=controls->wb_blue_q8;
  q->blc.enabled=n->iq.blc_enable;q->blc.range_scale_enabled=n->iq.blc_range_scale_enable;q->blc.pedestal=n->iq.blc_shared_pedestal;
@@ -121,10 +128,13 @@ static bool native_frame_iq(native_state_t *n,fx1_isp_profile_t *p,
  q->ccm.enabled=n->iq.ccm_enable;q->ccm.updated=1;
  memcpy(q->ccm.matrix_q3_9,n->iq.ccm_matrix_q3_9,sizeof(q->ccm.matrix_q3_9));memcpy(q->ccm.offset_q3_9,n->iq.ccm_offset_q3_9,sizeof(q->ccm.offset_q3_9));
  q->lsc.enabled=lsc.enabled;q->lsc.nx=lsc.nx;q->lsc.ny=lsc.ny;q->lsc.strength_q16=lsc.strength_q16;
- for(unsigned i=0;i<4u*lsc.nx*lsc.ny;++i) if(isp_iq_lsc_coefficient(lb,&lsc,i,&q->lsc.gain_q18[i])!=ISP_OK)return false;
+ if(lsc.enabled)for(unsigned i=0;i<4u*lsc.nx*lsc.ny;++i) {
+  if(isp_iq_lsc_coefficient(lb,&lsc,i,&q->lsc.gain_q18[i])!=ISP_OK)return false;
+  if((i&127u)==127u)native_service(service);
+ }
  q->gamma.enabled=n->gamma.enabled;memcpy(q->gamma.curve,n->gamma.curve,sizeof(q->gamma.curve));
- if(!native_gain_iq(n,controls->analog_gain_q8,p)) return false;
- return true;
+ bool gain_ready=native_gain_iq(n,controls->analog_gain_q8,p);native_service(service);
+ return gain_ready;
 }
 bool native_init(native_state_t *n,fx1_isp_profile_t *p)
 {
@@ -159,7 +169,7 @@ bool native_init(native_state_t *n,fx1_isp_profile_t *p)
  /* Gain-only blocks need no measured Lux/CCT and can be loaded at startup. */
  isp_iq_trigger_context_t startup={.valid_mask=ISP_IQ_TRIGGER_VALID_GAIN|ISP_IQ_TRIGGER_VALID_CCT,
   .analog_gain_q8=n->initial.analog_gain_q8,.cct_kelvin=q->awb.startup_cct_kelvin};
- if(!native_static_iq(n,p) || !native_frame_iq(n,p,&n->initial,&startup))return false;
+ if(!native_static_iq(n,p) || !native_frame_iq(n,p,&n->initial,&startup,0))return false;
  n->input_lines=n->initial.exposure_lines;n->input_gain=n->initial.analog_gain_q8;
  n->target=q->aec_extended.startup_enabled?q->aec_extended.startup_luma_target:q->ae_target_luma;
  n->target_q16=n->target*65536u;
@@ -178,7 +188,7 @@ static bool zone_ok(const neon_isp_aec_zone_t *z,uint32_t population)
  * coincides exactly with AEC x edges. AEC y edges (68 lines) differ from
  * AWB (66/68 lines); the full height is the shared boundary. No splitting,
  * percentage-derived counts, or qualified-cell -> scalar count substitution. */
-bool native_map(native_state_t *n,const neon_isp_aec_snapshot_t *a,const neon_isp_awb_snapshot_t *w)
+bool native_map(native_state_t *n,const neon_isp_aec_snapshot_t *a,const neon_isp_awb_snapshot_t *w,const native_service_t *service)
 {
  if(!id_ok(&a->identity) || !id_ok(&w->identity) ||
     a->identity.frame!=w->identity.frame || a->identity.profile!=w->identity.profile ||
@@ -189,23 +199,26 @@ bool native_map(native_state_t *n,const neon_isp_aec_snapshot_t *a,const neon_is
     !zone_ok(&a->global,WIDTH*HEIGHT)) return false;
  uint64_t total=0,sum=0,ue=0,oe=0,hist=0,red=0,green=0,blue=0,cells=0;
  memset(n->rgb,0,sizeof(n->rgb));
- for(unsigned y=0;y<16;++y) for(unsigned x=0;x<16;++x) {
-  unsigned i=y*16+x;uint32_t h=HEIGHT-y*68u;if(h>68)h=68;
-  const neon_isp_aec_zone_t *z=&a->zones[i];
-  if(!zone_ok(z,120u*h))return false;
-  n->aec[i]=(isp_aec_zone_stats_t){.bayer_sum=norm(z->sum,(uint32_t)z->count),
-   .bayer_count=(uint32_t)z->count,.sample_count=120u*h,
-   .underexposed_count=(uint32_t)z->ue,.saturated_count=(uint32_t)z->oe};
-  total+=z->count;sum+=z->sum;ue+=z->ue;oe+=z->oe;
-  const neon_isp_awb_zone_t *c=&w->zones[i];
-  uint32_t cellrows=((y+1u)*(HEIGHT/2u)/16u)-(y*(HEIGHT/2u)/16u);
-  if(c->cells>60u*cellrows || c->red>(uint64_t)c->cells*4095u ||
-     c->green>(uint64_t)c->cells*4095u || c->blue>(uint64_t)c->cells*4095u) return false;
-  isp_awb_zone_stats_t *r=&n->rgb[x];
-  r->red_sum+=c->red;r->green_sum+=c->green;r->blue_sum+=c->blue;
-  r->red_count+=c->cells;r->green_count+=c->cells;r->blue_count+=c->cells;
-  r->sample_count+=(uint32_t)z->count;r->underexposed_count+=(uint32_t)z->ue;r->saturated_count+=(uint32_t)z->oe;
-  red+=c->red;green+=c->green;blue+=c->blue;cells+=c->cells;
+ for(unsigned y=0;y<16;++y) {
+  if(y==8u)native_service(service);
+  for(unsigned x=0;x<16;++x) {
+   unsigned i=y*16+x;uint32_t h=HEIGHT-y*68u;if(h>68)h=68;
+   const neon_isp_aec_zone_t *z=&a->zones[i];
+   if(!zone_ok(z,120u*h))return false;
+   n->aec[i]=(isp_aec_zone_stats_t){.bayer_sum=norm(z->sum,(uint32_t)z->count),
+    .bayer_count=(uint32_t)z->count,.sample_count=120u*h,
+    .underexposed_count=(uint32_t)z->ue,.saturated_count=(uint32_t)z->oe};
+   total+=z->count;sum+=z->sum;ue+=z->ue;oe+=z->oe;
+   const neon_isp_awb_zone_t *c=&w->zones[i];
+   uint32_t cellrows=((y+1u)*(HEIGHT/2u)/16u)-(y*(HEIGHT/2u)/16u);
+   if(c->cells>60u*cellrows || c->red>(uint64_t)c->cells*4095u ||
+      c->green>(uint64_t)c->cells*4095u || c->blue>(uint64_t)c->cells*4095u) return false;
+   isp_awb_zone_stats_t *r=&n->rgb[x];
+   r->red_sum+=c->red;r->green_sum+=c->green;r->blue_sum+=c->blue;
+   r->red_count+=c->cells;r->green_count+=c->cells;r->blue_count+=c->cells;
+   r->sample_count+=(uint32_t)z->count;r->underexposed_count+=(uint32_t)z->ue;r->saturated_count+=(uint32_t)z->oe;
+   red+=c->red;green+=c->green;blue+=c->blue;cells+=c->cells;
+ }
  }
  for(unsigned i=0;i<64;++i) {
   if(a->histogram[i]>UINT32_MAX)return false;
@@ -226,13 +239,20 @@ bool native_map(native_state_t *n,const neon_isp_aec_snapshot_t *a,const neon_is
   .awb_grid_columns=16,.awb_grid_rows=1,.awb_zones=n->rgb,.awb_zone_count=16};
  return true;
 }
-bool native_process(native_state_t *n,const neon_isp_aec_snapshot_t *a,const neon_isp_awb_snapshot_t *w,fx1_isp_profile_t *p)
+bool native_process(native_state_t *n,const neon_isp_aec_snapshot_t *a,const neon_isp_awb_snapshot_t *w,
+ fx1_isp_profile_t *p,const fx1_isp_profile_t *active,const native_service_t *service)
 {
  n->source_profile=a->identity.profile;n->stats.frame_id=a->identity.frame;
  memset(&n->debug,0,sizeof(n->debug));n->current_luma=0;
  uint32_t delta=a->identity.frame-n->last_frame;
  if(n->have_frame && (!delta || delta>=0x80000000u || n->frame_sequence>UINT64_MAX-delta)) {n->held=8;return false;}
- if(!n->ready || !native_map(n,a,w)){n->held=1;return false;}
+ native_site(service,DMA_SITE_MAP);native_service(service);
+ uint32_t stage=native_cycles(service);
+ *p=*active;
+ bool mapped=n->ready && native_map(n,a,w,service);
+ native_max_us(&n->timing.max_map_us,native_cycles(service)-stage);
+ native_service(service);
+ if(!mapped){n->held=1;return false;}
  uint64_t sequence=n->have_frame?n->frame_sequence+delta:a->identity.frame;
  n->stats.frame_id=sequence;
  n->source_profile=a->identity.profile;
@@ -243,13 +263,17 @@ bool native_process(native_state_t *n,const neon_isp_aec_snapshot_t *a,const neo
  n->proposed.wb_blue_q8=p->iq.wb.gain_q8[2];
  n->input_lines=n->proposed.exposure_lines;n->input_gain=n->proposed.analog_gain_q8;
  memset(&n->debug,0,sizeof(n->debug));++n->calls;
+ native_site(service,DMA_SITE_AE);stage=native_cycles(service);
  isp_ae_update_for_mode_stateful(&n->stats,&n->package.sensor_mode,&n->package.tuning,&n->proposed,&n->ae,&n->debug);
+ native_max_us(&n->timing.max_ae_us,native_cycles(service)-stage);native_service(service);
  n->current_luma=n->ae.current_luma;
  if(!(n->debug.valid_mask&ISP_3A_DEBUG_VALID_LUX_INDEX) || n->ae.final_luma_target_q16_16==0){n->held=2;return false;}
  n->target_q16=n->ae.final_luma_target_q16_16;n->target=(n->target_q16+32768u)>>16;
  n->last_frame=a->identity.frame;n->frame_sequence=sequence;n->have_frame=true;
  ++n->ae_results;++n->awb_calls;
+ native_site(service,DMA_SITE_AWB);stage=native_cycles(service);
  isp_awb_update_for_lux_stateful_debug(&n->stats,&n->package.tuning,&n->proposed,n->debug.lux_index_q16_16,&n->awb,&n->debug);
+ native_max_us(&n->timing.max_awb_us,native_cycles(service)-stage);native_service(service);
  if(!(n->debug.valid_mask&ISP_3A_DEBUG_VALID_CCT) || (n->debug.valid_mask&ISP_3A_DEBUG_CCT_INITIAL)) {n->held=3;return false;}
  ++n->awb_results;++n->iq_calls;
  /* Native IQ uses the input sensor feedback gain, AEC Lux and measured AWB CCT.
@@ -258,6 +282,9 @@ bool native_process(native_state_t *n,const neon_isp_aec_snapshot_t *a,const neo
   .analog_gain_q8=n->input_gain,.lux_index_q16_16=n->debug.lux_index_q16_16,.cct_kelvin=n->debug.cct_kelvin,
   .source_frame_id=n->stats.frame_id,.source_context_id=a->identity.context};
  isp_controls_t iqcontrols=n->proposed;iqcontrols.exposure_lines=n->input_lines;iqcontrols.analog_gain_q8=n->input_gain;
- if(!native_frame_iq(n,p,&iqcontrols,&trigger)) {n->held=4;return false;}
+ native_site(service,DMA_SITE_IQ);stage=native_cycles(service);
+ bool iq_ready=native_frame_iq(n,p,&iqcontrols,&trigger,service);
+ native_max_us(&n->timing.max_iq_us,native_cycles(service)-stage);native_service(service);
+ if(!iq_ready) {n->held=4;return false;}
  ++n->iq_results;n->held=0;return true;
 }

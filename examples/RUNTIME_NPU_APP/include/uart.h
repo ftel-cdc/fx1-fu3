@@ -12,6 +12,7 @@ void uart_puts(const char *text);
 void uart_puts2(const char *prefix, const char *text);
 void uart_put_u32(const char *prefix, uint32_t value, const char *suffix);
 void uart_put_i32(const char *prefix, int32_t value, const char *suffix);
+void uart_put_hex(const char *prefix, uint32_t value, const char *suffix);
 #ifdef __cplusplus
 }
 #endif

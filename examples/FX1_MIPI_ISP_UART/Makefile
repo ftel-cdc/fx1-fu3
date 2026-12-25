@@ -64,8 +64,12 @@ SENSOR_XML ?= $(abspath ../../../isp-rtos-sdk_2_12/sensors/imx274/imx274_sensor.
 test: all
 	gcc -std=c11 -Wall -Wextra -Werror -DIMX274_INIT_TEST -Isrc tests/init_tests.c src/imx274_init.c -o $(BUILD)/init_tests
 	$(HOST_PYTHON) -E -B tests/check_sensor_xml.py $(SENSOR_XML) $(BUILD)/init_tests
+	gcc -std=c11 -Wall -Wextra -Werror -Isrc tests/read_tests.c src/imx274_control.c -o $(BUILD)/read_tests
+	$(BUILD)/read_tests
 	gcc -std=c11 -Wall -Wextra -Werror -DFX1_MIPI_CSI2_BASE_OVERRIDE=$(MIPI_CSI2_BASE) -DMIPI_KEEP_RESIDENT=$(MIPI_KEEP_RESIDENT) -Itests -Isrc -I$(DRV) -I$(ARCH) tests/mipi_tests.c $(addprefix $(DRV)/,$(addsuffix .c,$(LINK_DRIVERS))) -o $(BUILD)/mipi_tests
 	$(BUILD)/mipi_tests
 
 	gcc -std=c11 -Wall -Wextra -Werror -DIMX274_TIMING_MODE=$(IMX274_TIMING_MODE) -Isrc -I$(BUILD) -I$(V)/include -I$(DRV) -I$(ARCH) tests/native_iq_tests.c src/native.c src/profile.c src/native_bins.S $(V)/core/isp_bin.c $(V)/algorithms/3a/aec.c $(V)/algorithms/3a/awb.c $(V)/algorithms/3a/stats.c $(V)/algorithms/iq.c $(V)/algorithms/iq_interpolation.c $(ISP)/fx1_isp_iq_loader.c -ffunction-sections -fdata-sections -Wl,--gc-sections -o $(BUILD)/native_iq_tests
 	$(BUILD)/native_iq_tests
+	gcc -std=c11 -Wall -Wextra -Werror -DIMX274_TIMING_MODE=$(IMX274_TIMING_MODE) -Isrc -I$(BUILD) -I$(V)/include -I$(DRV) -I$(ARCH) tests/dma_tests.c src/imx274_control.c src/native.c src/profile.c src/native_bins.S $(V)/core/isp_bin.c $(V)/algorithms/3a/aec.c $(V)/algorithms/3a/awb.c $(V)/algorithms/3a/stats.c $(V)/algorithms/iq.c $(V)/algorithms/iq_interpolation.c $(ISP)/fx1_isp_iq_loader.c -ffunction-sections -fdata-sections -Wl,--gc-sections -o $(BUILD)/dma_tests
+	$(BUILD)/dma_tests

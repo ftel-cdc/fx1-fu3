@@ -92,7 +92,7 @@ còn `.rgb` lưu nguyên packed RGB888. Host cần pyserial; PNG/thumbnail cần
 | Workspace NOLOAD | `0xD1000000`, tối đa 1 MiB |
 | 4 CH1 output slots | `0xD2000000 + slot × 0x00400000` |
 | NV12 archive | `0xD3000000`, 3.110.400 byte |
-| 4 CH2 output slots | `0xD3400000 + slot × 0x00200000`, 2 MiB/slot |
+| 4 CH2 RGB DMA slots | `0xD3400000 + slot × 0x00200000`, 1.2 MiB payload in each 2 MiB slot; owned/configured by the FX1 ISP backend |
 | RGB archive | `0xD3C00000`, 1.228.800 byte |
 
 CH2 bypass crop, resizer `0x85`, stride 1920 byte. Backend cấu hình mask và

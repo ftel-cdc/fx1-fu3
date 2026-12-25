@@ -1,0 +1,47 @@
+device: FX1_VP1902
+vendor: FTEL
+family: FX1_VP1902
+arch: riscv-rv32imc_zicsr_zifencei
+description: >
+  Huins MFP-VP1902-S FPGA target. CVA6 single hart, M-mode polling firmware;
+  ISP and NPU are separate PDI profiles unless a combined PDI is supplied.
+cpu:
+  core: cva6
+  revision: unknown
+  max_freq_hz: 100000000
+  isa: rv32imc_zicsr_zifencei
+  abi: ilp32
+  mtvec_mode: direct
+  interrupt_controller: none
+  hart_count: 1
+  num_irq: 0
+memory:
+  - name: ISRAM
+    kind: ram
+    address: 0x00010000
+    size: 0x00010000
+  - name: DSRAM
+    kind: ram
+    address: 0x01000000
+    size: 0x00010000
+  - name: SHARED_BRAM
+    kind: ram
+    address: 0xC0000000
+    size: 0x00400000
+  - name: PL_DDR4
+    kind: ram
+    address: 0xD0000000
+    size: 0x10000000
+peripherals:
+  - name: UART0
+    base: 0x040E0000
+    description: 16550 APB polling UART, word-spaced registers.
+  - name: AXI_IIC
+    base: 0x08101000
+    description: AXI IIC used by the IMX274 sensor path on the camera PDI.
+  - name: ISP
+    base: 0x08210000
+    description: ISP CSR aperture; present only in camera/unified PDI.
+  - name: NPU
+    base: 0x08500000
+    description: DFC, SAURIA, GVU and ReDMA/TensorSeq, present only in NPU/unified PDI.

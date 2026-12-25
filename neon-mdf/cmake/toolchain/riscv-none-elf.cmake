@@ -1,5 +1,4 @@
-# Toolchain file for GCC RISC-V (used for CH32V003F4P6, see arch/RISCV/README.md + plan RISC-V in
-# .claude/plans/).
+# Toolchain file for GCC RISC-V (used for CH32V003F4P6, see arch/RISCV/README.md).
 #
 # Note the FILE name: keeps the name "riscv-none-elf.cmake" (convention written before in
 # arch/RISCV/README.md/backends/riscv/README.md from the initial scaffold, but the actual toolchain is

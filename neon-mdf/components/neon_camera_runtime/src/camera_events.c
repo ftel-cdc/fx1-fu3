@@ -36,10 +36,16 @@ neon_camera_result_t camera_observe(neon_camera_session_t *s, const neon_isp_ses
     for (unsigned n = 0; n < o->output_count; ++n) {
         uint8_t slot = o->outputs[n].slot, input_slot = o->outputs[n].input_slot;
         const neon_isp_frame_identity_t *id = &o->outputs[n].identity;
+        const neon_isp_rgb_output_t *rgb = &o->outputs[n].rgb;
         const uint32_t required = NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE;
         if (slot >= NEON_ISP_SESSION_SLOTS || (!stream && input_slot >= NEON_ISP_SESSION_SLOTS) ||
             (stream && (input_slot != NEON_ISP_NO_INPUT_SLOT || o->outputs[n].request_serial)) ||
             (id->valid & required) != required || s->buffers[slot] != NEON_CAMERA_BUFFER_ARMED)
+            return NEON_CAMERA_HW_ERROR;
+        if (rgb->valid && (rgb->format != NEON_ISP_RGB_FORMAT_RGB888 || !rgb->address ||
+            !rgb->width || !rgb->height || rgb->stride < (uint32_t)rgb->width * 3u ||
+            (uint64_t)rgb->bytes < (uint64_t)rgb->stride * rgb->height ||
+            (uint64_t)rgb->address + rgb->bytes > (uint64_t)UINT32_MAX + 1u))
             return NEON_CAMERA_HW_ERROR;
         unsigned request;
         for (request = 0; request < NEON_CAMERA_REQUESTS; ++request)
@@ -56,7 +62,8 @@ neon_camera_result_t camera_observe(neon_camera_session_t *s, const neon_isp_ses
             return NEON_CAMERA_HW_ERROR;
         neon_camera_frame_t *f = &s->frames[slot];
         *f = (neon_camera_frame_t){.generation = s->status.generation, .lease = ++s->next_lease,
-            .slot = slot, .input_slot = input_slot, .request_serial = o->outputs[n].request_serial, .replay = !stream, .identity = *id};
+            .slot = slot, .input_slot = input_slot, .request_serial = o->outputs[n].request_serial,
+            .replay = !stream, .identity = *id, .rgb = *rgb};
         s->profiles.slots[payload.slot].association_anchor = id->ingress_frame;
         f->profile_serial = payload.serial;
         f->requested_target_valid = s->profiles.slots[payload.slot].exact;
