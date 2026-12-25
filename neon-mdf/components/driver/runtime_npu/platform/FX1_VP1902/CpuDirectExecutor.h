@@ -26,6 +26,7 @@ public:
   struct GraphHooks {
     void (*on_step)(void *user, uint32_t step_idx, uint8_t kind, uint8_t base_mask, Bases *b);
     void *user;
+    void (*on_dfc_busy)(void *user, uint32_t step_idx) = nullptr;
   };
 
   void boot();

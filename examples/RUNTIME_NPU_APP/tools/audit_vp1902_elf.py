@@ -64,11 +64,15 @@ def main():
     address_bad = []
     lines = disassembly.splitlines()
     for idx, line in enumerate(lines):
-        parts = line.strip().split()
-        if len(parts) < 4 or not re.match(r"^[0-9a-fA-F]+:$", parts[0]):
+        stripped = line.strip()
+        if stripped.endswith(">:"):
+            registers.clear()
+            continue
+        parts = stripped.split()
+        if len(parts) < 3 or not re.match(r"^[0-9a-fA-F]+:$", parts[0]):
             continue
         mnemonic = parts[2].lower()
-        operands = " ".join(parts[3:]).split("#", 1)[0].strip()
+        operands = " ".join(parts[3:]).split("#", 1)[0].strip() if len(parts) >= 4 else ""
         if mnemonic == "lui":
             m = re.match(r"([^,]+),\s*(-?(?:0x[0-9a-fA-F]+|[0-9]+))", operands)
             if m:
@@ -87,20 +91,33 @@ def main():
                             if nm and nm.group(1) == reg and nm.group(2) == reg and int(nm.group(3), 0) < 0:
                                 folded_safe = True
                     if not folded_safe:
-                        address_bad.append(line.strip())
+                        address_bad.append(stripped)
         elif mnemonic == "addi":
             m = re.match(r"([^,]+),\s*([^,]+),\s*(-?(?:0x[0-9a-fA-F]+|[0-9]+))", operands)
-            if m and m.group(2) in registers:
-                value = (registers[m.group(2)] + int(m.group(3), 0)) & 0xFFFFFFFF
-                registers[m.group(1)] = value
-                if value in forbidden_addresses:
-                    address_bad.append(line.strip())
+            if m:
+                rd, rs1 = m.group(1), m.group(2)
+                if rs1 in registers:
+                    value = (registers[rs1] + int(m.group(3), 0)) & 0xFFFFFFFF
+                    registers[rd] = value
+                    if value in forbidden_addresses:
+                        address_bad.append(stripped)
+                else:
+                    registers.pop(rd, None)
         elif mnemonic in {"lw", "sw", "lb", "lbu", "lh", "lhu", "sb", "sh"}:
             m = re.search(r"(-?(?:0x[0-9a-fA-F]+|[0-9]+))\(([^)]+)\)", operands)
             if m and m.group(2) in registers:
                 value = (registers[m.group(2)] + int(m.group(1), 0)) & 0xFFFFFFFF
                 if value in forbidden_addresses:
-                    address_bad.append(line.strip())
+                    address_bad.append(stripped)
+            if mnemonic in {"lw", "lb", "lbu", "lh", "lhu"} and "," in operands:
+                registers.pop(operands.split(",", 1)[0].strip(), None)
+        elif mnemonic in {"jal", "jalr", "j", "jr", "ret", "call", "tail"}:
+            registers.clear()
+        elif "," in operands and not mnemonic.startswith(("b", "s")):
+            registers.pop(operands.split(",", 1)[0].strip(), None)
+        elif "," in operands and mnemonic in {"slli", "srli", "srai", "sll", "srl", "sra",
+                                              "slti", "sltiu", "slt", "sltu", "sub", "seqz", "snez", "sltz", "sgtz"}:
+            registers.pop(operands.split(",", 1)[0].strip(), None)
     if address_bad:
         raise SystemExit("forbidden VP/TDMA address references found:\n" +
                          "\n".join(address_bad[:12]))

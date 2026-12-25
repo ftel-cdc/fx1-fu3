@@ -74,12 +74,13 @@
 #define PP_BRAM_WORK_OFF      22080u
 #define PP_REG_COALESCE_GAP   320u
 
-/* Exact 16-bit integer exp(-reg_scale * d) table for reg_scale = 0.4346156716 (Q3 PPB v1). */
-static const uint16_t kYoloV8nExp16[32] = {
+/* Exact 16-bit integer exp(-reg_scale * d) table for reg_scale = 0.4346156716 (Q3 PPB v1).
+ * 256 entries (tail [28..255] == 0) enable 100% branchless Horner accumulation in pp_dfl_side_horner(). */
+static const uint16_t kYoloV8nExp16[256] = {
     65535u, 42435u, 27477u, 17792u, 11520u,  7460u,  4830u,  3128u,
      2025u,  1311u,   849u,   550u,   356u,   231u,   149u,    97u,
        63u,    41u,    26u,    17u,    11u,     7u,     5u,     3u,
-        2u,     1u,     1u,     1u,     0u,     0u,     0u,     0u
+        2u,     1u,     1u,     1u,     0u
 };
 
 /* Exact IEEE-754 binary32 bits of sigmoid(0.3511441648 * (q - 119)) for q = -128..127 (0-ULP match to yolov8n_float_ref.py). */
@@ -126,9 +127,14 @@ typedef struct {
     int16_t  x1, y1, x2, y2;
 } YoloCand;
 
+typedef struct {
+    int16_t  x1, y1, x2, y2;
+    uint32_t area;
+} YoloNmsBox;
+
 static YoloCand g_pp_cand[VP1902_YOLO_K_CAP_MAX];
 static uint16_t g_pp_order[VP1902_YOLO_K_CAP_MAX];
-static uint32_t g_pp_area[VP1902_YOLO_K_CAP_MAX];
+static YoloNmsBox g_pp_nms_box[VP1902_YOLO_K_CAP_MAX];
 static uint16_t g_pp_cnt[2][256];
 static uint32_t g_pp_alive[(VP1902_YOLO_K_CAP_MAX + 31u) / 32u];
 static uint32_t g_pp_keep[(VP1902_YOLO_K_CAP_MAX + 31u) / 32u];
@@ -257,6 +263,7 @@ static inline uint32_t fast_pp_cycles(const Vp1902YoloPostprocPort *port, bool d
     return (port && port->cycles) ? port->cycles(port->user) : 0u;
 }
 
+__attribute__((optimize("Os")))
 void vp1902_yolo_postproc_set_coord_from_isp(Vp1902YoloPostprocConfig *cfg,
                                              uint32_t isp_w,
                                              uint32_t isp_h,
@@ -282,6 +289,7 @@ void vp1902_yolo_postproc_set_coord_from_isp(Vp1902YoloPostprocConfig *cfg,
     cfg->h_lim_q4 = (int32_t)(isp_h * 16u);
 }
 
+__attribute__((optimize("Os")))
 void vp1902_yolo_postproc_default_config(Vp1902YoloPostprocConfig *cfg,
                                          Vp1902YoloCoordMode coord_mode)
 {
@@ -304,6 +312,7 @@ void vp1902_yolo_postproc_default_config(Vp1902YoloPostprocConfig *cfg,
     }
 }
 
+__attribute__((optimize("Os")))
 int32_t vp1902_yolo_postproc_qmin_from_conf_pct(uint32_t conf_pct)
 {
     if (conf_pct == 0u) return -128;
@@ -352,7 +361,7 @@ const char *vp1902_yolo_postproc_mode_name(Vp1902YoloPostprocMode mode)
 }
 
 /* ---- Low-level VP1902 ReDMA / GVU helpers (inline MMIO, following neo_dma_tensor_copy.md) ---- */
-static int pp_dma1d(const Vp1902YoloPostprocPort *port,
+static __attribute__((noinline)) int pp_dma1d(const Vp1902YoloPostprocPort *port,
                     bool direct_hw,
                     uint32_t raddr,
                     uint32_t waddr,
@@ -383,7 +392,7 @@ static int pp_dma1d(const Vp1902YoloPostprocPort *port,
     return 0;
 }
 
-static int pp_tdma_exec(const Vp1902YoloPostprocPort *port,
+static __attribute__((noinline)) int pp_tdma_exec(const Vp1902YoloPostprocPort *port,
                         bool direct_hw,
                         uint32_t op_word,
                         uint32_t raddr,
@@ -462,7 +471,7 @@ static int pp_tdma_exec(const Vp1902YoloPostprocPort *port,
  *   2. On-chip DMA_1D: SRAM_A -> GVU VBANK0 (20,736 B)
  *   3. GVU MAXPOOL 4x4 s=4 (opcode 7, exact Q3 Step 108 regs) -> VBANK2 (1,728 B packed / 5,184 B tile)
  *   4. Errata-1-safe 64-B TDMA_OP=0 readback VBANK2 -> sum_dst_bus. */
-static int pp_run_n1_npu(const Vp1902YoloPostprocPort *port,
+static __attribute__((noinline, optimize("Os"))) int pp_run_n1_npu(const Vp1902YoloPostprocPort *port,
                          bool direct_hw,
                          uint32_t cls_src_bus,
                          uint32_t sum_dst_bus,
@@ -514,30 +523,35 @@ static int pp_run_n1_npu(const Vp1902YoloPostprocPort *port,
     fast_pp_wr(port, direct_hw, PP_GVU_CTRL, 0x0000000Cu); /* clear done + swap VBANK2 to DMA side */
     if (!gvu_done) return -22;
 
-    /* 4. Errata-1-safe 64-B segment readback from VBANK2 (1,728 B = 27x64 B for packed vpr=1;
-     *    5,184 B = 81x64 B for tile vpr=3). */
+    /* 4. Readback from VBANK2 (1,728 B for packed vpr=1; 5,184 B for tile vpr=3):
+     *    Use Q7 1-shot DMA_1D when runtime verified long-read cap >= sum_bytes; else Errata-1 64-B TDMA. */
     const uint32_t sum_bytes = 2u * PP_WIN_ROWS * vpr * 32u;
-    const uint32_t n64 = sum_bytes / PP_VBANK2_SEG_MAX;
-    if (sum_in_bram) {
-        rc = pp_tdma_exec(port, direct_hw, 0u,
-                          PP_NPU_BUS_VBANK2, sum_dst_bus,
-                          n64, 1u, 1u, PP_VBANK2_SEG_MAX,
-                          PP_VBANK2_SEG_MAX, PP_VBANK2_SEG_MAX,
-                          0u, 0u, 0u, 0u, 0u, 0u, 0u,
-                          poll_limit, NULL, NULL);
+    if (port->gvu_read_cap >= sum_bytes) {
+        rc = pp_dma1d(port, direct_hw, PP_NPU_BUS_VBANK2, sum_dst_bus, sum_bytes, poll_limit);
         if (rc != 0) return -23;
     } else {
-        /* Stage on-chip VBANK2 -> SRAM_A first, then 1 single 128-bit burst SRAM_A -> PL DDR4. */
-        rc = pp_tdma_exec(port, direct_hw, 0u,
-                          PP_NPU_BUS_VBANK2, PP_NPU_BUS_SRAMA,
-                          n64, 1u, 1u, PP_VBANK2_SEG_MAX,
-                          PP_VBANK2_SEG_MAX, PP_VBANK2_SEG_MAX,
-                          0u, 0u, 0u, 0u, 0u, 0u, 0u,
-                          poll_limit, NULL, NULL);
-        if (rc != 0) return -23;
-        rc = pp_dma1d(port, direct_hw, PP_NPU_BUS_SRAMA, sum_dst_bus,
-                      sum_bytes, poll_limit);
-        if (rc != 0) return -24;
+        const uint32_t n64 = sum_bytes / PP_VBANK2_SEG_MAX;
+        if (sum_in_bram) {
+            rc = pp_tdma_exec(port, direct_hw, 0u,
+                              PP_NPU_BUS_VBANK2, sum_dst_bus,
+                              n64, 1u, 1u, PP_VBANK2_SEG_MAX,
+                              PP_VBANK2_SEG_MAX, PP_VBANK2_SEG_MAX,
+                              0u, 0u, 0u, 0u, 0u, 0u, 0u,
+                              poll_limit, NULL, NULL);
+            if (rc != 0) return -23;
+        } else {
+            /* Stage on-chip VBANK2 -> SRAM_A first, then 1 single 128-bit burst SRAM_A -> PL DDR4. */
+            rc = pp_tdma_exec(port, direct_hw, 0u,
+                              PP_NPU_BUS_VBANK2, PP_NPU_BUS_SRAMA,
+                              n64, 1u, 1u, PP_VBANK2_SEG_MAX,
+                              PP_VBANK2_SEG_MAX, PP_VBANK2_SEG_MAX,
+                              0u, 0u, 0u, 0u, 0u, 0u, 0u,
+                              poll_limit, NULL, NULL);
+            if (rc != 0) return -23;
+            rc = pp_dma1d(port, direct_hw, PP_NPU_BUS_SRAMA, sum_dst_bus,
+                          sum_bytes, poll_limit);
+            if (rc != 0) return -24;
+        }
     }
 
     if (!direct_hw) {
@@ -600,6 +614,83 @@ static inline uint32_t pp_hit_mask(const uint8_t *sum, const Vp1902YoloPostprocC
     return m;
 }
 
+static __attribute__((noinline)) uint32_t pp_build_hit_masks(const uint8_t *sum_ptr,
+                                                             const Vp1902YoloPostprocConfig *cfg,
+                                                             uint32_t row_masks[PP_WIN_ROWS])
+{
+    uint32_t hits = 0u;
+    for (uint32_t R = 0u; R < PP_WIN_ROWS; ++R) {
+        const uint32_t hm = pp_hit_mask(sum_ptr, cfg, R);
+        row_masks[R] = hm;
+        if (hm != 0u) hits += pp_popcnt20(hm);
+    }
+    return hits;
+}
+
+static __attribute__((noinline)) uint32_t pp_c1_scan_windows(const uint8_t *cls_ptr,
+                                                             const uint32_t row_masks[PP_WIN_ROWS],
+                                                             int32_t q_min,
+                                                             uint32_t k_cap,
+                                                             bool *over_out)
+{
+    uint32_t K = 0u;
+    bool over = false;
+    const bool swar_c1 = (q_min >= 0 && q_min < PP_Q_NONE);
+    const uint32_t add_q = swar_c1 ? ((uint32_t)(128 - q_min) * 0x01010101u) : 0u;
+    for (uint32_t R = 0u; R < PP_WIN_ROWS && !over; ++R) {
+        const uint32_t hm = row_masks[R];
+        if (hm == 0u) continue;
+        const uint32_t r_end = (4u * R + 4u < PP_VIEW_ROWS) ? (4u * R + 4u) : PP_VIEW_ROWS;
+        for (uint32_t r = 4u * R; r < r_end && !over; ++r) {
+            uint32_t mask = hm;
+            const uint32_t row_base = r * PP_VIEW_W;
+            while (mask != 0u && !over) {
+                const uint32_t U = pp_ctz32(mask);
+                mask &= (mask - 1u);
+                const uint32_t a0 = row_base + (U << 2);
+                const uint32_t w0 = pp_rd32(cls_ptr, a0);
+                const uint32_t w1 = pp_rd32(cls_ptr, VP1902_YOLO_ANCHORS + a0);
+                if (swar_c1) {
+                    const uint32_t hb = pp_swar_ge_mask(w0, add_q) | pp_swar_ge_mask(w1, add_q);
+                    if (hb == 0u) continue;
+                    uint32_t lmask = pp_pack_swar4_bits(hb);
+                    while (lmask != 0u) {
+                        const uint32_t l = pp_ctz32(lmask);
+                        lmask &= (lmask - 1u);
+                        const uint32_t sh = l << 3;
+                        const int32_t c0 = (int8_t)(w0 >> sh);
+                        const int32_t c1 = (int8_t)(w1 >> sh);
+                        const uint8_t k = (c1 > c0) ? 1u : 0u;
+                        const int32_t q = k ? c1 : c0;
+                        if (K == k_cap) { over = true; break; }
+                        g_pp_cand[K].a = (uint16_t)(a0 + l);
+                        g_pp_cand[K].k = k;
+                        g_pp_cand[K].q = (int8_t)q;
+                        ++g_pp_cnt[k][q + 128];
+                        ++K;
+                    }
+                } else {
+                    for (uint32_t l = 0u; l < 4u; ++l) {
+                        const int32_t c0 = (int8_t)(w0 >> (8u * l));
+                        const int32_t c1 = (int8_t)(w1 >> (8u * l));
+                        const uint8_t k = (c1 > c0) ? 1u : 0u;
+                        const int32_t q = k ? c1 : c0;
+                        if (q < q_min) continue;
+                        if (K == k_cap) { over = true; break; }
+                        g_pp_cand[K].a = (uint16_t)(a0 + l);
+                        g_pp_cand[K].k = k;
+                        g_pp_cand[K].q = (int8_t)q;
+                        ++g_pp_cnt[k][q + 128];
+                        ++K;
+                    }
+                }
+            }
+        }
+    }
+    *over_out = over;
+    return K;
+}
+
 /* ---- C2 integer DFL + anchor box decode (bit-exact twin of Q3 PostProcYolov8.cpp) ----
  * Optimizations (100% bit-exact):
  *   1. Direct pointer stepping (p += stride_c) + 4x unrolled max-finder in int8_t[16].
@@ -614,8 +705,7 @@ static inline int16_t pp_to_q4(int32_t g, uint32_t lam)
 }
 
 #define PP_HORNER_BIN(B) do { \
-    const uint32_t _d = (uint32_t)(m - (int32_t)x[B]); \
-    if (_d <= lim) D += exp_lut[_d]; \
+    D += exp_lut[(uint32_t)(m - (int32_t)x[B])]; \
     N += D; \
 } while (0)
 
@@ -652,11 +742,9 @@ static inline void pp_decode_dfl_finish_anchor(const uint32_t E[4], YoloCand *c)
 static __attribute__((noinline)) uint32_t pp_dfl_side_horner(const int8_t x[16], int32_t m)
 {
     const uint16_t *exp_lut = kYoloV8nExp16;
-    uint32_t lim = 27u;
 #if defined(__GNUC__) && defined(__riscv)
-    /* Keep LUT pointer and cutoff in registers across all 16 unrolled bins
-     * so GCC does not re-emit auipc+addi+li on every bin on uncached CVA6. */
-    __asm__("" : "+r"(exp_lut), "+r"(lim));
+    /* Keep LUT base pointer in register across all 16 unrolled branchless bins. */
+    __asm__("" : "+r"(exp_lut));
 #endif
     uint32_t D = 0u;
     uint32_t N = 0u;
@@ -664,14 +752,33 @@ static __attribute__((noinline)) uint32_t pp_dfl_side_horner(const int8_t x[16],
     PP_HORNER_BIN(11); PP_HORNER_BIN(10); PP_HORNER_BIN( 9); PP_HORNER_BIN( 8);
     PP_HORNER_BIN( 7); PP_HORNER_BIN( 6); PP_HORNER_BIN( 5); PP_HORNER_BIN( 4);
     PP_HORNER_BIN( 3); PP_HORNER_BIN( 2); PP_HORNER_BIN( 1);
-    {
-        const uint32_t d0 = (uint32_t)(m - (int32_t)x[0]);
-        if (d0 <= lim) D += exp_lut[d0];
-    }
+    D += exp_lut[(uint32_t)(m - (int32_t)x[0])];
     return ((N << 8) + (D >> 1)) / D;
 }
 
-static void pp_decode_dfl_from_buf(const uint8_t *reg_col_base, uint32_t stride_c, YoloCand *c)
+/* Zero-copy 32-bit word-accelerated DFL decode for 4-B aligned contiguous 64-B BRAM packed records. */
+static __attribute__((noinline)) void pp_decode_dfl_packed64(const uint8_t *p64, YoloCand *c)
+{
+    uint32_t E[4];
+    for (uint32_t side = 0u; side < 4u; ++side, p64 += 16u) {
+        int32_t m = -128;
+        for (uint32_t b = 0u; b < 16u; b += 4u) {
+            const uint32_t w = pp_rd32(p64, b);
+            const int32_t v0 = (int8_t)w;
+            const int32_t v1 = (int8_t)(w >> 8);
+            const int32_t v2 = (int8_t)(w >> 16);
+            const int32_t v3 = (int8_t)(w >> 24);
+            const int32_t m01 = (v0 > v1) ? v0 : v1;
+            const int32_t m23 = (v2 > v3) ? v2 : v3;
+            const int32_t m03 = (m01 > m23) ? m01 : m23;
+            if (m03 > m) m = m03;
+        }
+        E[side] = pp_dfl_side_horner((const int8_t *)p64, m);
+    }
+    pp_decode_dfl_finish_anchor(E, c);
+}
+
+static __attribute__((noinline)) void pp_decode_dfl_from_buf(const uint8_t *reg_col_base, uint32_t stride_c, YoloCand *c)
 {
     uint32_t E[4];
     const uint8_t *p = reg_col_base;
@@ -699,7 +806,7 @@ static void pp_decode_dfl_from_buf(const uint8_t *reg_col_base, uint32_t stride_
 
 /* Quad-grouped aligned 32-bit PL DDR4 gather for 1..4 candidates sharing q_base = (a & ~3u).
  * Single candidate reads 64 direct bytes without stack bounce; 2..4 candidates share 64 aligned lw! */
-static void pp_decode_dfl_quad_ddr(const uint8_t *reg_ddr, uint32_t lo_idx, uint32_t hi_idx)
+static __attribute__((noinline)) void pp_decode_dfl_quad_ddr(const uint8_t *reg_ddr, uint32_t lo_idx, uint32_t hi_idx)
 {
     if (lo_idx == hi_idx) {
         pp_decode_dfl_from_buf(reg_ddr + (uint32_t)g_pp_cand[lo_idx].a, VP1902_YOLO_ANCHORS, &g_pp_cand[lo_idx]);
@@ -762,12 +869,12 @@ static uint32_t pp_nms(uint32_t lo,
         if (!pp_bit_get(g_pp_alive, t)) continue;
         pp_bit_set(g_pp_keep, t);
         ++kept;
-        const uint32_t it = g_pp_order[t];
-        const int32_t bx1 = (int32_t)g_pp_cand[it].x1;
-        const int32_t by1 = (int32_t)g_pp_cand[it].y1;
-        const int32_t bx2 = (int32_t)g_pp_cand[it].x2;
-        const int32_t by2 = (int32_t)g_pp_cand[it].y2;
-        const uint32_t at32 = g_pp_area[it];
+        const YoloNmsBox *bt = &g_pp_nms_box[t];
+        const int32_t bx1 = (int32_t)bt->x1;
+        const int32_t by1 = (int32_t)bt->y1;
+        const int32_t bx2 = (int32_t)bt->x2;
+        const int32_t by2 = (int32_t)bt->y2;
+        const uint32_t at32 = bt->area;
 
         const uint32_t u0 = t + 1u;
         if (u0 >= hi) continue;
@@ -787,8 +894,7 @@ static uint32_t pp_nms(uint32_t lo,
                 mask &= (mask - 1u);
                 const uint32_t u = base_u + bit_idx;
                 ++ev;
-                const uint32_t iu = g_pp_order[u];
-                const YoloCand *bu = &g_pp_cand[iu];
+                const YoloNmsBox *bu = &g_pp_nms_box[u];
                 if ((int32_t)bu->x1 >= bx2 || bx1 >= (int32_t)bu->x2 ||
                     (int32_t)bu->y1 >= by2 || by1 >= (int32_t)bu->y2) {
                     continue;
@@ -797,11 +903,11 @@ static uint32_t pp_nms(uint32_t lo,
                 const int32_t h = pp_min(by2, (int32_t)bu->y2) - pp_max(by1, (int32_t)bu->y1);
                 const uint32_t inter32 = (uint32_t)w * (uint32_t)h;
                 if (fast_u32) {
-                    if (nd32 * inter32 > nms_n32 * (at32 + g_pp_area[iu])) {
+                    if (nd32 * inter32 > nms_n32 * (at32 + bu->area)) {
                         g_pp_alive[wi] &= ~(1u << bit_idx);
                     }
                 } else {
-                    if (nd64 * (uint64_t)inter32 > nms_n64 * ((uint64_t)at32 + (uint64_t)g_pp_area[iu])) {
+                    if (nd64 * (uint64_t)inter32 > nms_n64 * ((uint64_t)at32 + (uint64_t)bu->area)) {
                         g_pp_alive[wi] &= ~(1u << bit_idx);
                     }
                 }
@@ -821,17 +927,27 @@ static inline int32_t pp_restore_q4(int32_t v, int32_t p_off, int32_t m_q16, int
     return r;
 }
 
-int vp1902_yolo_postproc_run(const Vp1902YoloPostprocPort *port,
-                             const Vp1902YoloPostprocConfig *cfg,
-                             const Vp1902YoloPostprocBuffers *bufs,
-                             vp1902_pp_service_fn service_cb,
-                             void *service_user,
-                             Vp1902YoloPostprocStats *stats_out)
+static __attribute__((noinline)) void pp_pack_reg64(const uint8_t *src_col, uint32_t stride, uint8_t *dst64)
 {
-    if (!port || !cfg || !bufs ||
+    for (uint32_t ch = 0u; ch < 64u; ++ch) {
+        dst64[ch] = src_col[ch * stride];
+    }
+}
+
+__attribute__((optimize("Os")))
+int vp1902_yolo_postproc_begin(const Vp1902YoloPostprocPort *port,
+                               const Vp1902YoloPostprocConfig *cfg,
+                               const Vp1902YoloPostprocBuffers *bufs,
+                               bool pack_for_async,
+                               vp1902_pp_service_fn service_cb,
+                               void *service_user,
+                               Vp1902YoloPostprocJob *job)
+{
+    if (!port || !cfg || !bufs || !job ||
         bufs->cls_bus_addr == 0u || bufs->reg_bus_addr == 0u || bufs->boxes_dst_bus_addr == 0u) {
         return -1;
     }
+    memset(job, 0, sizeof(*job));
     if (cfg->k_cap == 0u || cfg->k_cap > VP1902_YOLO_K_CAP_MAX ||
         cfg->max_det == 0u || cfg->max_det > VP1902_YOLO_MAX_BBOX_PER_SLOT ||
         cfg->nms_n == 0u || cfg->nms_d == 0u ||
@@ -927,17 +1043,21 @@ int vp1902_yolo_postproc_run(const Vp1902YoloPostprocPort *port,
     if (q_min < PP_Q_NONE) {
         if (use_npu_n1) {
             const uint8_t *sum_ptr = pp_bus_ptr(port, sum_bus);
-            for (uint32_t R = 0u; R < PP_WIN_ROWS; ++R) {
-                const uint32_t hm = pp_hit_mask(sum_ptr, cfg, R);
-                row_masks[R] = hm;
-                if (hm != 0u) hits += pp_popcnt20(hm);
-            }
+            hits = pp_build_hit_masks(sum_ptr, cfg, row_masks);
             if (hits == 0u) {
                 st.c1_scan_cycles = fast_pp_cycles(port, direct_hw) - t_c1_0;
                 st.n1_hits = 0u;
                 st.candidates = 0u;
                 st.total_cycles = fast_pp_cycles(port, direct_hw) - t_all0;
-                if (stats_out) *stats_out = st;
+                job->port = port;
+                job->cfg = cfg;
+                job->boxes_dst_bus_addr = bufs->boxes_dst_bus_addr;
+                job->direct_hw = direct_hw;
+                job->K = 0u;
+                job->q_lo = q_lo;
+                job->begin_cycles = st.total_cycles;
+                job->st = st;
+                job->active = true;
                 return 0;
             }
             if (use_bram && hits >= 3u) {
@@ -951,61 +1071,11 @@ int vp1902_yolo_postproc_run(const Vp1902YoloPostprocPort *port,
                 active_cls_bus = bram_cls_bus;
             }
             const uint8_t *cls_ptr = pp_bus_ptr(port, active_cls_bus);
-            /* Zero ONLY the active [q_lo..255] histogram bins (12 vs 256 -> 21x fewer writes!). */
             for (uint32_t qi = q_lo; qi < 256u; ++qi) {
                 g_pp_cnt[0][qi] = 0u;
                 g_pp_cnt[1][qi] = 0u;
             }
-            for (uint32_t R = 0u; R < PP_WIN_ROWS && !over; ++R) {
-                const uint32_t hm = row_masks[R];
-                if (hm == 0u) continue;
-                const uint32_t r_end = (4u * R + 4u < PP_VIEW_ROWS) ? (4u * R + 4u) : PP_VIEW_ROWS;
-                for (uint32_t r = 4u * R; r < r_end && !over; ++r) {
-                    uint32_t mask = hm;
-                    const uint32_t row_base = r * PP_VIEW_W;
-                    while (mask != 0u && !over) {
-                        const uint32_t U = pp_ctz32(mask);
-                        mask &= (mask - 1u);
-                        const uint32_t a0 = row_base + (U << 2);
-                        const uint32_t w0 = pp_rd32(cls_ptr, a0);
-                        const uint32_t w1 = pp_rd32(cls_ptr, VP1902_YOLO_ANCHORS + a0);
-                        if (swar_c1) {
-                            uint32_t hb = pp_swar_ge_mask(w0, add_q) | pp_swar_ge_mask(w1, add_q);
-                            if (hb == 0u) continue;
-                            uint32_t lmask = pp_pack_swar4_bits(hb);
-                            while (lmask != 0u) {
-                                const uint32_t l = pp_ctz32(lmask);
-                                lmask &= (lmask - 1u);
-                                const uint32_t sh = l << 3;
-                                const int32_t c0 = (int8_t)(w0 >> sh);
-                                const int32_t c1 = (int8_t)(w1 >> sh);
-                                const uint8_t k = (c1 > c0) ? 1u : 0u;
-                                const int32_t q = k ? c1 : c0;
-                                if (K == k_cap) { over = true; break; }
-                                g_pp_cand[K].a = (uint16_t)(a0 + l);
-                                g_pp_cand[K].k = k;
-                                g_pp_cand[K].q = (int8_t)q;
-                                ++g_pp_cnt[k][q + 128];
-                                ++K;
-                            }
-                        } else {
-                            for (uint32_t l = 0u; l < 4u; ++l) {
-                                const int32_t c0 = (int8_t)(w0 >> (8u * l));
-                                const int32_t c1 = (int8_t)(w1 >> (8u * l));
-                                const uint8_t k = (c1 > c0) ? 1u : 0u;
-                                const int32_t q = k ? c1 : c0;
-                                if (q < q_min) continue;
-                                if (K == k_cap) { over = true; break; }
-                                g_pp_cand[K].a = (uint16_t)(a0 + l);
-                                g_pp_cand[K].k = k;
-                                g_pp_cand[K].q = (int8_t)q;
-                                ++g_pp_cnt[k][q + 128];
-                                ++K;
-                            }
-                        }
-                    }
-                }
-            }
+            K = pp_c1_scan_windows(cls_ptr, row_masks, q_min, k_cap, &over);
         } else {
             /* CPU fallback scan over all 8,400 anchors (2,100 word pairs; SWAR fast-skip!). */
             const uint8_t *cls_ptr = pp_bus_ptr(port, active_cls_bus);
@@ -1065,14 +1135,27 @@ int vp1902_yolo_postproc_run(const Vp1902YoloPostprocPort *port,
     /* Fast empty-frame exit: zero detections -> skip C2/C3/C4 completely! */
     if (K == 0u) {
         st.total_cycles = fast_pp_cycles(port, direct_hw) - t_all0;
-        if (stats_out) *stats_out = st;
+        job->port = port;
+        job->cfg = cfg;
+        job->boxes_dst_bus_addr = bufs->boxes_dst_bus_addr;
+        job->direct_hw = direct_hw;
+        job->K = 0u;
+        job->q_lo = q_lo;
+        job->begin_cycles = st.total_cycles;
+        job->st = st;
+        job->active = true;
         return 0;
     }
 
-    /* ---- Stage C2: Coalesced NPU TDMA reg gather -> DATA BRAM + Integer DFL + Anchor Box Decode ---- */
+    /* ---- Stage C2: Coalesced NPU TDMA reg gather -> DATA BRAM (+ optional pack for CPU||NPU async) ---- */
+    const bool do_pack = pack_for_async && use_bram && (bufs->bram_work_bytes >= 131072u);
+    const uint32_t c2_scratch_bus = do_pack ? bufs->bram_work_bus_addr : bram_work_bus;
+    const uint32_t c2_scratch_avail = do_pack ? 65536u : bram_work_avail;
+    const uint32_t pack_bram_bus = do_pack ? (bufs->bram_work_bus_addr + 65536u) : 0u;
     const uint8_t *reg_ddr_ptr = pp_bus_ptr(port, bufs->reg_bus_addr);
-    const uint8_t *bram_reg_ptr = use_bram ? pp_bus_ptr(port, bram_work_bus) : NULL;
-    const uint32_t max_span = use_bram ? ((bram_work_avail / VP1902_YOLO_REG_CHANNELS) & ~3u) : 0u;
+    const uint8_t *bram_reg_ptr = use_bram ? pp_bus_ptr(port, c2_scratch_bus) : NULL;
+    uint8_t *pack_bram_ptr = do_pack ? pp_bus_ptr(port, pack_bram_bus) : NULL;
+    const uint32_t max_span = use_bram ? ((c2_scratch_avail / VP1902_YOLO_REG_CHANNELS) & ~3u) : 0u;
 
     uint32_t i = 0u;
     while (i < K) {
@@ -1098,11 +1181,9 @@ int vp1902_yolo_postproc_run(const Vp1902YoloPostprocPort *port,
             const uint32_t span = a_hi - a_lo;
 
             if (unique_quads >= 2u) {
-                /* 1 single 2D-stride TDMA_OP=0 COPY descriptor pulls ALL 64 channels of [a_lo..a_hi)
-                 * into zero-wait-state DATA BRAM (n0=64, ROW_BYTES=span, RS0=8400, WS0=span)! */
                 const uint32_t td0 = fast_pp_cycles(port, direct_hw);
                 const int grc = pp_tdma_exec(port, direct_hw, 0u,
-                                             bufs->reg_bus_addr + a_lo, bram_work_bus,
+                                             bufs->reg_bus_addr + a_lo, c2_scratch_bus,
                                              VP1902_YOLO_REG_CHANNELS, 1u, 1u, span,
                                              VP1902_YOLO_ANCHORS, span,
                                              0u, 0u, 0u, 0u, 0u, 0u, 0u,
@@ -1115,21 +1196,31 @@ int vp1902_yolo_postproc_run(const Vp1902YoloPostprocPort *port,
                 st.reg_dma_bytes += span * VP1902_YOLO_REG_CHANNELS;
 
                 const uint32_t tc0 = fast_pp_cycles(port, direct_hw);
-                for (uint32_t m = i; m <= j; ++m) {
-                    const uint32_t rel = (uint32_t)g_pp_cand[m].a - a_lo;
-                    pp_decode_dfl_from_buf(bram_reg_ptr + rel, span, &g_pp_cand[m]);
+                if (do_pack) {
+                    for (uint32_t m = i; m <= j; ++m) {
+                        pp_pack_reg64(bram_reg_ptr + ((uint32_t)g_pp_cand[m].a - a_lo), span, pack_bram_ptr + m * 64u);
+                    }
+                } else {
+                    for (uint32_t m = i; m <= j; ++m) {
+                        const uint32_t rel = (uint32_t)g_pp_cand[m].a - a_lo;
+                        pp_decode_dfl_from_buf(bram_reg_ptr + rel, span, &g_pp_cand[m]);
+                    }
                 }
                 st.c2_dfl_cycles += fast_pp_cycles(port, direct_hw) - tc0;
                 i = j + 1u;
                 continue;
             }
-            /* Single quad (1..4 adjacent anchors): direct PL DDR4 read beats a 64-seg TDMA setup. */
             const uint32_t tc0 = fast_pp_cycles(port, direct_hw);
-            pp_decode_dfl_quad_ddr(reg_ddr_ptr, i, j);
+            if (do_pack) {
+                for (uint32_t m = i; m <= j; ++m) {
+                    pp_pack_reg64(reg_ddr_ptr + (uint32_t)g_pp_cand[m].a, VP1902_YOLO_ANCHORS, pack_bram_ptr + m * 64u);
+                }
+            } else {
+                pp_decode_dfl_quad_ddr(reg_ddr_ptr, i, j);
+            }
             st.c2_dfl_cycles += fast_pp_cycles(port, direct_hw) - tc0;
             i = j + 1u;
         } else {
-            /* Zero-BRAM fallback: group consecutive candidates sharing the same 4-anchor quad. */
             const uint32_t q_base = (uint32_t)g_pp_cand[i].a & ~3u;
             uint32_t j = i;
             while (j + 1u < K && (((uint32_t)g_pp_cand[j + 1u].a & ~3u) == q_base)) {
@@ -1142,7 +1233,72 @@ int vp1902_yolo_postproc_run(const Vp1902YoloPostprocPort *port,
         }
     }
 
-    /* ---- Stage C3: Per-class Counting Sort (active [q_lo..255] range only!) + Fast 32-bit NMS ---- */
+    job->port = port;
+    job->cfg = cfg;
+    job->boxes_dst_bus_addr = bufs->boxes_dst_bus_addr;
+    job->bram_work_bus = bram_work_bus;
+    job->bram_work_avail = bram_work_avail;
+    job->pack_bram_bus = pack_bram_bus;
+    job->poll_limit = poll_limit;
+    job->K = K;
+    job->q_lo = q_lo;
+    job->begin_cycles = fast_pp_cycles(port, direct_hw) - t_all0;
+    job->direct_hw = direct_hw;
+    job->use_bram = use_bram;
+    job->reg_packed_in_bram = do_pack;
+    job->st = st;
+    job->active = true;
+    return 0;
+}
+
+int vp1902_yolo_postproc_step(Vp1902YoloPostprocJob *job,
+                              bool allow_dma_writeback,
+                              vp1902_pp_yield_fn should_yield,
+                              void *yield_user,
+                              Vp1902YoloPostprocStats *stats_out)
+{
+    if (!job || !job->active || !job->port || !job->cfg) return -1;
+    const Vp1902YoloPostprocPort *port = job->port;
+    const Vp1902YoloPostprocConfig *cfg = job->cfg;
+    const bool direct_hw = job->direct_hw;
+    const uint32_t K = job->K;
+    const uint32_t q_lo = job->q_lo;
+
+    if (K == 0u) {
+        job->active = false;
+        if (stats_out) *stats_out = job->st;
+        return 0;
+    }
+
+    const uint32_t t_fin0 = fast_pp_cycles(port, direct_hw);
+
+    if (job->reg_packed_in_bram && job->dfl_done < K) {
+        const uint32_t tc0 = fast_pp_cycles(port, direct_hw);
+        const uint8_t *pack_ptr = pp_bus_ptr(port, job->pack_bram_bus);
+        uint32_t m = job->dfl_done;
+        for (; m < K; ++m) {
+            if (should_yield && should_yield(yield_user)) {
+                const uint32_t now = fast_pp_cycles(port, direct_hw);
+                job->dfl_done = m;
+                job->st.c2_dfl_cycles += now - tc0;
+                job->finish_cycles += now - t_fin0;
+                return 1;
+            }
+            pp_decode_dfl_packed64(pack_ptr + m * 64u, &g_pp_cand[m]);
+        }
+        job->dfl_done = K;
+        job->st.c2_dfl_cycles += fast_pp_cycles(port, direct_hw) - tc0;
+    }
+
+    if (should_yield && should_yield(yield_user)) {
+        job->finish_cycles += fast_pp_cycles(port, direct_hw) - t_fin0;
+        return 1;
+    }
+
+    Vp1902YoloPostprocStats st = job->st;
+    job->active = false;
+
+    /* ---- Stage C3: Per-class Counting Sort (active [q_lo..255] only!) + Flat-SoA 32-bit NMS ---- */
     const uint32_t t_c3_0 = fast_pp_cycles(port, direct_hw);
     uint32_t pos = 0u;
     const int32_t qi_lo = (int32_t)q_lo;
@@ -1157,11 +1313,16 @@ int vp1902_yolo_postproc_run(const Vp1902YoloPostprocPort *port,
     uint32_t max_area = 0u;
     for (uint32_t n = 0u; n < K; ++n) {
         const YoloCand *c = &g_pp_cand[n];
-        g_pp_order[g_pp_cnt[c->k][c->q + 128]++] = (uint16_t)n;
+        const uint32_t dst = g_pp_cnt[c->k][c->q + 128]++;
+        g_pp_order[dst] = (uint16_t)n;
         const int32_t bw = (int32_t)c->x2 - (int32_t)c->x1;
         const int32_t bh = (int32_t)c->y2 - (int32_t)c->y1;
         const uint32_t ar = (bw > 0 && bh > 0) ? ((uint32_t)bw * (uint32_t)bh) : 0u;
-        g_pp_area[n] = ar;
+        g_pp_nms_box[dst].x1 = c->x1;
+        g_pp_nms_box[dst].y1 = c->y1;
+        g_pp_nms_box[dst].x2 = c->x2;
+        g_pp_nms_box[dst].y2 = c->y2;
+        g_pp_nms_box[dst].area = ar;
         if (ar > max_area) max_area = ar;
         if (c->k == 0u) ++n0;
     }
@@ -1181,10 +1342,11 @@ int vp1902_yolo_postproc_run(const Vp1902YoloPostprocPort *port,
 
     /* ---- Stage C4: Merge (q desc, class 0 first), restore to ISP pixels, 0-ULP FP32 emit ---- */
     const uint32_t t_c4_0 = fast_pp_cycles(port, direct_hw);
-    const bool stage_boxes_in_bram = (use_bram && bram_work_avail >= VP1902_YOLO_BBOX_PAYLOAD_MAX);
+    const bool stage_boxes_in_bram =
+        (allow_dma_writeback && job->use_bram && job->bram_work_avail >= VP1902_YOLO_BBOX_PAYLOAD_MAX);
     uint8_t *emit_ptr = stage_boxes_in_bram
-        ? pp_bus_ptr(port, bram_work_bus)
-        : pp_bus_ptr(port, bufs->boxes_dst_bus_addr);
+        ? pp_bus_ptr(port, job->bram_work_bus)
+        : pp_bus_ptr(port, job->boxes_dst_bus_addr);
 
     uint32_t i0 = 0u;
     uint32_t i1 = n0;
@@ -1226,20 +1388,17 @@ int vp1902_yolo_postproc_run(const Vp1902YoloPostprocPort *port,
     if (stage_boxes_in_bram && count > 0u) {
         const uint32_t payload_bytes = count * VP1902_YOLO_BBOX_RECORD_SIZE;
         if (count >= 3u) {
-            /* Zero-pad tail to 16-B AXI beat alignment (always <= 12,288 B BBoxSlot capacity). */
             const uint32_t aligned_bytes = (payload_bytes + 15u) & ~15u;
             for (uint32_t o = payload_bytes; o < aligned_bytes; o += 4u) {
                 pp_wr32(emit_ptr, o, 0u);
             }
             pp_mem_fence();
             if (!direct_hw && port->npu_fence) port->npu_fence(port->user);
-            /* Single 128-bit DMA_1D burst DATA BRAM -> PL DDR4 BBoxSlot.boxes[0]. */
-            if (pp_dma1d(port, direct_hw, bram_work_bus, bufs->boxes_dst_bus_addr, aligned_bytes, poll_limit) != 0) {
+            if (pp_dma1d(port, direct_hw, job->bram_work_bus, job->boxes_dst_bus_addr, aligned_bytes, job->poll_limit) != 0) {
                 return -31;
             }
         } else {
-            /* <= 2 boxes (<= 12 words): direct 32-bit word copy avoids DMA setup latency. */
-            uint8_t *dst_ddr = pp_bus_ptr(port, bufs->boxes_dst_bus_addr);
+            uint8_t *dst_ddr = pp_bus_ptr(port, job->boxes_dst_bus_addr);
             for (uint32_t o = 0u; o < payload_bytes; o += 4u) {
                 pp_wr32(dst_ddr, o, pp_rd32(emit_ptr, o));
             }
@@ -1248,11 +1407,32 @@ int vp1902_yolo_postproc_run(const Vp1902YoloPostprocPort *port,
 
     if (!direct_hw && port->npu_fence) port->npu_fence(port->user);
     pp_mem_fence();
-    st.c4_emit_cycles = fast_pp_cycles(port, direct_hw) - t_c4_0;
+    const uint32_t t_fin_end = fast_pp_cycles(port, direct_hw);
+    st.c4_emit_cycles = t_fin_end - t_c4_0;
     st.bbox_count = count;
     st.truncated = truncated;
-    st.total_cycles = fast_pp_cycles(port, direct_hw) - t_all0;
+    st.total_cycles = job->begin_cycles + job->finish_cycles + (t_fin_end - t_fin0);
 
     if (stats_out) *stats_out = st;
     return 0;
+}
+
+int vp1902_yolo_postproc_finish(Vp1902YoloPostprocJob *job,
+                                bool allow_dma_writeback,
+                                Vp1902YoloPostprocStats *stats_out)
+{
+    return vp1902_yolo_postproc_step(job, allow_dma_writeback, NULL, NULL, stats_out);
+}
+
+int vp1902_yolo_postproc_run(const Vp1902YoloPostprocPort *port,
+                             const Vp1902YoloPostprocConfig *cfg,
+                             const Vp1902YoloPostprocBuffers *bufs,
+                             vp1902_pp_service_fn service_cb,
+                             void *service_user,
+                             Vp1902YoloPostprocStats *stats_out)
+{
+    Vp1902YoloPostprocJob job;
+    const int rc = vp1902_yolo_postproc_begin(port, cfg, bufs, false, service_cb, service_user, &job);
+    if (rc != 0) return rc;
+    return vp1902_yolo_postproc_finish(&job, true, stats_out);
 }

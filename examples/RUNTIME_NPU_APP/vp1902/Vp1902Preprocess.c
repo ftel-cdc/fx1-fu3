@@ -1786,24 +1786,23 @@ void vp1902_npu_dfc_invalidate_cache(void)
     s_dfc_shadow_valid = false;
 }
 
-int vp1902_npu_dfc_sauria_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
-                                           uint32_t rgb_src_bus_addr,
-                                           uint32_t nchw_dst_bus_addr,
-                                           uint32_t width,
-                                           uint32_t height,
-                                           uint32_t row_stride_bytes,
-                                           uint32_t scratch_bus_addr,
-                                           uint8_t *scratch_host_ptr,
-                                           uint32_t flags,
-                                           vp1902_service_fn service_cb,
-                                           void *service_user,
-                                           Vp1902PreprocStats *stats)
+int vp1902_npu_dfc_sauria_start(const Vp1902NpuDmaPort *port,
+                                uint32_t rgb_src_bus_addr,
+                                uint32_t nchw_dst_bus_addr,
+                                uint32_t width,
+                                uint32_t height,
+                                uint32_t row_stride_bytes,
+                                uint32_t scratch_bus_addr,
+                                uint8_t *scratch_host_ptr,
+                                uint32_t flags,
+                                Vp1902DfcAsyncJob *job)
 {
-    if (!port || !port->npu_read32 || !port->npu_write32 ||
+    if (!port || !port->npu_read32 || !port->npu_write32 || !job ||
         width == 0u || height == 0u || width > 0xFFFFu || height > 0xFFFFu ||
         scratch_bus_addr == 0u) {
         return -1;
     }
+    memset(job, 0, sizeof(*job));
     const uint32_t min_stride = width * 3u;
     if (row_stride_bytes == 0u) row_stride_bytes = min_stride;
     if (row_stride_bytes != min_stride) return -2;
@@ -1812,12 +1811,16 @@ int vp1902_npu_dfc_sauria_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
         return -2;
     }
     const uint32_t plane_bytes = width * height;
+    const bool want_t512 = ((flags & VP1902_DFC_FLAG_TILE512) != 0u);
     uint32_t c_in = 0u;
     uint32_t w_sub = 0u;
-    if ((plane_bytes % 3200u) == 0u) {
+    if (want_t512 && (plane_bytes % 5120u) == 0u) {
+        c_in = 10u;
+        w_sub = 512u;
+    } else if (!want_t512 && (plane_bytes % 3200u) == 0u) {
         c_in = 10u;
         w_sub = 320u;
-    } else if ((plane_bytes % 2048u) == 0u) {
+    } else if (!want_t512 && (plane_bytes % 2048u) == 0u) {
         c_in = 8u;
         w_sub = 256u;
     } else {
@@ -1829,8 +1832,8 @@ int vp1902_npu_dfc_sauria_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
     const uint32_t tile_px = c_in * w_sub;
     const uint32_t tile_bytes = tile_px * 3u;
     const uint32_t n_tiles = plane_bytes / tile_px;
-    const uint32_t beats = ct * wv; /* 320 for 640x640, 256 for 64x64 */
-    if (n_tiles == 0u || n_tiles > 0xFFFFu || beats > 320u) return -2;
+    const uint32_t beats = ct * wv; /* 512 for TILE512 (80 tiles), 320 for 640x640 (128 tiles), 256 for 64x64 */
+    if (n_tiles == 0u || n_tiles > 0xFFFFu || beats > 512u) return -2;
 
     const uint32_t seg_bytes = resolve_vbank2_seg_bytes(flags, tile_px);
     const uint32_t chunks = tile_px / seg_bytes;
@@ -2045,9 +2048,48 @@ int vp1902_npu_dfc_sauria_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
     }
     fast_npu_wr(port, direct_hw, VP1902_DFC_CTRL, 0x1u);
 
-    const uint32_t tw0 = fast_cycles(port, direct_hw);
+    job->port = port;
+    job->direct_hw = direct_hw;
+    job->onchip_const = onchip_const;
+    job->width = width;
+    job->height = height;
+    job->flags = flags;
+    job->scratch_bus_addr = scratch_bus_addr;
+    job->rgb_src_bus_addr = rgb_src_bus_addr;
+    job->nchw_dst_bus_addr = nchw_dst_bus_addr;
+    job->c_in = c_in;
+    job->w_sub = w_sub;
+    job->plane_bytes = plane_bytes;
+    job->n_tiles = n_tiles;
+    job->seg_bytes = seg_bytes;
+    job->chunks = chunks;
+    job->poll_limit = poll_limit;
+    job->t0 = t0;
+    job->tw0 = fast_cycles(port, direct_hw);
+    job->setup_cycles = setup_cycles;
+    job->total_polls = total_polls;
+    job->active = true;
+    return 0;
+}
+
+bool vp1902_npu_dfc_sauria_poll_done(const Vp1902DfcAsyncJob *job)
+{
+    if (!job || !job->active || !job->port) return true;
+    return (fast_npu_rd(job->port, job->direct_hw, VP1902_DFC_CTRL) & 0x2u) != 0u;
+}
+
+int vp1902_npu_dfc_sauria_wait(Vp1902DfcAsyncJob *job,
+                               vp1902_service_fn service_cb,
+                               void *service_user,
+                               Vp1902PreprocStats *stats)
+{
+    if (!job || !job->active || !job->port) return -1;
+    const Vp1902NpuDmaPort *port = job->port;
+    const bool direct_hw = job->direct_hw;
+    uint32_t total_polls = job->total_polls;
+    const uint32_t t_wait_enter = fast_cycles(port, direct_hw);
     bool done = false;
-    for (uint32_t k = 0u; k < poll_limit; ++k) {
+    for (uint32_t k = 0u; k < job->poll_limit; ++k) {
         ++total_polls;
         if ((fast_npu_rd(port, direct_hw, VP1902_DFC_CTRL) & 0x2u) != 0u) {
             done = true;
@@ -2058,7 +2100,7 @@ int vp1902_npu_dfc_sauria_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
         }
         fast_poll_backoff();
     }
-    const uint32_t wait_cycles = fast_cycles(port, direct_hw) - tw0;
+    const uint32_t wait_cycles = fast_cycles(port, direct_hw) - t_wait_enter;
 
     /* Exact CpuDirectExecutor::dfcWait sticky completion cleanup across all 4 sub-blocks. */
     fast_npu_wr(port, direct_hw, VP1902_DFC_CTRL,  0x2u);
@@ -2072,6 +2114,7 @@ int vp1902_npu_dfc_sauria_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
         if (port->npu_fence) port->npu_fence(port->user);
         vp1902_mem_fence();
     }
+    job->active = false;
 
     if (!done) {
         s_dfc_shadow_valid = false;
@@ -2081,33 +2124,54 @@ int vp1902_npu_dfc_sauria_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
     if (direct_hw) {
         s_dfc_shadow_valid = true;
         s_dfc_consts_valid = true;
-        s_dfc_cached_w = width;
-        s_dfc_cached_h = height;
-        s_dfc_cached_flags = flags;
-        s_dfc_cached_scratch = scratch_bus_addr;
-        s_dfc_cached_c_in = c_in;
-        s_dfc_cached_w_sub = w_sub;
+        s_dfc_cached_w = job->width;
+        s_dfc_cached_h = job->height;
+        s_dfc_cached_flags = job->flags;
+        s_dfc_cached_scratch = job->scratch_bus_addr;
+        s_dfc_cached_c_in = job->c_in;
+        s_dfc_cached_w_sub = job->w_sub;
     }
 
     if (stats) {
         stats->mode_used = VP1902_PREPROC_NPU_DFC_SAURIA;
         stats->xor_used_gvu = true;
-        stats->dma_cycles = fast_cycles(port, direct_hw) - t0;
+        stats->dma_cycles = job->setup_cycles + wait_cycles;
         stats->xor_cycles = 0u;
-        stats->descriptors_issued = onchip_const ? 3u : 1u; /* 1 DFC job (+2x 4 KiB SRAM_A preload if onchip_const) */
+        stats->descriptors_issued = job->onchip_const ? 3u : 1u;
         stats->poll_reads = total_polls;
-        stats->source_bus_addr = rgb_src_bus_addr;
-        stats->destination_bus_addr = nchw_dst_bus_addr;
-        stats->source_bytes = plane_bytes * 3u;
-        stats->destination_bytes = plane_bytes * 3u;
-        stats->segment_bytes = seg_bytes;
-        stats->segment_count = n_tiles * 3u * chunks;
-        stats->setup_cycles = setup_cycles;
+        stats->source_bus_addr = job->rgb_src_bus_addr;
+        stats->destination_bus_addr = job->nchw_dst_bus_addr;
+        stats->source_bytes = job->plane_bytes * 3u;
+        stats->destination_bytes = job->plane_bytes * 3u;
+        stats->segment_bytes = job->seg_bytes;
+        stats->segment_count = job->n_tiles * 3u * job->chunks;
+        stats->setup_cycles = job->setup_cycles;
         stats->compute_wait_cycles = wait_cycles;
         stats->vbank2_cycles = 0u;
         stats->ddr_io_cycles = 0u;
     }
     return 0;
+}
+
+int vp1902_npu_dfc_sauria_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
+                                           uint32_t rgb_src_bus_addr,
+                                           uint32_t nchw_dst_bus_addr,
+                                           uint32_t width,
+                                           uint32_t height,
+                                           uint32_t row_stride_bytes,
+                                           uint32_t scratch_bus_addr,
+                                           uint8_t *scratch_host_ptr,
+                                           uint32_t flags,
+                                           vp1902_service_fn service_cb,
+                                           void *service_user,
+                                           Vp1902PreprocStats *stats)
+{
+    Vp1902DfcAsyncJob job;
+    const int rc = vp1902_npu_dfc_sauria_start(port, rgb_src_bus_addr, nchw_dst_bus_addr,
+                                               width, height, row_stride_bytes,
+                                               scratch_bus_addr, scratch_host_ptr, flags, &job);
+    if (rc != 0) return rc;
+    return vp1902_npu_dfc_sauria_wait(&job, service_cb, service_user, stats);
 }
 
 int vp1902_probe_bram_dma(const Vp1902NpuDmaPort *port,

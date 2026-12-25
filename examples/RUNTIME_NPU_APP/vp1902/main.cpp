@@ -225,6 +225,7 @@ const char *preprocModeName(Vp1902PreprocMode m)
 
 const char *dfcCModeName(uint32_t f)
 {
+    if (f & VP1902_DFC_FLAG_TILE512) return "t512_m4";
     if ((f & VP1902_DFC_FLAG_ONCHIP_CONST) && (f & VP1902_DFC_FLAG_MINI_C4)) return "oc_m4";
     if (f & VP1902_DFC_FLAG_ONCHIP_CONST) return "oc_m32";
     if (f & VP1902_DFC_FLAG_MINI_C4) return "mini4";
@@ -614,34 +615,36 @@ void probeFastPreprocSelfTests(void)
     uint32_t dfc_probed_seg = 0u;
     uint32_t dfc_4t_cyc = 0xFFFFFFFFu;
     uint32_t dfc_best_est128 = 0xFFFFFFFFu;
-    if (g_runner.dfcWords() >= 113u && g_runner.opgenReady() && g_gvu_xor_ok) {
-        auto runDfcProbe = [&](uint32_t cand, uint32_t *out_seg, uint32_t *out_cyc, uint32_t *out_wait) -> bool {
-            uint32_t seg_got = 0u;
-            uint32_t last_cyc = 0xFFFFFFFFu;
-            uint32_t last_wait = 0xFFFFFFFFu;
-            for (uint32_t rep = 0u; rep < 3u; ++rep) {
-                ispPumpTrampoline();
-                memset(dst, 0x5Au, kBytes);
-                __asm__ volatile("fence iorw, iorw" ::: "memory");
-                Vp1902PreprocStats st{};
-                if (vp1902_npu_dfc_sauria_hwc_to_nchw_int8(&probe_port, kSrcAddr, kDstAddr, kW, kH, kW * 3u,
-                                                           kDfcScratchAddr, nullptr, cand,
-                                                           nullptr, nullptr, &st) != 0) {
-                    return false;
-                }
-                seg_got = st.segment_bytes;
-                last_cyc = st.dma_cycles;
-                last_wait = st.compute_wait_cycles;
-                for (uint32_t i = 0u; i < kBytes; ++i) {
-                    if (dst[i] != gold[i]) return false;
-                }
+    auto runDfcProbe = [&](uint32_t pw, uint32_t ph, uint32_t cand,
+                           uint32_t *out_seg, uint32_t *out_cyc, uint32_t *out_wait) -> bool {
+        const uint32_t pbytes = pw * ph * 3u;
+        uint32_t seg_got = 0u;
+        uint32_t last_cyc = 0xFFFFFFFFu;
+        uint32_t last_wait = 0xFFFFFFFFu;
+        for (uint32_t rep = 0u; rep < 3u; ++rep) {
+            ispPumpTrampoline();
+            memset(dst, 0x5Au, pbytes);
+            __asm__ volatile("fence iorw, iorw" ::: "memory");
+            Vp1902PreprocStats st{};
+            if (vp1902_npu_dfc_sauria_hwc_to_nchw_int8(&probe_port, kSrcAddr, kDstAddr, pw, ph, pw * 3u,
+                                                       kDfcScratchAddr, nullptr, cand,
+                                                       nullptr, nullptr, &st) != 0) {
+                return false;
             }
-            if (out_seg) *out_seg = seg_got;
-            if (out_cyc) *out_cyc = last_cyc;
-            if (out_wait) *out_wait = last_wait;
-            return true;
-        };
+            seg_got = st.segment_bytes;
+            last_cyc = st.dma_cycles;
+            last_wait = st.compute_wait_cycles;
+            for (uint32_t i = 0u; i < pbytes; ++i) {
+                if (dst[i] != gold[i]) return false;
+            }
+        }
+        if (out_seg) *out_seg = seg_got;
+        if (out_cyc) *out_cyc = last_cyc;
+        if (out_wait) *out_wait = last_wait;
+        return true;
+    };
 
+    if (g_runner.dfcWords() >= 113u && g_runner.opgenReady() && g_gvu_xor_ok) {
         uart_puts("[PREPROC] probing DFC 1-shot (4 tiles)...\r\n");
         static constexpr uint32_t kSegTiers[5] = {
             VP1902_SAURIA_VBANK2_FULL,
@@ -656,7 +659,7 @@ void probeFastPreprocSelfTests(void)
             uint32_t seg_got = 0u;
             uint32_t cyc_got = 0xFFFFFFFFu;
             uint32_t wait_got = 0xFFFFFFFFu;
-            if (runDfcProbe(kSegTiers[si], &seg_got, &cyc_got, &wait_got)) {
+            if (runDfcProbe(kW, kH, kSegTiers[si], &seg_got, &cyc_got, &wait_got)) {
                 g_dfc_sauria_ok = true;
                 best_seg_tier = kSegTiers[si];
                 g_dfc_flags = best_seg_tier;
@@ -681,7 +684,7 @@ void probeFastPreprocSelfTests(void)
                 uint32_t c_cyc = 0xFFFFFFFFu;
                 uint32_t c_wait = 0xFFFFFFFFu;
                 const uint32_t cand = best_seg_tier | kOpts[oi].flag;
-                if (runDfcProbe(cand, nullptr, &c_cyc, &c_wait)) {
+                if (runDfcProbe(kW, kH, cand, nullptr, &c_cyc, &c_wait)) {
                     const uint32_t est128 = (c_cyc - c_wait) + 32u * c_wait;
                     uart_puts("[PREPROC] DFC ");
                     uart_puts(kOpts[oi].name);
@@ -700,7 +703,7 @@ void probeFastPreprocSelfTests(void)
                 uint32_t c_cyc = 0xFFFFFFFFu;
                 uint32_t c_wait = 0xFFFFFFFFu;
                 const uint32_t cand = best_seg_tier | VP1902_DFC_FLAG_ONCHIP_CONST | VP1902_DFC_FLAG_MINI_C;
-                if (runDfcProbe(cand, nullptr, &c_cyc, &c_wait)) {
+                if (runDfcProbe(kW, kH, cand, nullptr, &c_cyc, &c_wait)) {
                     const uint32_t est128 = (c_cyc - c_wait) + 32u * c_wait;
                     uart_put_u32("[PREPROC] DFC oc_m32 PASS 4t_us=", c_cyc / kCycPerUs, " wait_us=");
                     uart_put_u32("", c_wait / kCycPerUs, " est128_us=");
@@ -758,6 +761,32 @@ void probeFastPreprocSelfTests(void)
                 if (static_cast<uint8_t>(dst[i] ^ 0x80u) != gold[i]) { ok = false; break; }
             }
             npu_dma_ok = ok;
+        }
+    }
+
+    /* 3b. Q7 512-beat DFC tile probe (c_in=10, w_sub=512 -> 80 tiles vs 128 for 640x640, -37.5% DDR3 overhead).
+     *     Runs after 320x40 probes so src/gold can safely expand to 512x40 (61,440 B <= 128 KiB probe window). */
+    if (g_dfc_sauria_ok && g_runner.gvuReadCap() >= 5120u) {
+        constexpr uint32_t kW512 = 512u, kH512 = 40u, kBytes512 = kW512 * kH512 * 3u;
+        for (uint32_t i = kBytes; i < kBytes512; ++i) {
+            lcg = lcg * 1664525u + 1013904223u;
+            src[i] = static_cast<uint8_t>((lcg >> 24) ^ (i & 0xFFu));
+        }
+        (void)vp1902_rgb888_to_nchw(src, gold, kW512, kH512, VP1902_INPUT_ENC_INT8_M128, nullptr, nullptr);
+        __asm__ volatile("fence iorw, iorw" ::: "memory");
+        uint32_t seg512 = 0u, c512 = 0xFFFFFFFFu, w512 = 0xFFFFFFFFu;
+        const uint32_t cand512 = VP1902_SAURIA_VBANK2_FULL | VP1902_DFC_FLAG_TILE512 | VP1902_DFC_FLAG_MINI_C4;
+        if (runDfcProbe(kW512, kH512, cand512, &seg512, &c512, &w512)) {
+            const uint32_t est80 = (c512 - w512) + 20u * w512;
+            uart_put_u32("[PREPROC] DFC t512_m4 PASS 4t_us=", c512 / kCycPerUs, " wait_us=");
+            uart_put_u32("", w512 / kCycPerUs, " est80_us=");
+            uart_put_u32("", est80 / kCycPerUs, "\r\n");
+            if (est80 < dfc_best_est128) {
+                dfc_best_est128 = est80;
+                dfc_4t_cyc = c512;
+                dfc_probed_seg = seg512;
+                g_dfc_flags = cand512;
+            }
         }
     }
 
@@ -1120,6 +1149,7 @@ void cmdTestPostproc(void)
             uart_put_u32("", st.bbox_count, " hits=");
             uart_put_u32("", st.n1_hits, " reg_desc=");
             uart_put_u32("", st.reg_dma_descs, "\r\n");
+            ispPumpTrampoline();
         }
     }
     g_runner.resetLutCache();
@@ -1692,217 +1722,53 @@ void printStepLog(uint32_t iter, uint32_t seq, uint32_t fid, const Vp1902RunStat
     uart_puts("ITER_END\r\n");
 }
 
-bool runOneInference(uint32_t iter_idx)
+static constexpr uint32_t kNchwPingPong[2] = {
+    FX1_VP1902_NCHW_BASE,
+    FX1_VP1902_NCHW_BASE + 0x00400000u
+};
+
+int archiveAndReleaseFrame(Vp1902IspFrame &fr)
 {
-    if (!g_isp_ok || !g_npu_ok || !g_runner.plan().valid) {
-        uart_puts("INFER_FAIL prerequisite missing (need ISP + NPU + verified model)\r\n");
-        return false;
-    }
-
-    /* Keep 3A heavy math paused across acquire -> preproc -> NPU -> postproc so pre_us/post_us/npu_ms
-     * have zero 3A overhead; stats banks remain fast-discarded during inference! */
-    vp1902_isp_3a_set_paused(&g_isp_3a, true);
-
-    Vp1902IspFrame fr{};
-    if (vp1902_isp_acquire_latest(&g_isp, kAcquireTimeoutCycles, &fr) != 0) {
-        vp1902_isp_3a_set_paused(&g_isp_3a, false);
-        uart_puts("INFER_FAIL isp acquire timeout\r\n");
-        return false;
-    }
-
-    /* Reserve a slot in the 4-slot BBoxSlot FIFO ring (0xD2000000..0xD3FFFFFF, 8 MiB/slot):
-     * prefers FREE, otherwise reclaims oldest READY; NEVER overwrites HOST_READING. */
-    Vp1902OutSlotHandle out_h{};
-    if (vp1902_out_ring_reserve(&g_out_ring, fr.frame_id, &out_h) != 0) {
-        (void)vp1902_isp_release_frame(&g_isp, &fr);
-        vp1902_isp_3a_set_paused(&g_isp_3a, false);
-        uart_puts("INFER_FAIL no writable output ring slot\r\n");
-        return false;
-    }
-
-    /* Optional exact-frame RGB888 snapshot while CH2 slot is locked (zero tearing, ~1 ms via NPU DMA_1D). */
     if (g_archive_infer_rgb) {
         copyDdrFast(FX1_VP1902_RGB_ARCHIVE_BASE, fr.rgb_addr, FX1_VP1902_CH2_RGB_BYTES);
         g_rgb_archive_valid = true;
         g_rgb_archive_frame = fr.frame_id;
     }
+    return vp1902_isp_release_frame(&g_isp, &fr);
+}
 
-    /* Frame-level NCHW Double Buffering inside the 8 MiB NCHW window [0xD1800000..0xD1FFFFFF]:
-     *   - Slot 0: 0xD1800000..0xD192BFFF (1.17 MiB)
-     *   - Slot 1: 0xD1C00000..0xD1D2BFFF (1.17 MiB, disjoint from 0xD1980000 LUT scratch & boot probe) */
-    static constexpr uint32_t kNchwPingPong[2] = {
-        FX1_VP1902_NCHW_BASE,
-        FX1_VP1902_NCHW_BASE + 0x00400000u
-    };
-    static uint32_t s_nchw_buf_idx = 0u;
-    const uint32_t nchw_dst_addr = kNchwPingPong[s_nchw_buf_idx];
-    s_nchw_buf_idx ^= 1u;
-
-    Vp1902PreprocStats pre_st{};
-    int pre_rc = 0;
-    int rel_rc = 0;
-    const uint32_t input_enc = g_runner.plan().input_encoding;
-
-    if (g_preproc_mode == VP1902_PREPROC_NPU_DFC_SAURIA && g_runner.dfcWords() >= 113u &&
-        g_runner.opgenReady() && g_gvu_xor_ok && input_enc == VP1902_INPUT_ENC_INT8_M128) {
-        /* 1-shot autonomous 113-word DFC GEMM_FUSED (zero per-tile CVA6 MMIO, ct=32 WALIGNED=1). */
-        pre_rc = vp1902_npu_dfc_sauria_hwc_to_nchw_int8(
-            &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
-            FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
-            kDfcScratchAddr, nullptr, g_dfc_flags, ispPumpCb, nullptr, &pre_st);
-        g_runner.resetLutCache();
-        g_runner.resetHwShadow();
-        rel_rc = vp1902_isp_release_frame(&g_isp, &fr);
-    } else if (g_preproc_mode == VP1902_PREPROC_NPU_SAURIA_GVU && g_runner.opgenReady() &&
-        g_gvu_xor_ok && input_enc == VP1902_INPUT_ENC_INT8_M128) {
-        /* Ultra-fast 100% NPU systolic v5: C_in=10 K_til=30 + NO_PRELOAD + AGU_SCATTER + VBANK2 PINGPONG
-         * + Direct PL DDR4 + Async Non-Blocking DMA_1D Prefetch + Double-Buffered NCHW_BUF[0/1]! */
-        pre_rc = vp1902_npu_sauria_gvu_hwc_to_nchw_int8_ex(
-            &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
-            FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
-            g_runner.plan().gvu_lut_scratch_base ? g_runner.plan().gvu_lut_scratch_base : kGvuLutScratchAddr,
-            nullptr, g_sauria_flags, ispPumpCb, nullptr, &pre_st);
-        g_runner.resetLutCache();
-        g_runner.resetHwShadow();
-        rel_rc = vp1902_isp_release_frame(&g_isp, &fr);
-    } else if (g_preproc_mode == VP1902_PREPROC_NPU_SRAM_GVU && g_runner.opgenReady() &&
-               g_gvu_xor_ok && input_enc == VP1902_INPUT_ENC_INT8_M128) {
-        /* Zero-BRAM fused on-chip NPU pipeline: DDR -> SRAM_A -> SRAM_B -> VBANK0 -> GVU -> VBANK2 -> SRAM_A -> DDR. */
-        pre_rc = vp1902_npu_sram_gvu_hwc_to_nchw_int8(
-            &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
-            FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
-            g_runner.plan().gvu_lut_scratch_base ? g_runner.plan().gvu_lut_scratch_base : kGvuLutScratchAddr,
-            nullptr, ispPumpCb, nullptr, &pre_st);
-        g_runner.resetLutCache();
-        g_runner.resetHwShadow();
-        rel_rc = vp1902_isp_release_frame(&g_isp, &fr);
-    } else if (g_preproc_mode == VP1902_PREPROC_NPU_DMA ||
-               g_preproc_mode == VP1902_PREPROC_NPU_SRAM) {
-        /* Phase 1: VP1902 NPU internal ReDMA Tensor Sequencer transposes
-         * HWC RGB888 [640,640,3] (ISP CH2 slot) -> NCHW [1,3,640,640]. */
-        pre_rc = (g_preproc_mode == VP1902_PREPROC_NPU_SRAM && g_runner.opgenReady())
-            ? vp1902_npu_dma_sram_hwc_to_nchw(
-                &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
-                FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
-                ispPumpCb, nullptr, &pre_st)
-            : vp1902_npu_dma_hwc_to_nchw(
-                &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
-                FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
-                ispPumpCb, nullptr, &pre_st);
-
-        /* Immediately unlock CH2 slot (DONE W1C -> FREE W1S) as soon as NPU DMA finishes reading! */
-        rel_rc = vp1902_isp_release_frame(&g_isp, &fr);
-
-        /* Phase 2: apply uint8 -> int8 (zp=-128, ^0x80) in-place on NCHW buffer if required by model.
-         * Uses hardware NPU GVU LUT_DIRECT when self-tested, falling back to CPU word-XOR otherwise. */
-        if (pre_rc == 0 && rel_rc == 0 && input_enc == VP1902_INPUT_ENC_INT8_M128) {
-            if (g_use_gvu_xor && g_gvu_xor_ok) {
-                uint32_t gvu_cyc = 0u;
-                pre_rc = vp1902_npu_gvu_xor_msb(
-                    &g_npu_dma_port, nchw_dst_addr, FX1_VP1902_CH2_RGB_BYTES,
-                    g_runner.plan().gvu_lut_scratch_base ? g_runner.plan().gvu_lut_scratch_base : kGvuLutScratchAddr,
-                    nullptr, ispPumpCb, nullptr, &gvu_cyc);
-                g_runner.resetLutCache();
-                pre_st.xor_used_gvu = (pre_rc == 0);
-                pre_st.xor_cycles = gvu_cyc;
-            } else {
-                const uint32_t t_xor0 = fx1_cycles();
-                pre_rc = vp1902_nchw_xor_msb_inplace(
-                    reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(nchw_dst_addr)),
-                    FX1_VP1902_CH2_RGB_BYTES,
-                    ispPumpCb,
-                    nullptr);
-                pre_st.xor_used_gvu = false;
-                pre_st.xor_cycles = fx1_cycles() - t_xor0;
-            }
-        }
-    } else {
-        const uint32_t t_pre0 = fx1_cycles();
-        pre_rc = vp1902_rgb888_to_nchw(
-            reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fr.rgb_addr)),
-            reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(nchw_dst_addr)),
-            FX1_ISP_CH2_RGB_WIDTH,
-            FX1_ISP_CH2_RGB_HEIGHT,
-            input_enc,
-            ispPumpCb,
-            nullptr);
-        pre_st.mode_used = VP1902_PREPROC_CPU_PACKED32;
-        pre_st.dma_cycles = fx1_cycles() - t_pre0;
-        rel_rc = vp1902_isp_release_frame(&g_isp, &fr);
-    }
-
-    if (pre_rc != 0 || rel_rc != 0) {
-        (void)vp1902_out_ring_abort(&g_out_ring, &out_h);
-        vp1902_isp_3a_set_paused(&g_isp_3a, false);
-        uart_puts("INFER_FAIL preprocess or release failed\r\n");
-        return false;
-    }
-
-    /* Redirect raw YOLOv8n output tensors into NPU_WORK (0xD8400000 reg, 0xD8490000 cls)
-     * so CDC_NPU_OUT0 (0xD2000000..0xD3FFFFFF) remains 100% pure BBoxSlot[4] per README_Consumer_BBox.md. */
+void fillRawOutBases(uint32_t raw_out_bases[VP1902_PKG_MAX_OUTPUTS])
+{
     const Vp1902WorkspacePlan &pl = g_runner.plan();
-    uint32_t raw_out_bases[VP1902_PKG_MAX_OUTPUTS]{};
     for (uint32_t k = 0u; k < pl.num_outputs; ++k) {
         if (k == pl.reg_output_idx) raw_out_bases[k] = FX1_VP1902_RAW_REG_BASE;
         else if (k == pl.cls_output_idx) raw_out_bases[k] = FX1_VP1902_RAW_CLS_BASE;
         else raw_out_bases[k] = FX1_VP1902_PP_SCRATCH_BASE;
     }
+}
 
-    Vp1902RunStats st{};
-    const int npu_rc = g_runner.runToOutputs(nchw_dst_addr, raw_out_bases,
-                                             ispPumpCb, nullptr, &st);
-    /* Whole-graph Q5 models execute DFC jobs that overwrite DFC shadow 0x0010..0x01D0;
-     * invalidate preprocess DFC shadow cache so next frame's npu_dfc_sauria reloads cleanly. */
-    vp1902_npu_dfc_invalidate_cache();
-    if (npu_rc != 0) {
-        (void)vp1902_out_ring_abort(&g_out_ring, &out_h);
-        vp1902_isp_3a_set_paused(&g_isp_3a, false);
-        uart_put_u32("INFER_FAIL step=", st.steps_run, " rc=-");
-        uart_put_u32("", static_cast<uint32_t>(npu_rc < 0 ? -npu_rc : npu_rc), "\r\n");
-        return false;
-    }
-
-    /* Hybrid NPU+CPU YOLOv8n Post-Processing:
-     *   [1,2,8400] cls @ 0xD8490000 + [1,64,8400] reg @ 0xD8400000 -> BBoxRecord[] @ out_h.boxes_bus_addr. */
-    Vp1902YoloPostprocBuffers pp_bufs{};
-    pp_bufs.cls_bus_addr = FX1_VP1902_RAW_CLS_BASE;
-    pp_bufs.reg_bus_addr = FX1_VP1902_RAW_REG_BASE;
-    pp_bufs.boxes_dst_bus_addr = out_h.boxes_bus_addr;
-    pp_bufs.ddr_scratch_bus_addr = FX1_VP1902_PP_SCRATCH_BASE;
+void fillPostprocBufs(uint32_t boxes_dst_bus_addr, Vp1902YoloPostprocBuffers *pp_bufs)
+{
+    memset(pp_bufs, 0, sizeof(*pp_bufs));
+    pp_bufs->cls_bus_addr = FX1_VP1902_RAW_CLS_BASE;
+    pp_bufs->reg_bus_addr = FX1_VP1902_RAW_REG_BASE;
+    pp_bufs->boxes_dst_bus_addr = boxes_dst_bus_addr;
+    pp_bufs->ddr_scratch_bus_addr = FX1_VP1902_PP_SCRATCH_BASE;
     if (g_bram_accel_on && g_bram_dma_ok) {
-        pp_bufs.bram_work_bus_addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bram_work_buf));
-        pp_bufs.bram_work_bytes = sizeof(g_bram_work_buf);
+        pp_bufs->bram_work_bus_addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bram_work_buf));
+        pp_bufs->bram_work_bytes = sizeof(g_bram_work_buf);
     }
+}
 
-    Vp1902YoloPostprocStats pp_st{};
-    const int pp_rc = vp1902_yolo_postproc_run(&g_pp_port, &g_pp_cfg, &pp_bufs,
-                                               ispPumpCb, nullptr, &pp_st);
-    if (pp_st.used_npu_n1) {
-        /* N1 only touches ReDMA + GVU (never DFC shadow 0x0010..0x01D0 or kDfcScratchAddr),
-         * so keep DFC warm-shadow cache intact for 2-word hot-path preprocess (~5.57 ms)! */
-        g_runner.resetLutCache();
-        g_runner.resetHwShadow();
-    }
-    if (pp_rc != 0) {
-        (void)vp1902_out_ring_abort(&g_out_ring, &out_h);
-        vp1902_isp_3a_set_paused(&g_isp_3a, false);
-        uart_put_u32("INFER_FAIL postproc rc=-", static_cast<uint32_t>(pp_rc < 0 ? -pp_rc : pp_rc), "\r\n");
-        return false;
-    }
-
-    const uint32_t reg_fnv = st.output_fnv1a[pl.reg_output_idx];
-    const uint32_t cls_fnv = st.output_fnv1a[pl.cls_output_idx];
-    /* Publish NPU_WRITING -> READY with full fence iorw, iorw ordering per README_Consumer_BBox.md! */
-    if (vp1902_out_ring_publish(&g_out_ring, &out_h, pp_st.bbox_count, pp_st.truncated) != 0) {
-        (void)vp1902_out_ring_abort(&g_out_ring, &out_h);
-        vp1902_isp_3a_set_paused(&g_isp_3a, false);
-        uart_puts("INFER_FAIL ring publish error\r\n");
-        return false;
-    }
-    vp1902_isp_3a_set_paused(&g_isp_3a, false);
-    out_h.bbox_count = pp_st.bbox_count;
-    out_h.flags = pp_st.truncated ? VP1902_BBOX_FLAG_TRUNCATED : 0u;
-
+void recordAndPrintInferOk(uint32_t iter_idx,
+                           const Vp1902IspFrame &fr,
+                           const Vp1902OutSlotHandle &out_h,
+                           const Vp1902PreprocStats &pre_st,
+                           const Vp1902RunStats &st,
+                           const Vp1902YoloPostprocStats &pp_st,
+                           uint32_t reg_fnv,
+                           uint32_t cls_fnv)
+{
     ++g_infer_count;
     g_last_frame = fr;
     g_last_stats = st;
@@ -1954,44 +1820,477 @@ bool runOneInference(uint32_t iter_idx)
     }
     uart_puts("\r\n");
     if (g_step_log) printStepLog(iter_idx, out_h.seq, fr.frame_id, st, pre_st);
+}
+
+bool runOneInference(uint32_t iter_idx)
+{
+    if (!g_isp_ok || !g_npu_ok || !g_runner.plan().valid) {
+        uart_puts("INFER_FAIL prerequisite missing (need ISP + NPU + verified model)\r\n");
+        return false;
+    }
+
+    vp1902_isp_3a_set_paused(&g_isp_3a, true);
+
+    Vp1902IspFrame fr{};
+    if (vp1902_isp_acquire_latest(&g_isp, kAcquireTimeoutCycles, &fr) != 0) {
+        vp1902_isp_3a_set_paused(&g_isp_3a, false);
+        uart_puts("INFER_FAIL isp acquire timeout\r\n");
+        return false;
+    }
+
+    Vp1902OutSlotHandle out_h{};
+    if (vp1902_out_ring_reserve(&g_out_ring, fr.frame_id, &out_h) != 0) {
+        (void)vp1902_isp_release_frame(&g_isp, &fr);
+        vp1902_isp_3a_set_paused(&g_isp_3a, false);
+        uart_puts("INFER_FAIL no writable output ring slot\r\n");
+        return false;
+    }
+
+    static uint32_t s_nchw_buf_idx = 0u;
+    const uint32_t nchw_dst_addr = kNchwPingPong[s_nchw_buf_idx];
+    s_nchw_buf_idx ^= 1u;
+
+    Vp1902PreprocStats pre_st{};
+    int pre_rc = 0;
+    int rel_rc = 0;
+    const uint32_t input_enc = g_runner.plan().input_encoding;
+
+    if (g_preproc_mode == VP1902_PREPROC_NPU_DFC_SAURIA && g_runner.dfcWords() >= 113u &&
+        g_runner.opgenReady() && g_gvu_xor_ok && input_enc == VP1902_INPUT_ENC_INT8_M128) {
+        pre_rc = vp1902_npu_dfc_sauria_hwc_to_nchw_int8(
+            &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
+            FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
+            kDfcScratchAddr, nullptr, g_dfc_flags, ispPumpCb, nullptr, &pre_st);
+        g_runner.resetLutCache();
+        g_runner.resetHwShadow();
+        rel_rc = archiveAndReleaseFrame(fr);
+    } else if (g_preproc_mode == VP1902_PREPROC_NPU_SAURIA_GVU && g_runner.opgenReady() &&
+        g_gvu_xor_ok && input_enc == VP1902_INPUT_ENC_INT8_M128) {
+        pre_rc = vp1902_npu_sauria_gvu_hwc_to_nchw_int8_ex(
+            &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
+            FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
+            g_runner.plan().gvu_lut_scratch_base ? g_runner.plan().gvu_lut_scratch_base : kGvuLutScratchAddr,
+            nullptr, g_sauria_flags, ispPumpCb, nullptr, &pre_st);
+        g_runner.resetLutCache();
+        g_runner.resetHwShadow();
+        rel_rc = archiveAndReleaseFrame(fr);
+    } else if (g_preproc_mode == VP1902_PREPROC_NPU_SRAM_GVU && g_runner.opgenReady() &&
+               g_gvu_xor_ok && input_enc == VP1902_INPUT_ENC_INT8_M128) {
+        pre_rc = vp1902_npu_sram_gvu_hwc_to_nchw_int8(
+            &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
+            FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
+            g_runner.plan().gvu_lut_scratch_base ? g_runner.plan().gvu_lut_scratch_base : kGvuLutScratchAddr,
+            nullptr, ispPumpCb, nullptr, &pre_st);
+        g_runner.resetLutCache();
+        g_runner.resetHwShadow();
+        rel_rc = archiveAndReleaseFrame(fr);
+    } else if (g_preproc_mode == VP1902_PREPROC_NPU_DMA ||
+               g_preproc_mode == VP1902_PREPROC_NPU_SRAM) {
+        pre_rc = (g_preproc_mode == VP1902_PREPROC_NPU_SRAM && g_runner.opgenReady())
+            ? vp1902_npu_dma_sram_hwc_to_nchw(
+                &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
+                FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
+                ispPumpCb, nullptr, &pre_st)
+            : vp1902_npu_dma_hwc_to_nchw(
+                &g_npu_dma_port, fr.rgb_addr, nchw_dst_addr,
+                FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
+                ispPumpCb, nullptr, &pre_st);
+        rel_rc = archiveAndReleaseFrame(fr);
+        if (pre_rc == 0 && rel_rc == 0 && input_enc == VP1902_INPUT_ENC_INT8_M128) {
+            if (g_use_gvu_xor && g_gvu_xor_ok) {
+                uint32_t gvu_cyc = 0u;
+                pre_rc = vp1902_npu_gvu_xor_msb(
+                    &g_npu_dma_port, nchw_dst_addr, FX1_VP1902_CH2_RGB_BYTES,
+                    g_runner.plan().gvu_lut_scratch_base ? g_runner.plan().gvu_lut_scratch_base : kGvuLutScratchAddr,
+                    nullptr, ispPumpCb, nullptr, &gvu_cyc);
+                g_runner.resetLutCache();
+                pre_st.xor_used_gvu = (pre_rc == 0);
+                pre_st.xor_cycles = gvu_cyc;
+            } else {
+                const uint32_t t_xor0 = fx1_cycles();
+                pre_rc = vp1902_nchw_xor_msb_inplace(
+                    reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(nchw_dst_addr)),
+                    FX1_VP1902_CH2_RGB_BYTES, ispPumpCb, nullptr);
+                pre_st.xor_used_gvu = false;
+                pre_st.xor_cycles = fx1_cycles() - t_xor0;
+            }
+        }
+    } else {
+        const uint32_t t_pre0 = fx1_cycles();
+        pre_rc = vp1902_rgb888_to_nchw(
+            reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(fr.rgb_addr)),
+            reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(nchw_dst_addr)),
+            FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, input_enc, ispPumpCb, nullptr);
+        pre_st.mode_used = VP1902_PREPROC_CPU_PACKED32;
+        pre_st.dma_cycles = fx1_cycles() - t_pre0;
+        rel_rc = archiveAndReleaseFrame(fr);
+    }
+
+    if (pre_rc != 0 || rel_rc != 0) {
+        (void)vp1902_out_ring_abort(&g_out_ring, &out_h);
+        vp1902_isp_3a_set_paused(&g_isp_3a, false);
+        uart_puts("INFER_FAIL preprocess or release failed\r\n");
+        return false;
+    }
+
+    uint32_t raw_out_bases[VP1902_PKG_MAX_OUTPUTS]{};
+    fillRawOutBases(raw_out_bases);
+
+    Vp1902RunStats st{};
+    const int npu_rc = g_runner.runToOutputs(nchw_dst_addr, raw_out_bases,
+                                             ispPumpCb, nullptr, &st);
+    vp1902_npu_dfc_invalidate_cache();
+    if (npu_rc != 0) {
+        (void)vp1902_out_ring_abort(&g_out_ring, &out_h);
+        vp1902_isp_3a_set_paused(&g_isp_3a, false);
+        uart_put_u32("INFER_FAIL step=", st.steps_run, " rc=-");
+        uart_put_u32("", static_cast<uint32_t>(npu_rc < 0 ? -npu_rc : npu_rc), "\r\n");
+        return false;
+    }
+
+    Vp1902YoloPostprocBuffers pp_bufs{};
+    fillPostprocBufs(out_h.boxes_bus_addr, &pp_bufs);
+
+    Vp1902YoloPostprocStats pp_st{};
+    const int pp_rc = vp1902_yolo_postproc_run(&g_pp_port, &g_pp_cfg, &pp_bufs,
+                                               ispPumpCb, nullptr, &pp_st);
+    if (pp_st.used_npu_n1) {
+        g_runner.resetLutCache();
+        g_runner.resetHwShadow();
+    }
+    if (pp_rc != 0) {
+        (void)vp1902_out_ring_abort(&g_out_ring, &out_h);
+        vp1902_isp_3a_set_paused(&g_isp_3a, false);
+        uart_put_u32("INFER_FAIL postproc rc=-", static_cast<uint32_t>(pp_rc < 0 ? -pp_rc : pp_rc), "\r\n");
+        return false;
+    }
+
+    if (vp1902_out_ring_publish(&g_out_ring, &out_h, pp_st.bbox_count, pp_st.truncated) != 0) {
+        (void)vp1902_out_ring_abort(&g_out_ring, &out_h);
+        vp1902_isp_3a_set_paused(&g_isp_3a, false);
+        uart_puts("INFER_FAIL ring publish error\r\n");
+        return false;
+    }
+    vp1902_isp_3a_set_paused(&g_isp_3a, false);
+    out_h.bbox_count = pp_st.bbox_count;
+    out_h.flags = pp_st.truncated ? VP1902_BBOX_FLAG_TRUNCATED : 0u;
+    const Vp1902WorkspacePlan &pl = g_runner.plan();
+    recordAndPrintInferOk(iter_idx, fr, out_h, pre_st, st, pp_st,
+                          st.output_fnv1a[pl.reg_output_idx],
+                          st.output_fnv1a[pl.cls_output_idx]);
+    return true;
+}
+
+bool wait3aConverge(void)
+{
+    if (!g_isp_3a.ready || g_isp_3a.tpg_mode || !g_isp_3a.sensor.configured || g_isp_3a.applied >= 5u) {
+        return true;
+    }
+    const uint32_t prev_calls = g_isp_3a.calls;
+    const uint32_t t3a0 = fx1_cycles();
+    const uint32_t t3a_lim = (FX1_VP1902_CLOCK_HZ / 1000u) * 45u;
+    uint8_t stop_b = 0u;
+    while ((uint32_t)(fx1_cycles() - t3a0) < t3a_lim && g_isp_3a.calls == prev_calls) {
+        ispPumpTrampoline();
+        vp1902_isp_3a_worker(&g_isp_3a, &g_isp);
+        if (fx1_vp1902_uart_getc(&stop_b) > 0) return false;
+    }
     return true;
 }
 
 /* Autonomous continuous FPGA loop: ISP streams frames -> NPU selects latest frame ID
- * (discarding intermediate frames during inference) -> writes output to 4-slot FIFO ring
- * [0xD2000000..0xD3FFFFFF] continuously. Send any UART byte ('q'/Ctrl-C) to pause into shell. */
+ * -> writes BBoxSlot to 4-slot FIFO ring [0xD2000000..0xD3FFFFFF] continuously.
+ * In default npu_dfc_sauria + npu_hybrid mode, overlaps frame k+1 async NPU DFC preprocess
+ * in parallel with frame k CPU postproc (DFL+NMS+FP32 on DATA BRAM) + ring publish + UART print.
+ * Post-convergence 3A runs non-blocking (zero 45 ms stalls). Send any byte to pause into shell. */
 void runContinuousLoop(void)
 {
     uart_puts("STREAM_START while(1) ISP->LatestFrameID->NPU->4SlotRing[0xD2000000..0xD3FFFFFF] "
               "(press any key to pause into shell)\r\n");
+    const bool can_pipe =
+        g_isp_ok && g_npu_ok && g_runner.plan().valid &&
+        g_preproc_mode == VP1902_PREPROC_NPU_DFC_SAURIA &&
+        g_runner.dfcWords() >= 113u && g_runner.opgenReady() && g_gvu_xor_ok &&
+        g_bram_accel_on && g_bram_dma_ok && !g_archive_infer_rgb &&
+        g_pp_cfg.mode == VP1902_POSTPROC_NPU_HYBRID &&
+        g_runner.plan().input_encoding == VP1902_INPUT_ENC_INT8_M128;
+
     uint32_t iter = 1u;
-    while (1) {
-        uint8_t stop_b = 0u;
-        if (fx1_vp1902_uart_getc(&stop_b) > 0) {
-            break;
-        }
-        /* Service/drain ISP CH2 slots + advance closed-loop 3A (AEC/AWB/BLC/2DNR/CNF/EE) between frames.
-         * Outside pre_us/npu_ms/post_us: every 3rd frame (or while converging), give 1 ISP frame (~45 ms max)
-         * so freshly unpaused AEC/AWB stats banks capture a live pair and update exposure/WB/IQ continuously. */
-        ispPumpTrampoline();
-        vp1902_isp_3a_worker(&g_isp_3a, &g_isp);
-        if (g_isp_3a.ready && !g_isp_3a.tpg_mode && g_isp_3a.sensor.configured &&
-            (g_isp_3a.applied < 5u || (iter % 3u) == 0u)) {
-            const uint32_t prev_calls = g_isp_3a.calls;
-            const uint32_t t3a0 = fx1_cycles();
-            const uint32_t t3a_lim = (FX1_VP1902_CLOCK_HZ / 1000u) * 45u;
-            while ((uint32_t)(fx1_cycles() - t3a0) < t3a_lim && g_isp_3a.calls == prev_calls) {
-                ispPumpTrampoline();
-                vp1902_isp_3a_worker(&g_isp_3a, &g_isp);
-                if (fx1_vp1902_uart_getc(&stop_b) > 0) goto stream_done;
+    if (!can_pipe) {
+        while (1) {
+            uint8_t stop_b = 0u;
+            if (fx1_vp1902_uart_getc(&stop_b) > 0) break;
+            ispPumpTrampoline();
+            vp1902_isp_3a_worker(&g_isp_3a, &g_isp);
+            if (!wait3aConverge()) goto stream_done;
+            if (!runOneInference(iter++)) {
+                if (!g_isp_ok || g_isp.fault || !g_npu_ok || !g_runner.plan().valid) break;
             }
         }
-        if (!runOneInference(iter++)) {
-            /* Keep looping on transient frame timeout unless ISP/NPU faulted permanently. */
-            if (!g_isp_ok || g_isp.fault || !g_npu_ok || !g_runner.plan().valid) {
+        goto stream_done;
+    }
+
+    {
+        struct DeferredPostCtx {
+            bool active;
+            bool pp_done;
+            bool published;
+            bool fail;
+            uint32_t iter_idx;
+            Vp1902IspFrame fr;
+            Vp1902OutSlotHandle out_h;
+            Vp1902PreprocStats pre_st;
+            Vp1902RunStats npu_st;
+            Vp1902YoloPostprocJob pp_job;
+            Vp1902YoloPostprocStats pp_st;
+            uint32_t reg_fnv;
+            uint32_t cls_fnv;
+        };
+        auto dfcDoneYield = [](void *u) -> bool {
+            return vp1902_npu_dfc_sauria_poll_done(static_cast<const Vp1902DfcAsyncJob *>(u));
+        };
+        auto flushDeferred = [](DeferredPostCtx *d) {
+            if (!d || !d->active) return;
+            d->active = false;
+            if (!d->pp_done) {
+                if (vp1902_yolo_postproc_finish(&d->pp_job, /*allow_dma_writeback=*/false, &d->pp_st) != 0) {
+                    (void)vp1902_out_ring_abort(&g_out_ring, &d->out_h);
+                    d->fail = true;
+                    return;
+                }
+                d->pp_done = true;
+            }
+            if (!d->published) {
+                if (vp1902_out_ring_publish(&g_out_ring, &d->out_h, d->pp_st.bbox_count, d->pp_st.truncated) != 0) {
+                    (void)vp1902_out_ring_abort(&g_out_ring, &d->out_h);
+                    d->fail = true;
+                    return;
+                }
+                d->out_h.bbox_count = d->pp_st.bbox_count;
+                d->out_h.flags = d->pp_st.truncated ? VP1902_BBOX_FLAG_TRUNCATED : 0u;
+                d->published = true;
+            }
+            recordAndPrintInferOk(d->iter_idx, d->fr, d->out_h, d->pre_st, d->npu_st, d->pp_st,
+                                  d->reg_fnv, d->cls_fnv);
+        };
+        auto onStep0DfcBusy = [](void *u, uint32_t /*step_idx*/) {
+            DeferredPostCtx *d = static_cast<DeferredPostCtx *>(u);
+            if (!d || !d->active) return;
+            d->active = false;
+            if (!d->pp_done) {
+                if (vp1902_yolo_postproc_finish(&d->pp_job, /*allow_dma_writeback=*/false, &d->pp_st) != 0) {
+                    (void)vp1902_out_ring_abort(&g_out_ring, &d->out_h);
+                    d->fail = true;
+                    return;
+                }
+                d->pp_done = true;
+            }
+            if (!d->published) {
+                if (vp1902_out_ring_publish(&g_out_ring, &d->out_h, d->pp_st.bbox_count, d->pp_st.truncated) != 0) {
+                    (void)vp1902_out_ring_abort(&g_out_ring, &d->out_h);
+                    d->fail = true;
+                    return;
+                }
+                d->out_h.bbox_count = d->pp_st.bbox_count;
+                d->out_h.flags = d->pp_st.truncated ? VP1902_BBOX_FLAG_TRUNCATED : 0u;
+                d->published = true;
+            }
+            recordAndPrintInferOk(d->iter_idx, d->fr, d->out_h, d->pre_st, d->npu_st, d->pp_st,
+                                  d->reg_fnv, d->cls_fnv);
+        };
+
+        uint32_t raw_out_bases[VP1902_PKG_MAX_OUTPUTS]{};
+        fillRawOutBases(raw_out_bases);
+        Vp1902DfcAsyncJob pending_dfc{};
+        Vp1902IspFrame pending_fr{};
+        Vp1902PreprocStats pending_pre_st{};
+        DeferredPostCtx deferred{};
+        uint32_t pending_nchw = 0u;
+        bool pending_ready = false;
+        uint32_t nchw_idx = 0u;
+
+        auto retirePending = [&]() -> int {
+            if (!pending_dfc.active) return 0;
+            const int wrc = vp1902_npu_dfc_sauria_wait(&pending_dfc, ispPumpCb, nullptr, &pending_pre_st);
+            g_runner.resetLutCache();
+            g_runner.resetHwShadow();
+            const int rrc = vp1902_isp_release_frame(&g_isp, &pending_fr);
+            pending_ready = (wrc == 0 && rrc == 0);
+            return (wrc != 0) ? wrc : rrc;
+        };
+
+        while (1) {
+            uint8_t stop_b = 0u;
+            if (fx1_vp1902_uart_getc(&stop_b) > 0) {
+                (void)retirePending();
+                flushDeferred(&deferred);
                 break;
             }
+            ispPumpTrampoline();
+            vp1902_isp_3a_worker(&g_isp_3a, &g_isp);
+            if (!pending_dfc.active && !pending_ready && !deferred.active && !wait3aConverge()) goto stream_done;
+
+            vp1902_isp_3a_set_paused(&g_isp_3a, true);
+            Vp1902IspFrame fr{};
+            Vp1902PreprocStats pre_st{};
+            uint32_t nchw_addr = 0u;
+            if (pending_dfc.active) {
+                if (retirePending() != 0) {
+                    flushDeferred(&deferred);
+                    vp1902_isp_3a_set_paused(&g_isp_3a, false);
+                    uart_puts("INFER_FAIL async dfc wait\r\n");
+                    if (!g_isp_ok || g_isp.fault || !g_npu_ok) break;
+                    continue;
+                }
+            }
+            if (pending_ready) {
+                fr = pending_fr;
+                pre_st = pending_pre_st;
+                nchw_addr = pending_nchw;
+                pending_ready = false;
+            } else {
+                flushDeferred(&deferred);
+                if (vp1902_isp_acquire_latest(&g_isp, kAcquireTimeoutCycles, &fr) != 0) {
+                    vp1902_isp_3a_set_paused(&g_isp_3a, false);
+                    uart_puts("INFER_FAIL isp acquire timeout\r\n");
+                    if (!g_isp_ok || g_isp.fault) break;
+                    continue;
+                }
+                nchw_addr = kNchwPingPong[nchw_idx];
+                nchw_idx ^= 1u;
+                const int pre_rc = vp1902_npu_dfc_sauria_hwc_to_nchw_int8(
+                    &g_npu_dma_port, fr.rgb_addr, nchw_addr,
+                    FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
+                    kDfcScratchAddr, nullptr, g_dfc_flags, ispPumpCb, nullptr, &pre_st);
+                g_runner.resetLutCache();
+                g_runner.resetHwShadow();
+                const int rel_rc = vp1902_isp_release_frame(&g_isp, &fr);
+                if (pre_rc != 0 || rel_rc != 0) {
+                    vp1902_isp_3a_set_paused(&g_isp_3a, false);
+                    uart_puts("INFER_FAIL preprocess or release failed\r\n");
+                    if (!g_isp_ok || g_isp.fault || !g_npu_ok) break;
+                    continue;
+                }
+            }
+
+            /* Overlap any remaining previous-frame pp_finish + publish + UART inside Step 0 (110 ms DFC)! */
+            if (deferred.active) {
+                g_runner.setDfcBusyHook(onStep0DfcBusy, &deferred);
+            }
+            Vp1902RunStats st{};
+            const int npu_rc = g_runner.runToOutputs(nchw_addr, raw_out_bases,
+                                                     ispPumpCb, nullptr, &st);
+            g_runner.setDfcBusyHook(nullptr, nullptr);
+            if (deferred.active) flushDeferred(&deferred);
+            vp1902_npu_dfc_invalidate_cache();
+            if (npu_rc != 0 || deferred.fail) {
+                deferred.fail = false;
+                vp1902_isp_3a_set_paused(&g_isp_3a, false);
+                if (npu_rc != 0) {
+                    uart_put_u32("INFER_FAIL step=", st.steps_run, " rc=-");
+                    uart_put_u32("", static_cast<uint32_t>(npu_rc < 0 ? -npu_rc : npu_rc), "\r\n");
+                } else {
+                    uart_puts("INFER_FAIL deferred postproc/publish\r\n");
+                }
+                break;
+            }
+
+            /* Reserve BBoxSlot only after previous frame is guaranteed published (strictly <= 1 NPU_WRITING slot). */
+            Vp1902OutSlotHandle out_h{};
+            if (vp1902_out_ring_reserve(&g_out_ring, fr.frame_id, &out_h) != 0) {
+                vp1902_isp_3a_set_paused(&g_isp_3a, false);
+                uart_puts("INFER_FAIL no writable output ring slot\r\n");
+                continue;
+            }
+
+            Vp1902YoloPostprocBuffers pp_bufs{};
+            fillPostprocBufs(out_h.boxes_bus_addr, &pp_bufs);
+            memset(&deferred, 0, sizeof(deferred));
+            const int ppb_rc = vp1902_yolo_postproc_begin(&g_pp_port, &g_pp_cfg, &pp_bufs,
+                                                          /*pack_for_async=*/true,
+                                                          ispPumpCb, nullptr, &deferred.pp_job);
+            if (deferred.pp_job.st.used_npu_n1) {
+                g_runner.resetLutCache();
+                g_runner.resetHwShadow();
+            }
+            if (ppb_rc != 0) {
+                (void)vp1902_out_ring_abort(&g_out_ring, &out_h);
+                vp1902_isp_3a_set_paused(&g_isp_3a, false);
+                uart_put_u32("INFER_FAIL postproc rc=-", static_cast<uint32_t>(ppb_rc < 0 ? -ppb_rc : ppb_rc), "\r\n");
+                break;
+            }
+
+            /* Launch frame k+1 async NPU DFC preprocess NOW, overlapped with frame k CPU postproc + UART!
+             * Do NOT pump before acquire_latest (pumping while unarmed discards completed CH2 slots!). */
+            if (vp1902_isp_acquire_latest(&g_isp, (FX1_VP1902_CLOCK_HZ / 1000u) * 35u, &pending_fr) == 0) {
+                pending_nchw = kNchwPingPong[nchw_idx];
+                if (vp1902_npu_dfc_sauria_start(
+                        &g_npu_dma_port, pending_fr.rgb_addr, pending_nchw,
+                        FX1_ISP_CH2_RGB_WIDTH, FX1_ISP_CH2_RGB_HEIGHT, FX1_ISP_CH2_RGB_STRIDE,
+                        kDfcScratchAddr, nullptr, g_dfc_flags, &pending_dfc) == 0) {
+                    nchw_idx ^= 1u;
+                } else {
+                    (void)vp1902_isp_release_frame(&g_isp, &pending_fr);
+                }
+            }
+
+            const Vp1902WorkspacePlan &pl = g_runner.plan();
+            deferred.active = true;
+            deferred.iter_idx = iter++;
+            deferred.fr = fr;
+            deferred.out_h = out_h;
+            deferred.pre_st = pre_st;
+            deferred.npu_st = st;
+            deferred.reg_fnv = st.output_fnv1a[pl.reg_output_idx];
+            deferred.cls_fnv = st.output_fnv1a[pl.cls_output_idx];
+
+            /* Run frame k CPU postproc (100% BRAM, 0 NPU MMIO) during frame k+1 DFC preprocess (~20.4 ms).
+             * Yields immediately when DFC completes so NPU Step 0 starts with 0 idle gap, then finishes
+             * any remaining DFL/NMS/C4 + publish + UART inside NPU Step 0's 110 ms autonomous DFC wait! */
+            if (deferred.pp_job.K == 0u || !pending_dfc.active) {
+                flushDeferred(&deferred);
+                vp1902_isp_3a_set_paused(&g_isp_3a, false);
+                if (deferred.fail) {
+                    deferred.fail = false;
+                    uart_puts("INFER_FAIL postproc finish/publish\r\n");
+                    break;
+                }
+            } else {
+                const int s_rc = vp1902_yolo_postproc_step(&deferred.pp_job, /*allow_dma_writeback=*/false,
+                                                           dfcDoneYield, &pending_dfc, &deferred.pp_st);
+                if (s_rc < 0) {
+                    (void)vp1902_out_ring_abort(&g_out_ring, &deferred.out_h);
+                    deferred.active = false;
+                    (void)retirePending();
+                    vp1902_isp_3a_set_paused(&g_isp_3a, false);
+                    uart_puts("INFER_FAIL postproc step\r\n");
+                    break;
+                }
+                if (s_rc == 0) {
+                    deferred.pp_done = true;
+                    if (vp1902_out_ring_publish(&g_out_ring, &deferred.out_h,
+                                                deferred.pp_st.bbox_count, deferred.pp_st.truncated) != 0) {
+                        (void)vp1902_out_ring_abort(&g_out_ring, &deferred.out_h);
+                        deferred.active = false;
+                        (void)retirePending();
+                        vp1902_isp_3a_set_paused(&g_isp_3a, false);
+                        uart_puts("INFER_FAIL ring publish\r\n");
+                        break;
+                    }
+                    deferred.out_h.bbox_count = deferred.pp_st.bbox_count;
+                    deferred.out_h.flags = deferred.pp_st.truncated ? VP1902_BBOX_FLAG_TRUNCATED : 0u;
+                    deferred.published = true;
+                }
+                /* Leave remaining postproc (if yielded) + UART print in `deferred` -> runs inside NPU Step 0! */
+                vp1902_isp_3a_set_paused(&g_isp_3a, false);
+            }
+            if (pending_dfc.active && vp1902_npu_dfc_sauria_poll_done(&pending_dfc)) {
+                (void)retirePending();
+            }
         }
+        (void)retirePending();
+        flushDeferred(&deferred);
+        vp1902_isp_3a_set_paused(&g_isp_3a, false);
     }
 stream_done:
     uart_puts("STREAM_PAUSED (entering UART shell; type stream to resume or exit to return)\r\n");
@@ -2313,7 +2612,7 @@ bool startIspAndCsiPipeline(bool force_csi_recover, bool use_tpg)
             if (vp1902_csi_check_alive(180u, &delta)) {
                 uart_put_u32("[CSI] FTEL CSI-2 live link OK (delta=", delta, " frames/180ms)\r\n");
             } else {
-                uart_puts("[CSI] FTEL CSI-2 link stalled (delta=0); running 2-phase IMX274+CSI recovery...\r\n");
+                uart_put_u32("[CSI] FTEL CSI-2 link unhealthy (delta=", delta, "); running 2-phase recovery...\r\n");
                 need_recover = true;
             }
         }
@@ -2399,6 +2698,21 @@ bool startIspAndCsiPipeline(bool force_csi_recover, bool use_tpg)
         }
     }
 
+    if (has_ftel_csi && !effective_tpg && !run_phase2 && !force_csi_recover) {
+        /* Verify ISP actually receives frames (guard against CSI handoff with silent drops). */
+        const uint32_t ct0 = fx1_cycles();
+        const uint32_t clim = (FX1_VP1902_CLOCK_HZ / 1000u) * 150u;
+        Vp1902IspStatus chk{};
+        do {
+            ispPumpTrampoline();
+            vp1902_isp_get_status(&g_isp, &chk);
+        } while (chk.input_stream_frames == 0u && (uint32_t)(fx1_cycles() - ct0) < clim);
+        if (chk.input_stream_frames == 0u) {
+            uart_puts("[CSI] ISP_INPUT_FRAMES=0 after handoff; auto-running 2-phase recovery...\r\n");
+            return startIspAndCsiPipeline(/*force_csi_recover=*/true, /*use_tpg=*/false);
+        }
+    }
+
     /* Boot closed-loop IMX274 AEC/AWB + dynamic IQ updates (identical to FX1_MIPI_ISP_UART). */
     if (ok_3a && !effective_tpg) {
         sensor_io_t sio{};
@@ -2448,6 +2762,7 @@ int main(void)
         const uint32_t bram_bus = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_bram_work_buf));
         (void)g_runner.runGvuLongReadSelfTest(bram_bus, kUpsTestScratchAddr);
     }
+    g_pp_port.gvu_read_cap = g_runner.gvuReadCap();
     g_tdma_shadow_ok = probeTdmaShadowSelfTest();
     if (g_tdma_shadow_ok) {
         g_runner.setTdmaShadowEnabled(true);
@@ -2595,6 +2910,10 @@ int main(void)
                     g_dfc_flags = (g_dfc_flags & 0xFFFFFF00u) | VP1902_DFC_FLAG_ONCHIP_C;
                     vp1902_npu_dfc_invalidate_cache();
                     uart_puts("DFC_C_OK mode=onchip\r\n");
+                } else if (strcmp(cmd, "dfc_c t512_m4") == 0) {
+                    g_dfc_flags = VP1902_SAURIA_VBANK2_FULL | VP1902_DFC_FLAG_TILE512 | VP1902_DFC_FLAG_MINI_C4;
+                    vp1902_npu_dfc_invalidate_cache();
+                    uart_puts("DFC_C_OK mode=t512_m4\r\n");
                 } else if (strcmp(cmd, "upsample stream") == 0) {
                     g_runner.setUpsampleMode(CpuDirectExecutor::UPSAMPLE_STREAM);
                     uart_puts("UPSAMPLE_OK mode=stream\r\n");

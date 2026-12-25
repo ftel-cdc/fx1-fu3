@@ -175,6 +175,7 @@ static inline uint32_t cd_bus_addr(const void *ptr) { return static_cast<uint32_
 #endif
 #endif
 
+__attribute__((optimize("Os")))
 void CpuDirectExecutor::boot() {
   stats_ = {};
   lut_hash_ = 0;
@@ -643,6 +644,7 @@ int CpuDirectExecutor::dfcWait() {
 }
 #endif
 
+__attribute__((optimize("Os")))
 int CpuDirectExecutor::cdHostKernel(uint8_t kind, const uint32_t *a, const Bases &b,
                                     CpuDirectCoherence *coh) {
 #ifdef NEON_FX1_FPGA
@@ -666,11 +668,13 @@ int CpuDirectExecutor::cdHostKernel(uint8_t kind, const uint32_t *a, const Bases
     }
     return 0;
   }
+#if !defined(FX1_VP1902_PROFILE_UNIFIED)
   if (kind == CD_HOST_PP_YOLOV8) {
     return pp_yolov8_run(PpYoloArgs{b.sp[CDP_SPACE_IN0] + a[0], b.sp[CDP_SPACE_IN1] + a[1],
                                     b.sp[CDP_SPACE_OUT] + a[2], b.sp[CDP_SPACE_CONST] + a[3],
                                     b.sp[CDP_SPACE_STAGE] + a[4]});
   }
+#endif
 #endif
   if (kind == CD_HOST_ROWSTACK) {
     const uint32_t C    = a[0];
@@ -698,6 +702,7 @@ int CpuDirectExecutor::cdHostKernel(uint8_t kind, const uint32_t *a, const Bases
 }
 
 #ifdef NEON_FX1_FPGA
+__attribute__((optimize("Os")))
 int CpuDirectExecutor::validateProgram(const NeonCdProgramInstr &ins, const uint32_t *prog) const {
   if (cdKindVp1902(ins.kind) && ins.prog_bytes >= 16u && (prog[3] & 0xFFu) != VP1902_CDP_PLATFORM_ID) {
     uart_put_u32("[CpuDirect] ERROR kind ", ins.kind, " program not compiled for VP1902 (NEON_CD_PLATFORM=VP1902)\r\n");
@@ -736,6 +741,7 @@ int CpuDirectExecutor::run(const NeonCdProgramInstr &ins, const uint32_t *prog,
   sramc_cache_[1].valid = false;
   sramc_mru_ = 0u;
   dfc_running_ = false;
+  bool bram_work_touched = false;
   const bool have_prog_win = (bram_prog_win_ != nullptr && bram_prog_words_ >= 256u);
   const uint32_t prog_bus_base = have_prog_win ? cd_bus_addr(prog) : 0u;
   const bool use_prog_win = (have_prog_win && prog_bus_base >= 0xD0000000u);
@@ -836,6 +842,7 @@ int CpuDirectExecutor::run(const NeonCdProgramInstr &ins, const uint32_t *prog,
           b1 == CDP_SPACE_CONST && b2 == CDP_SPACE_LOCAL &&
           a[1] >= 0x80000u && a[1] < 0x100000u && (b3 & 1u) == 0u &&
           a[2] > 0u && a[2] <= 65536u) {
+        bram_work_touched = true;
         const uint32_t s_addr = res(b1, a[0], b);
         const uint32_t len = a[2];
         const uint32_t base_bus = cd_bus_addr(bram_work_);
@@ -913,6 +920,9 @@ int CpuDirectExecutor::run(const NeonCdProgramInstr &ins, const uint32_t *prog,
       rc = copy3(b1, b2, a, b, coh);
       break;
     case CDP_UPSAMPLE:
+#ifdef NEON_FX1_FPGA
+      if (upsample_mode_ == UPSAMPLE_BRAM) bram_work_touched = true;
+#endif
       rc = upsample(b1, b2, b3, a, b, coh);
       break;
     case CDP_GVU_LUT_RST: {
@@ -986,6 +996,9 @@ int CpuDirectExecutor::run(const NeonCdProgramInstr &ins, const uint32_t *prog,
       if (rc == 0) dfc_running_ = true;
       break;
     case CDP_DFC_WAIT:
+      if (hooks && hooks->on_dfc_busy && !bram_work_touched) {
+        hooks->on_dfc_busy(hooks->user, step_idx);
+      }
       rc = dfcWait();
       dfc_running_ = false;
       break;

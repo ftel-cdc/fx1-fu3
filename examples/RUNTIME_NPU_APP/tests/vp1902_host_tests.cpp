@@ -553,7 +553,8 @@ void mockTdmaWrite(void *u, uint32_t off, uint32_t val)
             /* Enforce 64 KiB Ordinary DMA cap and Errata-1 (VBANK read <= 64 B). */
             assert(hw->dma_btt > 0u && hw->dma_btt <= 65536u);
             if (hw->dma_raddr >= 0x100000u && hw->dma_raddr < 0x180000u) {
-                assert(hw->dma_btt <= 64u);
+                const uint32_t vcap = hw->vbank2_clean_max ? hw->vbank2_clean_max : 64u;
+                assert(hw->dma_btt <= vcap);
             }
             uint8_t *src = mockBusResolve(hw, hw->dma_raddr, hw->dma_btt);
             uint8_t *dst = mockBusResolve(hw, hw->dma_waddr, hw->dma_btt);
@@ -773,7 +774,7 @@ void testYoloPostprocBitExact(void)
     hw.bus_base = kBusBase;
     hw.bus_size = kBusSize;
     hw.bram_base = 0xC0050000u;
-    hw.bram.assign(81920u, 0u);
+    hw.bram.assign(131072u, 0u);
     for (int b = 0; b < 2; ++b) {
         hw.sram_a[b].assign(98304u, 0u);
         hw.sram_b[b].assign(65536u, 0u);
@@ -836,6 +837,24 @@ void testYoloPostprocBitExact(void)
         assert(st.cls_dma_cycles == 0u && st.reg_dma_descs == 0u);
         assert(hw.pad2d_runs == 1u && hw.gvu_maxpool_runs == 1u);
         assert(hw.dma1d_starts == 1u); /* Only SRAM_A -> VBANK0! Zero cls BRAM DMA! */
+
+        /* Case A2: Empty frame with Q7 gvu_read_cap=32768 + split-phase begin/finish */
+        Vp1902YoloPostprocPort q7_port = port;
+        q7_port.gvu_read_cap = 32768u;
+        hw.vbank2_clean_max = 32768u;
+        hw.dma1d_starts = 0u;
+        hw.starts = 0u;
+        Vp1902YoloPostprocJob job0{};
+        assert(vp1902_yolo_postproc_begin(&q7_port, &cfg, &bufs, true, testServiceCb, nullptr, &job0) == 0);
+        assert(job0.active && job0.K == 0u);
+        assert(hw.dma1d_starts == 2u); /* SRAM_A->VBANK0 + 1-shot VBANK2->BRAM summary! */
+        assert(hw.starts == 1u);       /* Only PAD2D; ZERO 64-B TDMA readback! */
+        const uint32_t d1_pre = hw.dma1d_starts, st_pre = hw.starts;
+        Vp1902YoloPostprocStats st0{};
+        assert(vp1902_yolo_postproc_finish(&job0, false, &st0) == 0);
+        assert(!job0.active && st0.bbox_count == 0u && st0.n1_hits == 0u);
+        assert(hw.dma1d_starts == d1_pre && hw.starts == st_pre); /* 0 NPU MMIO in finish()! */
+        hw.vbank2_clean_max = 0u;
     }
 
     /* Case B: Sparse frame (2 candidates in 1 window -> hits=1 < 3, skips cls BRAM DMA, bit-exact) */
@@ -966,6 +985,75 @@ void testYoloPostprocBitExact(void)
             }
         }
 
+        /* Verify split-phase CPU||NPU pipelined postproc (pack_for_async=true, allow_dma_writeback=false,
+         * Q7 gvu_read_cap=32768 1-shot N1 DMA1D) touches ZERO NPU MMIO in finish() and is 0-ULP bit-exact! */
+        {
+            Vp1902YoloPostprocPort q7_port = port;
+            q7_port.gvu_read_cap = 32768u;
+            hw.vbank2_clean_max = 32768u;
+            const uint32_t pipe_dst = kOutBase + 0x10000u;
+            memset(ddr.data() + (pipe_dst - kBusBase), 0x5Au, VP1902_BBOX_PAYLOAD_MAX_SIZE);
+            bufs.boxes_dst_bus_addr = pipe_dst;
+            bufs.bram_work_bus_addr = hw.bram_base;
+            bufs.bram_work_bytes = static_cast<uint32_t>(hw.bram.size());
+            cfg = base_cfg;
+            cfg.mode = VP1902_POSTPROC_NPU_HYBRID;
+            hw.dma1d_starts = 0u;
+            hw.starts = 0u;
+            hw.pad2d_runs = 0u;
+            hw.gvu_maxpool_runs = 0u;
+            Vp1902YoloPostprocJob job{};
+            assert(vp1902_yolo_postproc_begin(&q7_port, &cfg, &bufs, true, testServiceCb, nullptr, &job) == 0);
+            assert(job.active && job.reg_packed_in_bram && job.K == st_gold.candidates);
+            assert(hw.pad2d_runs == 1u && hw.gvu_maxpool_runs == 1u);
+            /* Snapshot ALL NPU counters before finish() — finish() MUST NOT touch any NPU MMIO! */
+            const uint32_t s_before = hw.starts;
+            const uint32_t d_before = hw.dma1d_starts;
+            const uint32_t g_before = hw.gvu_maxpool_runs;
+            const uint32_t p_before = hw.pad2d_runs;
+            Vp1902YoloPostprocStats st_pipe{};
+            assert(vp1902_yolo_postproc_finish(&job, false, &st_pipe) == 0);
+            assert(!job.active);
+            assert(hw.starts == s_before && hw.dma1d_starts == d_before &&
+                   hw.gvu_maxpool_runs == g_before && hw.pad2d_runs == p_before);
+            assert(st_pipe.bbox_count == st_gold.bbox_count && st_pipe.truncated == st_gold.truncated);
+            assert(st_pipe.candidates == st_gold.candidates && st_pipe.kept_nms == st_gold.kept_nms);
+            assert(memcmp(ddr.data() + (kOutBase - kBusBase),
+                          ddr.data() + (pipe_dst - kBusBase),
+                          st_gold.bbox_count * sizeof(Vp1902BBoxRecord)) == 0);
+
+            /* Also verify resumable vp1902_yolo_postproc_step() yielding mid-DFL and before NMS (Step-0 overlap)! */
+            const uint32_t step_dst = kOutBase + 0x14000u;
+            memset(ddr.data() + (step_dst - kBusBase), 0xA5u, VP1902_BBOX_PAYLOAD_MAX_SIZE);
+            bufs.boxes_dst_bus_addr = step_dst;
+            Vp1902YoloPostprocJob sjob{};
+            assert(vp1902_yolo_postproc_begin(&q7_port, &cfg, &bufs, true, testServiceCb, nullptr, &sjob) == 0);
+            const uint32_t s2 = hw.starts, d2 = hw.dma1d_starts;
+            struct YieldCtx { uint32_t left; };
+            auto yieldAfterN = [](void *u) -> bool {
+                YieldCtx *yc = static_cast<YieldCtx *>(u);
+                if (yc->left == 0u) return true;
+                --yc->left;
+                return false;
+            };
+            YieldCtx yc{17u}; /* Yield after 17 candidates inside DFL (simulating DFC completion mid-postproc!) */
+            Vp1902YoloPostprocStats st_step{};
+            assert(vp1902_yolo_postproc_step(&sjob, false, yieldAfterN, &yc, &st_step) == 1);
+            assert(sjob.active && sjob.dfl_done == 17u);
+            /* Yield again right before NMS (after remaining K-17 DFL candidates) */
+            YieldCtx yc2{sjob.K - 17u};
+            assert(vp1902_yolo_postproc_step(&sjob, false, yieldAfterN, &yc2, &st_step) == 1);
+            assert(sjob.active && sjob.dfl_done == sjob.K);
+            /* Resume inside Step 0 DFC wait with no yield -> must finish 0-ULP bit-exact with 0 NPU MMIO! */
+            assert(vp1902_yolo_postproc_finish(&sjob, false, &st_step) == 0);
+            assert(!sjob.active && hw.starts == s2 && hw.dma1d_starts == d2);
+            assert(st_step.bbox_count == st_gold.bbox_count && st_step.truncated == st_gold.truncated);
+            assert(memcmp(ddr.data() + (kOutBase - kBusBase),
+                          ddr.data() + (step_dst - kBusBase),
+                          st_gold.bbox_count * sizeof(Vp1902BBoxRecord)) == 0);
+            hw.vbank2_clean_max = 0u;
+        }
+
         /* Cross-check directly against Q3's PostProcYolov8.cpp on 640x640 and direct 1920x1080! */
         if (coord_modes[cmi] != VP1902_COORD_ISP_CROP_1920X1080) {
             g_cd_host_base = ddr.data();
@@ -1056,7 +1144,7 @@ void testNpuDmaHwcToNchw640x640(void)
     hw.bus_base = kBusBase;
     hw.bus_size = kBusSize;
     hw.bram_base = 0xC0050000u;
-    hw.bram.assign(81920u, 0u);
+    hw.bram.assign(131072u, 0u);
     for (int b = 0; b < 2; ++b) {
         hw.sram_a[b].assign(98304u, 0u);
         hw.sram_b[b].assign(65536u, 0u);
@@ -1347,6 +1435,35 @@ void testNpuDmaHwcToNchw640x640(void)
             assert((hw.dfc_ctrl & 0x2u) == 0u && hw.dfc_isr == 0u && hw.dma_isr == 0u);
             assert((hw.tdma_ctrl & 0x4u) == 0u && hw.sa_isr == 0u && hw.gvu_ctrl == 0u);
             assert(memcmp(nchw_dma, gold_dfc.data(), kBytes) == 0);
+        }
+        /* Also test Q7 512-beat DFC tile (80 tiles, 5120-B segments) via async start/poll/wait! */
+        {
+            memset(nchw_dma, 0x44u, kBytes);
+            hw.dfc_runs = 0u;
+            hw.bram_accesses = 0u;
+            Vp1902DfcAsyncJob ajob{};
+            const uint32_t f512 = VP1902_SAURIA_VBANK2_FULL | VP1902_DFC_FLAG_TILE512 | VP1902_DFC_FLAG_MINI_C4;
+            assert(vp1902_npu_dfc_sauria_start(&port, kRgbAddr, kNchwAddr, kW, kH, kW * 3u,
+                                               kDfcScratchBus, dfc_scratch, f512, &ajob) == 0);
+            assert(ajob.active && ajob.n_tiles == 80u && ajob.seg_bytes == 5120u);
+            assert(vp1902_npu_dfc_sauria_poll_done(&ajob));
+            Vp1902PreprocStats dfc512_st{};
+            assert(vp1902_npu_dfc_sauria_wait(&ajob, testServiceCb, nullptr, &dfc512_st) == 0);
+            assert(!ajob.active && dfc512_st.segment_bytes == 5120u && dfc512_st.segment_count == 240u);
+            assert(hw.dfc_runs == 1u && hw.bram_accesses == 0u);
+            assert((hw.dfc_ctrl & 0x2u) == 0u && hw.dfc_isr == 0u && hw.dma_isr == 0u);
+            assert(memcmp(nchw_dma, gold_dfc.data(), kBytes) == 0);
+            /* Verify 512x40 boot probe geometry (4 tiles = 20,480 px) */
+            constexpr uint32_t kPW512 = 512u, kPH512 = 40u, kPB512 = kPW512 * kPH512 * 3u;
+            std::vector<uint8_t> gold_512(kPB512);
+            assert(vp1902_rgb888_to_nchw(rgb, gold_512.data(), kPW512, kPH512, VP1902_INPUT_ENC_INT8_M128, nullptr, nullptr) == 0);
+            memset(nchw_dma, 0x55u, kPB512);
+            Vp1902PreprocStats p512_st{};
+            assert(vp1902_npu_dfc_sauria_hwc_to_nchw_int8(&port, kRgbAddr, kNchwAddr, kPW512, kPH512, kPW512 * 3u,
+                                                          kDfcScratchBus, dfc_scratch, f512,
+                                                          nullptr, nullptr, &p512_st) == 0);
+            assert(p512_st.segment_bytes == 5120u && p512_st.segment_count == 12u);
+            assert(memcmp(nchw_dma, gold_512.data(), kPB512) == 0);
         }
         /* Also test 64x64 (c_in=8, w_sub=256, ct=32 WALIGNED=1, 2 tiles) */
         constexpr uint32_t kSW = 64u, kSH = 64u, kSBytes = kSW * kSH * 3u;

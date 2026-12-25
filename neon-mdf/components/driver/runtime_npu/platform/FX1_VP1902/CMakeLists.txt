@@ -16,10 +16,11 @@ option(FX1_VP1902_GVU_LONG_READ "Enable Q7 GVU long-read boot self-test (32 KiB 
 target_compile_definitions(neon_mdf_runtime_npu_vp1902 PUBLIC
   NEON_FX1_FPGA=1
   NEON_CD_SHARED_DRAM=1
-  $<$<BOOL:${FX1_VP1902_GVU_LONG_READ}>:NEON_FPGA_GVU_LONG_READ=1>)
+  $<$<BOOL:${FX1_VP1902_GVU_LONG_READ}>:NEON_FPGA_GVU_LONG_READ=1>
+  $<$<STREQUAL:${FX1_VP1902_PROFILE},UNIFIED>:FX1_VP1902_PROFILE_UNIFIED=1>)
 target_compile_options(neon_mdf_runtime_npu_vp1902 PRIVATE
   -march=rv32imc_zicsr_zifencei -mabi=ilp32 -mcmodel=medany -mno-relax
-  -Os -ffreestanding -fno-builtin -fno-pic -fno-pie -msmall-data-limit=0
+  -Os -fmerge-all-constants -msave-restore -ffreestanding -fno-builtin -fno-pic -fno-pie -msmall-data-limit=0
   -ffunction-sections -fdata-sections
   $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit>)
 if(NOT (DEFINED FX1_VP1902_PROFILE AND FX1_VP1902_PROFILE STREQUAL "ISRAM_48K"))

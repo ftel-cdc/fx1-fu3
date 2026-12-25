@@ -43,12 +43,24 @@ struct StepHookCtx {
     uint32_t delta_rowstk;
     vp1902_service_fn service_cb;
     void *service_user;
+    void (*dfc_busy_fn)(void *, uint32_t);
+    void *dfc_busy_user;
     Vp1902RunStats *stats;
     uint32_t prev_step_idx;
     uint8_t  prev_kind;
     uint32_t prev_t;
     bool     has_prev;
 };
+
+#ifdef FX1_VP1902
+void onDfcBusyTrampoline(void *user, uint32_t step_idx)
+{
+    StepHookCtx *ctx = static_cast<StepHookCtx *>(user);
+    if (ctx && ctx->dfc_busy_fn) {
+        ctx->dfc_busy_fn(ctx->dfc_busy_user, step_idx);
+    }
+}
+#endif
 
 void recordStepCycles(StepHookCtx *ctx, uint32_t now)
 {
@@ -612,6 +624,8 @@ int Vp1902GraphRunner::runToOutputs(uint32_t input_nchw_bus_addr,
     hook_ctx.delta_rowstk = plan_.rowstk_base - plan_.packed_rowstk_base;
     hook_ctx.service_cb = service_cb;
     hook_ctx.service_user = service_user;
+    hook_ctx.dfc_busy_fn = dfc_busy_fn_;
+    hook_ctx.dfc_busy_user = dfc_busy_user_;
     hook_ctx.stats = &local_st;
 
 #ifdef FX1_VP1902
@@ -635,7 +649,8 @@ int Vp1902GraphRunner::runToOutputs(uint32_t input_nchw_bus_addr,
     ins.in0_bytes = hdr->input_bytes;
 
     CpuDirectExecutor::Bases init_b{};
-    CpuDirectExecutor::GraphHooks hooks{onStepTrampoline, &hook_ctx};
+    CpuDirectExecutor::GraphHooks hooks{onStepTrampoline, &hook_ctx,
+                                        dfc_busy_fn_ ? onDfcBusyTrampoline : nullptr};
     rc = npu_.run(ins, prog_words, init_b, nullptr, plan_.programs_validated, &hooks);
 #else
     /* Host-only whole-graph stream simulator: walks every record, executes applyStepBases()

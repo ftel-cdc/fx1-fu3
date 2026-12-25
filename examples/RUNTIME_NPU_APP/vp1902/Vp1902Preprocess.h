@@ -170,6 +170,31 @@ int vp1902_npu_sauria_gvu_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
 #define VP1902_DFC_FLAG_ONCHIP_C     (1u << 1)
 #define VP1902_DFC_FLAG_MINI_C4      (1u << 2)
 #define VP1902_DFC_FLAG_ONCHIP_CONST (1u << 3)
+#define VP1902_DFC_FLAG_TILE512      (1u << 4) /* c_in=10, w_sub=512 (512 beats, 80 tiles vs 128 on 64 KiB SRAM_C) */
+
+typedef struct {
+    const Vp1902NpuDmaPort *port;
+    bool direct_hw;
+    bool onchip_const;
+    uint32_t width;
+    uint32_t height;
+    uint32_t flags;
+    uint32_t scratch_bus_addr;
+    uint32_t rgb_src_bus_addr;
+    uint32_t nchw_dst_bus_addr;
+    uint32_t c_in;
+    uint32_t w_sub;
+    uint32_t plane_bytes;
+    uint32_t n_tiles;
+    uint32_t seg_bytes;
+    uint32_t chunks;
+    uint32_t poll_limit;
+    uint32_t t0;
+    uint32_t tw0;
+    uint32_t setup_cycles;
+    uint32_t total_polls;
+    bool active;
+} Vp1902DfcAsyncJob;
 
 /* Invalidates the cached 113-word DFC shadow state (call whenever another DFC job ran). */
 void vp1902_npu_dfc_invalidate_cache(void);
@@ -183,6 +208,24 @@ void vp1902_npu_dfc_invalidate_cache(void);
  *   - On warm calls with unchanged geometry/flags, updates ONLY SRAMA_DRAM_START (0x58) and
  *     VBANK2_DRAM_START (0xA8), issues DF_CTRL=0x1, polls DF_CTRL[1], and clears all 7 sticky regs.
  * IMPORTANT: Caller must invoke runner.resetLutCache() and runner.resetHwShadow() afterwards. */
+int vp1902_npu_dfc_sauria_start(const Vp1902NpuDmaPort *port,
+                                uint32_t rgb_src_bus_addr,
+                                uint32_t nchw_dst_bus_addr,
+                                uint32_t width,
+                                uint32_t height,
+                                uint32_t row_stride_bytes,
+                                uint32_t scratch_bus_addr,
+                                uint8_t *scratch_host_ptr,
+                                uint32_t flags,
+                                Vp1902DfcAsyncJob *job);
+
+bool vp1902_npu_dfc_sauria_poll_done(const Vp1902DfcAsyncJob *job);
+
+int vp1902_npu_dfc_sauria_wait(Vp1902DfcAsyncJob *job,
+                               vp1902_service_fn service_cb,
+                               void *service_user,
+                               Vp1902PreprocStats *stats);
+
 int vp1902_npu_dfc_sauria_hwc_to_nchw_int8(const Vp1902NpuDmaPort *port,
                                            uint32_t rgb_src_bus_addr,
                                            uint32_t nchw_dst_bus_addr,

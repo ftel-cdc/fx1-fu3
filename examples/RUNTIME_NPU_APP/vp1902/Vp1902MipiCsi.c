@@ -338,11 +338,17 @@ bool vp1902_csi_check_alive(uint32_t window_ms, uint32_t *out_delta)
         return false;
     }
     const uint32_t f0 = mmio_rd(CSI_REG(FRAME_COUNT));
+    const uint32_t d0 = mmio_rd(CSI_REG(FRAME_DROP_COUNT));
+    const uint32_t a0 = mmio_rd(CSI_REG(LANE_ABORT_COUNT));
     delay_ms(window_ms ? window_ms : 180u);
     const uint32_t f1 = mmio_rd(CSI_REG(FRAME_COUNT));
+    const uint32_t d1 = mmio_rd(CSI_REG(FRAME_DROP_COUNT));
+    const uint32_t a1 = mmio_rd(CSI_REG(LANE_ABORT_COUNT));
     const uint32_t delta = f1 - f0;
+    const uint32_t drops = d1 - d0;
+    const uint32_t aborts = a1 - a0;
     if (out_delta) *out_delta = delta;
-    return delta > 0u;
+    return (delta > 0u) && (drops < delta) && (aborts == 0u);
 }
 
 int vp1902_csi_recover_phase1_ex(bool apply_board_taps)

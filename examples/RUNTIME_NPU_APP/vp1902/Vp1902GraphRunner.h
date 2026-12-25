@@ -136,6 +136,10 @@ public:
 
     void setComputeFnv(bool enable) { compute_fnv_ = enable; }
     bool computeFnv() const { return compute_fnv_; }
+    void setDfcBusyHook(void (*fn)(void *, uint32_t), void *user) {
+        dfc_busy_fn_ = fn;
+        dfc_busy_user_ = user;
+    }
 
 #ifndef FX1_VP1902
     /* Host-only simulation hook: map a virtual PL DDR4 bus window to host memory + step mock. */
@@ -185,6 +189,8 @@ private:
     bool npu_ready_ = false;
     bool opgen_ready_ = false;
     bool compute_fnv_ = false;
+    void (*dfc_busy_fn_)(void *, uint32_t) = nullptr;
+    void *dfc_busy_user_ = nullptr;
 };
 #endif
 

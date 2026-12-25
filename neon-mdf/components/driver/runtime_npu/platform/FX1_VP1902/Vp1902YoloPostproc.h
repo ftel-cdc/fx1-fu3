@@ -99,6 +99,7 @@ typedef enum {
 } Vp1902YoloCoordMode;
 
 typedef void (*vp1902_pp_service_fn)(void *user);
+typedef bool (*vp1902_pp_yield_fn)(void *user);
 
 typedef struct {
     uint32_t (*npu_read32)(void *user, uint32_t npu_offset);
@@ -109,6 +110,7 @@ typedef struct {
     uint8_t *(*bus_to_ptr)(void *user, uint32_t bus_addr);
     void *user;
     uint32_t poll_limit;
+    uint32_t gvu_read_cap; /* 0 or 64 -> Errata-1 64-B TDMA; >= 5184 (32768 on Q7) -> 1-shot DMA_1D in N1 */
 } Vp1902YoloPostprocPort;
 
 typedef struct {
@@ -194,6 +196,53 @@ uint32_t vp1902_yolo_postproc_q4_to_f32_bits(uint32_t q4);
  * stats_out->bbox_count Vp1902BBoxRecord entries to bufs->boxes_dst_bus_addr.
  * IMPORTANT: When NPU N1 runs, caller must reset runner LUT/HW shadow cache before next NPU graph run.
  * Returns 0 on success, negative on invalid config or NPU timeout. */
+/* Split-phase job state enabling CPU||NPU stream pipelining:
+ *   1. vp1902_yolo_postproc_begin(..., pack_for_async=true, &job) executes all NPU work
+ *      (N1 MAXPOOL + cls DMA + C1 scan + coalesced TDMA reg gather into upper 64 KiB BRAM).
+ *   2. Caller can immediately launch async NPU DFC preprocess for frame k+1 (zero BRAM touch).
+ *   3. vp1902_yolo_postproc_finish(&job, allow_dma_writeback=false, &st) runs 100% on CVA6
+ *      + DATA BRAM (C2 DFL + C3 NMS + C4 FP32 direct word write), touching ZERO NPU MMIO. */
+typedef struct {
+    const Vp1902YoloPostprocPort *port;
+    const Vp1902YoloPostprocConfig *cfg;
+    uint32_t boxes_dst_bus_addr;
+    uint32_t bram_work_bus;
+    uint32_t bram_work_avail;
+    uint32_t pack_bram_bus;
+    uint32_t poll_limit;
+    uint32_t K;
+    uint32_t dfl_done;
+    uint32_t q_lo;
+    uint32_t begin_cycles;
+    uint32_t finish_cycles;
+    bool     direct_hw;
+    bool     use_bram;
+    bool     reg_packed_in_bram;
+    bool     active;
+    Vp1902YoloPostprocStats st;
+} Vp1902YoloPostprocJob;
+
+int vp1902_yolo_postproc_begin(const Vp1902YoloPostprocPort *port,
+                               const Vp1902YoloPostprocConfig *cfg,
+                               const Vp1902YoloPostprocBuffers *bufs,
+                               bool pack_for_async,
+                               vp1902_pp_service_fn service_cb,
+                               void *service_user,
+                               Vp1902YoloPostprocJob *job);
+
+/* Resumable CPU finish phase (zero NPU MMIO when allow_dma_writeback=false):
+ * returns 1 if should_yield() triggered early (call again later to resume from job->dfl_done),
+ * 0 when completely finished (stats_out populated), or negative on error. */
+int vp1902_yolo_postproc_step(Vp1902YoloPostprocJob *job,
+                              bool allow_dma_writeback,
+                              vp1902_pp_yield_fn should_yield,
+                              void *yield_user,
+                              Vp1902YoloPostprocStats *stats_out);
+
+int vp1902_yolo_postproc_finish(Vp1902YoloPostprocJob *job,
+                                bool allow_dma_writeback,
+                                Vp1902YoloPostprocStats *stats_out);
+
 int vp1902_yolo_postproc_run(const Vp1902YoloPostprocPort *port,
                              const Vp1902YoloPostprocConfig *cfg,
                              const Vp1902YoloPostprocBuffers *bufs,
