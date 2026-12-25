@@ -379,3 +379,33 @@ Code chạy từ ISRAM/SYSRAM **chậm hơn** CPU cũ: các target khác chạy 
 Lịch sử: PDI 1210 (`Xmipi_Fisp_Fh264_Feth_1210`, Xilinx CSI-2 RX, ISP v1.07, H.264 190 MHz, không PLIC/timer) chạy
 hai example bare metal (RAW 2.8 frame/s, H.264 9.2 frame/s với CPU bận); chi tiết `docs/md/net/cam_dual_stream.md`
 (superproject).
+
+### 9.4 PDI `profile3_ddr4_2512`: Profile 1 + NPU NEO (2026-12-25)
+
+PDI `/home/shared/fx1_fpga/runs/profile3_ddr4_2512/m_fpt_fx1_camera_board_top.pdi` (fx1_v2_fpga `dev` `dfe678a`,
+`camera_bringup/PROFILE_3_DUAL.md`): Profile 1 với CPU hai nhân, thêm NPU NEO của Profile 2. Theo tài liệu của team FPGA, bản DDR4
+**không đạt timing** (`clk_sys` −1.467 ns) và chưa chạy trên board; `PROFILE3_DUAL_CACHE=boot` nên dùng target
+`FX1_FPGA_CAM_DDR` (bản `ddr`: `FX1_FPGA_CAM_DUAL`; probe in `cached_region`). **Phần dưới mới build và kiểm trên PC.**
+
+- NPU: CSR `0x08500000`–`0x0853FFFF`, ngắt PLIC nguồn 10 (`FX1_FPGA_IRQ_NPU`), DMA chỉ tới DDR4 (không tới SYSRAM). Trên PDI
+  Profile 1 vùng CSR này không có gì trả lời: truy cập gây trap.
+- DDR4 thêm (`FX1_FPGA_NPU_*`, `FX1_FPGA_RGB_*`): tensor vào `0xA4000000`, model `0xA5000000` (64 MiB), arena `0xA9000000`, vùng
+  làm việc `0xAA000000`, 4 slot RGB của ISP CH2 `0xAB000000`. Tất cả dưới `0xB0000000` (CPU không cache).
+- ISP CH0 + CH2 cùng lúc (`OUTPUT_ENABLE` 5): `fx1_isp_backend_t.ch2_stream`, `fx1_isp_ch2_done/frame/free()`;
+  `cam_isp` với `CONFIG_CAM_STREAM_RGB`: `cam_rgb_take()/cam_rgb_give()` giao frame RGB mới nhất. Bên dùng chậm chỉ làm ISP bỏ
+  frame RGB, không chặn CH0.
+- `components/neon_npu_yolo` (YOLOv8n, person/head) và `components/neon_overlay` (vẽ box vào I420).
+- Khởi động sensor/CSI hai pha (theo `examples/FX1_MIPI_ISP_UART`, "BOOT WARM CONTINUOUS"), dùng cho mọi example camera: reset
+  D-PHY số, stream với clock không liên tục để D-PHY xong T_INIT, rồi chuyển clock liên tục trong standby. Chưa chạy trên board.
+
+#### Nạp dữ liệu lớn (model) qua UART
+
+Loader tầng 2 có thêm lệnh đổi baud và nạp khối dữ liệu (CRC32 từng khối 4 KiB, khối hỏng được gửi lại). DDR giữ nội dung giữa
+các lần chạy ứng dụng (không giữ khi nạp lại PDI), nên lần sau loader so CRC32 và bỏ qua:
+
+```sh
+fx1_fpga_uart.py run app.elf --loader fx1_fpga_loader.elf --load-baud 1250000 --blob model.bin@0xA5000000
+```
+
+12 MB: ước ~100 s ở 1 250 000 Bd (115200 Bd: ~17 phút). Baud không chạy được thì công cụ tự quay về 115200. Test giao thức trên
+PC: `tools/fx1_fpga/tests/run_test.sh`.

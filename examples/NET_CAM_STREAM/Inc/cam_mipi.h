@@ -3,11 +3,15 @@
  * @brief   Camera examples (NET_CAM_STREAM, NET_CAM_H264): FOX (FTEL) CSI-2 receiver of the FX1 FPGA camera image
  *          Profile 1, live IMX274 stream into the ISP.
  * @details The live path of examples/FX1_MIPI_ISP_UART/src/mipi_link.c (feature/isp_fx1, hieudt101), without its
- *          test-pattern path (neon_csi/neon_phy drivers): direct register set-up as the resident firmware does it
- *          (interrupts and core off, AXI-Stream output, RAW10 unpacked to 16 bits, 4 lanes, 1920x1080, XPHY delay
- *          taps at the eye centres measured on this board), never a D-PHY reset; start; HS clock and four applied
- *          lanes as link confirmation once the sensor streams. The sensor itself is started by
+ *          test-pattern path (neon_csi/neon_phy drivers): direct register set-up (interrupts and core off, digital
+ *          D-PHY reset, AXI-Stream output, RAW10 unpacked to 16 bits, 4 lanes, 1920x1080, XPHY delay taps at the eye
+ *          centres measured on this board, core on); D-PHY initialization, HS clock and four applied lanes as link
+ *          confirmation once the sensor streams. The XPHY PLL and calibration and the core's soft reset (it needs the
+ *          byte clock) are never touched. The sensor itself is started by
  *          examples/FX1_MIPI_ISP_UART/src/imx274_init.c (Sony Mode 3 tables from the sensor XML).
+ *          Two phases (README of that example, "BOOT WARM CONTINUOUS"): the sensor first streams with a
+ *          non-continuous clock, whose LP-11 gaps complete the D-PHY's T_INIT after the reset; then it is switched to
+ *          the continuous clock in standby, with the receiver left running.
  *          Called by cam_isp.c only (its start-up and stop sequences).
  */
 #ifndef __CAM_MIPI_H__
@@ -38,15 +42,16 @@ typedef struct {
 /** @brief IP_VERSION register. */
 uint32_t cam_mipi_version(void);
 /**
- * @brief Set the receiver up for the live sensor stream (stopped).
+ * @brief Reset the D-PHY's digital part, set the receiver up for the live sensor stream and start it. Call it with
+ *        the sensor in standby.
  * @param[in] service Called while waiting for a reset in progress (may be NULL).
  * @return true, or false when a reset stayed in progress for 1 s.
  */
-bool cam_mipi_configure(void (*service)(void));
-/** @brief Enable the stream output and the core, clear the interrupt flags. */
-void cam_mipi_start(void);
+bool cam_mipi_start(void (*service)(void));
+/** @brief Clear the interrupt flags (between the two phases: the receiver keeps running). */
+void cam_mipi_clear(void);
 /**
- * @brief Wait until the HS clock runs and four lanes are applied (the sensor streams).
+ * @brief Wait until the D-PHY is initialized, the HS clock runs and four lanes are applied (the sensor streams).
  * @param[in] timeout_ms Longest wait.
  * @param[in] service Called between polls (may be NULL).
  * @return true when the link is up.

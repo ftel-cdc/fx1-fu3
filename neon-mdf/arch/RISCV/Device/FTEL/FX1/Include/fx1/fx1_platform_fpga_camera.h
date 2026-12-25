@@ -51,6 +51,7 @@
 #define FX1_FPGA_IRQ_CHACHA FX1_U32(7) /* ChaCha20                                      */
 #define FX1_FPGA_IRQ_ECDSA FX1_U32(8)  /* ECDSA P-256                                   */
 #define FX1_FPGA_IRQ_SHA FX1_U32(9)    /* SHA-256                                       */
+#define FX1_FPGA_IRQ_NPU FX1_U32(10)   /* NEO NPU control interrupt, Profile 3 only     */
 #undef FX1_FPGA_IRQ_MASK
 #define FX1_FPGA_IRQ_MASK                                                                                       \
     ((FX1_U32(1) << FX1_FPGA_IRQ_AES) | (FX1_U32(1) << FX1_FPGA_IRQ_ISP) | (FX1_U32(1) << FX1_FPGA_IRQ_H264) | \
@@ -74,6 +75,7 @@
  *   0x90000000  32 MiB  ISP frame buffers (I420, 4 MiB each)
  *   0xA0000000   1 MiB  Ethernet descriptor rings, buffers, RTP headers (.eth_dma)
  *   0xA1000000  16 MiB  AES DMA staging window (.aes_dma, PDIs from profile1_crypto_1712)
+ *   0xA4000000 144 MiB  NEO NPU and ISP CH2 RGB (Profile 3, FX1_FPGA_NPU_* and FX1_FPGA_RGB_*)
  *   0xB0000000 256 MiB  executable DDR4 (target FX1_FPGA_CAM_DDR, PDIs from profile1_crypto_1712) */
 #define FX1_FPGA_H264_REF_BASE FX1_U32(0x80000000)
 #define FX1_FPGA_H264_REF_SIZE FX1_U32(0x01000000)
@@ -83,6 +85,22 @@
 #define FX1_FPGA_FRAME_BUF_BASE FX1_U32(0x90000000)
 #undef FX1_FPGA_FRAME_BUF_SIZE
 #define FX1_FPGA_FRAME_BUF_SIZE FX1_U32(0x02000000)
+/* Profile 3 (PDI profile3_ddr4_2512, fx1_v2_fpga dfe678a camera_bringup/PROFILE_3_DUAL.md and fw/profile_3_map.h) is
+ * Profile 1 plus the NEO NPU of Profile 2: CSR at 0x08500000 (four 64 KiB windows; nothing answers there on
+ * Profile 1), PLIC source 10. The NPU's DMA is a master of the DDR4 multiplexer alone: it reaches no SYSRAM. Its
+ * buffers and the ISP's CH2 RGB slots lie below 0xB0000000, which no CPU of these images caches. */
+#define FX1_FPGA_NPU_CSR_BASE FX1_U32(0x08500000)
+#define FX1_FPGA_NPU_INPUT_BASE FX1_U32(0xA4000000) /* input tensor                                   */
+#define FX1_FPGA_NPU_INPUT_SIZE FX1_U32(0x01000000)
+#define FX1_FPGA_NPU_MODEL_BASE FX1_U32(0xA5000000) /* program and weights, loaded by the stage-2 loader */
+#define FX1_FPGA_NPU_MODEL_SIZE FX1_U32(0x04000000)
+#define FX1_FPGA_NPU_ARENA_BASE FX1_U32(0xA9000000) /* intermediate tensors                           */
+#define FX1_FPGA_NPU_ARENA_SIZE FX1_U32(0x01000000)
+#define FX1_FPGA_NPU_WORK_BASE FX1_U32(0xAA000000) /* stage, row stack, raw outputs, scratch          */
+#define FX1_FPGA_NPU_WORK_SIZE FX1_U32(0x01000000)
+#define FX1_FPGA_RGB_BUF_BASE FX1_U32(0xAB000000) /* ISP CH2: 4 slots of 8 MiB                        */
+#define FX1_FPGA_RGB_BUF_SIZE FX1_U32(0x02000000)
+#define FX1_FPGA_RGB_SLOT_BYTES FX1_U32(0x00800000)
 /* The MAC DMA of this image reaches only the DDR4 (not the SYSRAM): the
  * linker puts .eth_dma here (NOLOAD, never cleared). */
 #define FX1_FPGA_ETH_DMA_BASE FX1_U32(0xA0000000)

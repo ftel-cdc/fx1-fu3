@@ -4,8 +4,8 @@
  *          and 3A, CH0 planar I420 1920x1080 into a pool of DDR4 frame buffers, on the fx1_v2_fpga camera image
  *          Profile 1 (FX1_FPGA_CAM), FreeRTOS. NET_CAM_H264 builds this file from examples/NET_CAM_STREAM.
  * @details Start-up as examples/FX1_MIPI_ISP_UART (feature/isp_fx1, hieudt101, live path): IMX274 reset (XCLR) and
- *          Sony Mode 3 tables (imx274_init.c), FOX CSI-2 receiver (cam_mipi.c), sensor stream on, HS clock and
- *          four lanes confirmed. The ISP is taken over exactly as examples/FX1_ISP_FPGA_UART does: common soft
+ *          Sony Mode 3 tables (imx274_init.c), FOX CSI-2 receiver (cam_mipi.c), sensor streams first with the
+ *          non-continuous, then with the continuous clock, D-PHY, HS clock and four lanes confirmed each time. The ISP is taken over exactly as examples/FX1_ISP_FPGA_UART does: common soft
  *          reset with recovery, sticky errors cleared, then the neon_isp_session FX1 backend with the compiled IQ
  *          profile (BLC, WB, CCM, LSC 17x13, gamma, NR2D, EE, BPC, GTM, CNF, CSC from config/profile.csrw) and the
  *          native AEC/AWB loop (libisp_3a/libisp_iq, IMX274 tuning binaries, exposure/gain written over AXI IIC with
@@ -26,6 +26,9 @@
  *          Both serialize on one recursive mutex (priority inheritance: a poll waiting for the worker raises the
  *          worker to the poll's priority). The frame hand-off (cam_wait_frame, cam_take, cam_release) uses
  *          short critical sections only and never waits for the 3A worker.
+ *          With CONFIG_CAM_STREAM_RGB (FPGA camera Profile 3: an NPU next to the encoder) the ISP also writes CH2: packed
+ *          RGB888, at most 640x640, into four slots of the application (cam_config_t.rgb). The newest one is handed
+ *          out with cam_rgb_take()/cam_rgb_give(); a slow consumer only makes the ISP skip RGB frames, never CH0.
  */
 #ifndef __CAM_ISP_H__
 #define __CAM_ISP_H__
@@ -65,10 +68,26 @@ extern "C" {
 /** Shortest time between two polls: a poll reads tens of ISP registers (about 2 ms on this image). */
 #define CAM_POLL_MIN_MS 8U
 
+#if defined(CONFIG_CAM_STREAM_RGB)
+#define CAM_RGB_SLOTS 4U
+/** Bytes from one RGB row to the next (640 pixels). */
+#define CAM_RGB_STRIDE 1920U
+/** CH2 output: a window of the 1920x1080 picture (before the CH0 crop) scaled to one of the ISP's fixed sizes. */
+typedef struct {
+    uint16_t crop_x, crop_y, crop_width, crop_height; /**< window, even values */
+    uint8_t scale;                                    /**< CH2_RESIZER_CTRL.SCALE preset (16: 640x640, 8: 640x360) */
+    uint16_t out_width, out_height;                   /**< size of that preset */
+    uint32_t address[CAM_RGB_SLOTS];                  /**< first pixel of each slot, 16-byte aligned, uncached DDR4 */
+} cam_rgb_config_t;
+#endif
+
 /** Task settings of cam_open(). */
 typedef struct {
     uint32_t isp_priority; /**< "cam_isp": above every streaming task (it only polls, a few ms per frame) */
     uint32_t aaa_priority; /**< "cam_3a": at or below the streaming tasks */
+#if defined(CONFIG_CAM_STREAM_RGB)
+    const cam_rgb_config_t *rgb; /**< CH2 beside CH0, NULL: CH0 only */
+#endif
 } cam_config_t;
 
 /** cam_open() results. */
@@ -117,6 +136,11 @@ typedef struct {
     uint32_t link_restarts;       /**< start-ups repeated because the receiver dropped every frame */
     uint32_t lsc_sel_at_takeover; /**< LSC_PROFILE_SEL left by the previous owner */
     uint32_t selected;            /**< statistics frames selected for AEC/AWB */
+#if defined(CONFIG_CAM_STREAM_RGB)
+    uint32_t rgb_frames; /**< CH2 frames seen complete */
+    uint32_t rgb_taken;  /**< handed to the application */
+    uint32_t rgb_skips;  /**< frames the ISP wrote without CH2 (no free slot; hardware counter) */
+#endif
 } cam_stats_t;
 
 /**
@@ -142,6 +166,19 @@ void cam_close(void);
 int cam_wait_frame(uint32_t timeout_ms, uint32_t *slot, uint32_t *base);
 /** @brief Give a taken frame buffer back (it becomes a spare for the ISP). Any task. */
 void cam_release(uint32_t slot);
+#if defined(CONFIG_CAM_STREAM_RGB)
+/**
+ * @brief Take the newest complete RGB frame not handed out yet (does not wait); it stays with the caller until
+ *        cam_rgb_give().
+ * @param[out] slot Slot number, the index into cam_rgb_config_t.address.
+ * @param[out] frame ISP frame number (counts the camera's frames).
+ * @return 1 when a frame was taken, 0 otherwise.
+ * @note One consumer task, one frame at a time.
+ */
+int cam_rgb_take(uint32_t *slot, uint32_t *frame);
+/** @brief Give a taken RGB slot back to the ISP. */
+void cam_rgb_give(uint32_t slot);
+#endif
 /** @brief Print the ISP state registers and the backend observation on the console (diagnostics). */
 void cam_dump(void);
 /** @brief Read the counters (any task, not atomic as a whole). */

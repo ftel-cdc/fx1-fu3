@@ -251,6 +251,7 @@ extern "C" uint32_t vp1902_fnv1a32(const void *data, uint32_t bytes)
 void Vp1902GraphRunner::reset()
 {
     memset(&plan_, 0, sizeof(plan_));
+    program_copy_ = nullptr;
     bitstream_id_ = 0u;
     dfc_words_ = 0u;
     npu_ready_ = false;
@@ -441,9 +442,21 @@ bool Vp1902GraphRunner::initNpu()
 #endif
 }
 
+int Vp1902GraphRunner::validateAndPlan(const Vp1902MemoryRegions &regions, uint32_t *program_copy,
+                                       uint32_t program_copy_words)
+{
+    const int rc = validateAndPlan(regions);
+    if (rc == 0 && program_copy && plan_.prog_bytes <= program_copy_words * 4u) {
+        memcpy(program_copy, busToConstPtr(plan_.pkg_base + plan_.prog_offset), plan_.prog_bytes);
+        program_copy_ = program_copy;
+    }
+    return rc;
+}
+
 int Vp1902GraphRunner::validateAndPlan(const Vp1902MemoryRegions &regions)
 {
     memset(&plan_, 0, sizeof(plan_));
+    program_copy_ = nullptr;
     if (regions.model_size < sizeof(Vp1902PkgHeader) ||
         regions.arena_size == 0u || regions.npu_work_size == 0u || regions.out_size == 0u) {
         return -1;
@@ -507,8 +520,9 @@ int Vp1902GraphRunner::validateAndPlan(const Vp1902MemoryRegions &regions)
         return -11;
     }
 
-    /* 4. OUT 4-slot FIFO ring (0xD2000000..0xD3FFFFFF, 4 x 8 MiB slots). */
-    if (regions.out_size < 0x02000000u) {
+    /* 4. OUT: reg at +0x40 and cls at +0x83440 of the first ring slot (the ring checks its own size); callers that
+     *    pass output_bases_override to runToOutputs() need no more than this either. */
+    if (regions.out_size < 0x00083440u + 16800u) {
         memset(&plan_, 0, sizeof(plan_));
         return -12;
     }
@@ -596,7 +610,8 @@ int Vp1902GraphRunner::runToOutputs(uint32_t input_nchw_bus_addr,
     if (num_ovr > 0u) {
         memcpy(local_overrides, ddr_overrides, num_ovr * sizeof(Vp1902StepOverride));
     }
-    const uint32_t *prog_words = reinterpret_cast<const uint32_t *>(pkg + hdr->prog_offset);
+    const uint32_t *prog_words = program_copy_ ? program_copy_
+                                               : reinterpret_cast<const uint32_t *>(pkg + hdr->prog_offset);
 
     StepHookCtx hook_ctx{};
     hook_ctx.plan = &plan_;

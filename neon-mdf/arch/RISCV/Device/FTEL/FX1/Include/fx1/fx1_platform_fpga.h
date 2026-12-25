@@ -113,6 +113,12 @@
 #define FX1_UART_16550_LSR_DR FX1_U32(0x01)
 #define FX1_UART_16550_LSR_THRE FX1_U32(0x20)
 #define FX1_UART_16550_LSR_TEMT FX1_U32(0x40)
+/* Baud rate: divisor latch (LCR bit 7) over THR (low byte) and IER (high byte), 100 MHz / 16 / divisor. */
+#define FX1_UART_16550_DLM_OFF FX1_U32(0x04)
+#define FX1_UART_16550_LCR_OFF FX1_U32(0x0C)
+#define FX1_UART_16550_LCR_DLAB FX1_U32(0x80)
+#define FX1_UART_16550_LCR_8N1 FX1_U32(0x03)
+#define FX1_FPGA_UART_MONITOR_DIVISOR FX1_U32(54) /* 115200 Bd, the resident firmware's setting */
 
 /* FTEL Ethernet MAC CSR (64 KiB aperture of a 1 MiB CFGBUS slot). */
 #undef FX1_ETH_CSR_BASE

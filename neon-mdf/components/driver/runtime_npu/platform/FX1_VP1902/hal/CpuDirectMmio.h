@@ -50,11 +50,35 @@ static inline void cd_wr32(uint32_t off, uint32_t val, CdMmioStats *st) {
   if (st) ++st->reg_writes;
 }
 
+/* Under an RTOS (NEON_NPU_RTOS_WAIT, components/neon_npu_yolo): a wait polls CD_POLL_BURST times, then sleeps a tick
+ * between two reads; DFC jobs can end with the NEO control interrupt. Without the macro: busy polling, no interrupt. */
+#ifdef NEON_NPU_RTOS_WAIT
+#ifdef __cplusplus
+extern "C" {
+#endif
+void neon_npu_poll_wait(void);
+uint32_t neon_npu_dfc_arm(void);
+void neon_npu_dfc_wait(void);
+#ifdef __cplusplus
+}
+#endif
+#define CD_POLL_BURST 256u
+#define CD_POLL_SLEEPS 5000u
+#endif
+
 static inline int cd_poll(uint32_t off, uint32_t mask, uint32_t val, CdMmioStats *st) {
+#ifdef NEON_NPU_RTOS_WAIT
+  for (uint32_t k = 0; k < CD_POLL_BURST + CD_POLL_SLEEPS; ++k) {
+    if (st) ++st->polls;
+    if ((fx1_npu_mmio_read32(off) & mask) == val) return 0;
+    if (k >= CD_POLL_BURST) neon_npu_poll_wait();
+  }
+#else
   for (uint32_t k = 0; k < CD_POLL_LIMIT; ++k) {
     if (st) ++st->polls;
     if ((fx1_npu_mmio_read32(off) & mask) == val) return 0;
   }
+#endif
   return -1;
 }
 

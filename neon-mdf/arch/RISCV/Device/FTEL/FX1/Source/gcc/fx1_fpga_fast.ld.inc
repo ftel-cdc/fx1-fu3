@@ -44,8 +44,19 @@
     *libneon_mdf_mbedtls.a:rsa.c.obj(.text .text.*)
 #endif
 
+/* The CSI-2 receiver set-up runs once: it fills the rest of the ISRAM only where all code must fit the 200 KiB window
+ * (examples/NET_CAM_WEBRTC on FX1_FPGA_CAM_SYSRAM uses it to the last 100 bytes); with code in the DDR4 it is cold. */
+#if defined(FX1_FPGA_IMAGE_DDR)
+#define FX1_FPGA_CAM_MIPI_FILE
+#define FX1_FPGA_CAM_MIPI_TEXT
+#else
+#define FX1_FPGA_CAM_MIPI_FILE *cam_mipi.c.obj
+#define FX1_FPGA_CAM_MIPI_TEXT *cam_mipi.c.obj(.text .text.*)
+#endif
+
 #if defined(FX1_FPGA_PROFILE_CAMERA)
 #define FX1_FPGA_FAST_CAMERA_FILES                                             \
+    FX1_FPGA_CAM_MIPI_FILE                                                     \
     *libneon_mdf_driver.a:neon_eth.c.obj                                       \
     *libneon_mdf_driver.a:fx1_eth.c.obj                                        \
     *libneon_mdf_driver.a:eth_drv.c.obj                                        \
@@ -55,6 +66,7 @@
     *fx1_isp_irq.c.obj                                                         \
     *libisp_3a.a:*
 #define FX1_FPGA_FAST_CAMERA_TEXT                                              \
+    FX1_FPGA_CAM_MIPI_TEXT                                                     \
     *libneon_mdf_driver.a:neon_eth.c.obj(.text .text.*)                        \
     *libneon_mdf_driver.a:fx1_eth.c.obj(.text .text.*)                         \
     *libneon_mdf_driver.a:eth_drv.c.obj(.text .text.*)                         \
@@ -75,10 +87,15 @@
  * ECDHE arithmetic bignum/ECP stays in .fast or, with FX1_FPGA_FAST_TLS_PK_IN_WINDOW, in the window), the
  * TCP of lwIP (WHIP signaling, MQTT/HTTPS handshakes; UDP media and the tcpip thread stay warm), ICE/STUN/SDP/HTTP and
  * the data channels' SCTP of libpeer (its agent stays warm: agent_send() carries every RTP packet), the MQTT client and
- * JSON (a few messages per second), SNTP, an application's cloud protocol core (fcam_core.c), and the camera ISP SDK's one-time
- * profile loading. Patterns that match nothing cost nothing.
+ * JSON (a few messages per second), SNTP, an application's cloud protocol core (fcam_core.c), the camera ISP SDK's one-time
+ * profile loading, and of the NPU detector (neon_npu_yolo) the self-tests and the few calls per picture around the graph
+ * interpreter, which stays warm. Patterns that match nothing cost nothing.
  */
 #define FX1_FPGA_DDR_COLD_FILES                                                \
+    *libneon_mdf_npu_yolo.a:neon_npu_yolo.cpp.obj                              \
+    *libneon_mdf_npu_yolo.a:Vp1902Preprocess.c.obj                             \
+    *libneon_mdf_npu_yolo.a:PostProcYolov8.cpp.obj                             \
+    *libneon_mdf_npu_yolo.a:Vp1902GraphRunner.cpp.obj                          \
     *libneon_mdf_mbedtls.a:asn1*.c.obj                                         \
     *libneon_mdf_mbedtls.a:base64.c.obj                                        \
     *libneon_mdf_mbedtls.a:ecdh.c.obj                                          \
@@ -118,8 +135,13 @@
     *fcam_core.c.obj                                                           \
     *libisp_sdk.a:isp_bin.c.obj                                                \
     *fx1_isp_iq_loader.c.obj                                                   \
+    *cam_mipi.c.obj                                                            \
     *imx274_init.c.obj
 #define FX1_FPGA_DDR_COLD_TEXT                                                 \
+    *libneon_mdf_npu_yolo.a:neon_npu_yolo.cpp.obj(.text .text.*)               \
+    *libneon_mdf_npu_yolo.a:Vp1902Preprocess.c.obj(.text .text.*)              \
+    *libneon_mdf_npu_yolo.a:PostProcYolov8.cpp.obj(.text .text.*)              \
+    *libneon_mdf_npu_yolo.a:Vp1902GraphRunner.cpp.obj(.text .text.*)           \
     *libneon_mdf_mbedtls.a:asn1*.c.obj(.text .text.*)                          \
     *libneon_mdf_mbedtls.a:base64.c.obj(.text .text.*)                         \
     *libneon_mdf_mbedtls.a:ecdh.c.obj(.text .text.*)                           \
@@ -159,6 +181,7 @@
     *fcam_core.c.obj(.text .text.*)                                            \
     *libisp_sdk.a:isp_bin.c.obj(.text .text.*)                                 \
     *fx1_isp_iq_loader.c.obj(.text .text.*)                                    \
+    *cam_mipi.c.obj(.text .text.*)                                             \
     *imx274_init.c.obj(.text .text.*)
 
 #define FX1_FPGA_FAST_FILES                                                    \

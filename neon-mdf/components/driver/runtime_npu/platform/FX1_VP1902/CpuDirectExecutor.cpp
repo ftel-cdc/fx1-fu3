@@ -622,11 +622,17 @@ int CpuDirectExecutor::dfcStart() {
   cd_wr32(CD_DFC + 0x08u, 0x0u, &stats_);
   cd_wr32(CD_DFC + 0x00u, 0x2u, &stats_);
   cd_wr32(CD_DFC + 0x0Cu, 0x1u, &stats_);
+#ifdef NEON_NPU_RTOS_WAIT
+  if (neon_npu_dfc_arm()) cd_wr32(CD_DFC + 0x08u, 0x1u, &stats_);
+#endif
   cd_wr32(CD_DFC + 0x00u, 0x1u, &stats_);
   return 0;
 }
 
 int CpuDirectExecutor::dfcWait() {
+#ifdef NEON_NPU_RTOS_WAIT
+  neon_npu_dfc_wait();
+#endif
   const int rc = cd_poll(CD_DFC + 0x00u, 0x2u, 0x2u, &stats_);
   cd_wr32(CD_DFC + 0x00u, 0x2u, &stats_);
   cd_wr32(CD_DFC + 0x0Cu, 0x1u, &stats_);

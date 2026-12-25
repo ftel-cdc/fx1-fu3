@@ -106,6 +106,17 @@ static neon_camera_result_t begin(void *device, const neon_isp_session_config_t 
         return NEON_CAMERA_UNSUPPORTED; /* No MMIO mutation before this return. */
     if(use_rgb && ((!use_ch1 && !ch2_only) || width!=1920u || height!=1080u))
         return NEON_CAMERA_UNSUPPORTED;
+    const fx1_isp_ch2_stream_t *s2 = &b->ch2_stream;
+    if (s2->enabled) {
+        if (use_rgb || use_ch1 || !s2->crop_width || !s2->crop_height ||
+            ((s2->crop_x | s2->crop_y | s2->crop_width | s2->crop_height) & 1u) ||
+            (uint32_t)s2->crop_x + s2->crop_width > width || (uint32_t)s2->crop_y + s2->crop_height > height ||
+            s2->out_width > s2->crop_width || s2->out_height > s2->crop_height ||
+            s2->out_width > FX1_ISP_CH2_RGB_WIDTH || s2->out_height > FX1_ISP_CH2_RGB_HEIGHT)
+            return NEON_CAMERA_UNSUPPORTED;
+        for (unsigned i = 0; i < FX1_ISP_CH2_RGB_SLOT_COUNT; ++i)
+            if (!s2->address[i] || (s2->address[i] & 15u)) return NEON_CAMERA_UNSUPPORTED;
+    }
     const uint64_t rgb_pool_end = (uint64_t)b->ch2_rgb_base +
         (uint64_t)b->ch2_rgb_slot_stride * FX1_ISP_CH2_RGB_SLOT_COUNT;
     if (use_rgb && ((b->ch2_rgb_base & 15u) != 0u ||
@@ -128,7 +139,7 @@ static neon_camera_result_t begin(void *device, const neon_isp_session_config_t 
      * for explicit stop/recovery; never blanket-reset someone else's results. */
     if (!idle(b) || !stats_empty(b) || rd(b, R(ODMA_BUF_DONE)) || rd(b, R(ODMA_BUF_FREE)) ||
         (use_ch1 && rd(b,R(CH1_ODMA_BUF_FREE))) ||
-        (use_rgb && rd(b,R(CH2_ODMA_BUF_FREE))) ||
+        ((use_rgb || s2->enabled) && rd(b,R(CH2_ODMA_BUF_FREE))) ||
         rd(b, R(CH1_ODMA_BUF_DONE)) || rd(b, R(CH2_ODMA_BUF_DONE)) ||
         rd(b, R(DMA_CTRL)) & (M(DMA_CTRL_IDMA_EN) | M(DMA_CTRL_ODMA_EN))) return NEON_CAMERA_HW_ERROR;
     b->ch1_only = use_ch1;
@@ -266,11 +277,23 @@ static neon_camera_result_t progress_setup(fx1_isp_backend_t *b)
                 wr(b, R(CH2_ODMA_Y_ADDR_L0) + 16u * i, rgb_slot_address(b,i));
                 wr(b, R(CH2_ODMA_Y_ADDR_H0) + 16u * i, 0);
             }
+        } else if (b->ch2_stream.enabled) {
+            const fx1_isp_ch2_stream_t *s = &b->ch2_stream;
+            wr(b, R(CH2_CROP_ORIGIN), ((uint32_t)s->crop_y << 16) | s->crop_x);
+            wr(b, R(CH2_CROP_SIZE), ((uint32_t)s->crop_height << 16) | s->crop_width);
+            wr(b, R(CH2_CROP_CTRL), 1u);
+            wr(b, R(CH2_RESIZER_CTRL), ((uint32_t)s->scale << 3) | 5u);
+            wr(b, R(CH2_ODMA_Y_STRIDE), FX1_ISP_CH2_RGB_STRIDE);
+            for (unsigned i = 0; i < FX1_ISP_CH2_RGB_SLOT_COUNT; ++i) {
+                wr(b, R(CH2_ODMA_Y_ADDR_L0) + 16u * i, s->address[i]);
+                wr(b, R(CH2_ODMA_Y_ADDR_H0) + 16u * i, 0);
+            }
         } else if (b->ch1_only) {
             wr(b, R(CH2_CROP_CTRL), 0); wr(b, R(CH2_CROP_ORIGIN), 0); wr(b, R(CH2_CROP_SIZE), 0);
             wr(b, R(CH2_RESIZER_CTRL), 0);
         }
-        wr(b, R(OUTPUT_ENABLE), b->ch2_only ? 4u : (b->ch1_only ? (b->ch2_rgb ? 6u : 2u) : 1u));
+        wr(b, R(OUTPUT_ENABLE), b->ch2_only ? 4u : (b->ch1_only ? (b->ch2_rgb ? 6u : 2u) :
+            (b->ch2_stream.enabled ? 5u : 1u)));
         if (b->config.source == NEON_ISP_SOURCE_DDR) wr(b, R(IDMA_STRIDE), b->config.raw_stride);
         if (!b->ch2_only) {
             wr(b, O(ODMA_Y_STRIDE), b->config.y_stride); wr(b, O(ODMA_UV_STRIDE), b->config.uv_stride);
@@ -402,7 +425,7 @@ static void snapshot(fx1_isp_backend_t *b, fx1_isp_irq_bits_t irq)
     e->lsc_error = b->lsc_error; e->ee_status = b->ee_status;
     e->stream_error = b->stream_error; e->stream_error_seen = b->stream_error_seen; e->stream_drops = b->stream_drops;
     /* Read only in the modes that can count (CH0-only streams pay no extra CSR read). */
-    e->ch2_drops = b->ch2_rgb ? rd(b, FX1_ISP_CH2_DROP_COUNT_OFFSET) : 0u;
+    e->ch2_drops = b->ch2_rgb || b->ch2_stream.enabled ? rd(b, FX1_ISP_CH2_DROP_COUNT_OFFSET) : 0u;
     e->ch1_no_buf_drops = b->ch1_only ? rd(b, FX1_ISP_CH1_NO_BUF_DROP_COUNT_OFFSET) : 0u;
     e->valid |= NEON_ISP_DIAG_AUX;
 }
@@ -459,18 +482,23 @@ static neon_camera_result_t poll(void *device, neon_isp_session_observation_t *o
                 b->faulted=true;o->flags|=NEON_ISP_OBS_FAULT;return NEON_CAMERA_OK;
             }
         }
-        if(b->ch2_rgb) {
+        if(b->ch2_rgb || b->ch2_stream.enabled) {
             uint32_t rgb=rd(b,R(CH2_GEOMETRY_STATUS));
             if(rgb&M(CH2_GEOMETRY_STATUS_ERROR)) {
                 b->faulted=true;o->flags|=NEON_ISP_OBS_FAULT;return NEON_CAMERA_OK;
             }
             if((rgb&(M(CH2_GEOMETRY_STATUS_VALID)|M(CH2_GEOMETRY_STATUS_BUSY)))!=M(CH2_GEOMETRY_STATUS_VALID) ||
                (rd(b,R(CH2_RESIZER_STATUS))&M(CH2_RESIZER_STATUS_BUSY)))return NEON_CAMERA_PENDING;
-            if(rd(b,R(CH2_RESIZER_OUT_W))!=640u || rd(b,R(CH2_RESIZER_OUT_H))!=640u) {
+            if(rd(b,R(CH2_RESIZER_OUT_W))!=(b->ch2_stream.enabled ? b->ch2_stream.out_width : 640u) ||
+               rd(b,R(CH2_RESIZER_OUT_H))!=(b->ch2_stream.enabled ? b->ch2_stream.out_height : 640u)) {
                 b->faulted=true;o->flags|=NEON_ISP_OBS_FAULT;return NEON_CAMERA_OK;
             }
-            for(unsigned i=0;i<FX1_ISP_CH2_RGB_SLOT_COUNT;++i)
-                b->port.prepare(b->port.io.user,rgb_slot_address(b,i),FX1_ISP_CH2_RGB_SLOT_BYTES,true);
+            for(unsigned i=0;i<FX1_ISP_CH2_RGB_SLOT_COUNT;++i) {
+                if(b->ch2_stream.enabled)
+                    b->port.prepare(b->port.io.user,b->ch2_stream.address[i],
+                                    b->ch2_stream.out_height*FX1_ISP_CH2_RGB_STRIDE,true);
+                else b->port.prepare(b->port.io.user,rgb_slot_address(b,i),FX1_ISP_CH2_RGB_SLOT_BYTES,true);
+            }
         }
         if (!b->ch2_only) {
             for(unsigned i=0;i<4;++i) {
@@ -481,7 +509,7 @@ static neon_camera_result_t poll(void *device, neon_isp_session_observation_t *o
         }
         barrier(b);
         if (!b->ch2_only) wr(b,O(ODMA_BUF_FREE),15u);
-        if(b->ch2_rgb)wr(b,R(CH2_ODMA_BUF_FREE),15u);
+        if(b->ch2_rgb || b->ch2_stream.enabled)wr(b,R(CH2_ODMA_BUF_FREE),15u);
         barrier(b);b->outputs_armed=true;
         if(b->config.source==NEON_ISP_SOURCE_STREAM) {
             wr(b,R(DMA_CTRL),(63u<<8)|(b->vp_direct_ingress ? 0u : M(DMA_CTRL_IDMA_EN))|M(DMA_CTRL_ODMA_EN));barrier(b);
@@ -726,6 +754,16 @@ neon_camera_result_t fx1_isp_backend_init(fx1_isp_backend_t *b, const fx1_isp_ba
         .ch2_rgb_base = FX1_ISP_CH2_RGB_BASE,
         .ch2_rgb_slot_stride = FX1_ISP_CH2_RGB_SLOT_STRIDE};
     return NEON_CAMERA_OK;
+}
+uint32_t fx1_isp_ch2_done(fx1_isp_backend_t *b)
+{ return b->ch2_stream.enabled && b->outputs_armed ? rd(b, R(CH2_ODMA_BUF_DONE)) & 15u : 0u; }
+uint32_t fx1_isp_ch2_frame(fx1_isp_backend_t *b, unsigned slot)
+{ return rd(b, R(TUNE_CH2_BUF0_FRAME) + 4u * slot); }
+void fx1_isp_ch2_free(fx1_isp_backend_t *b, uint32_t slots)
+{
+    if (!(slots &= 15u) || b->stopping || b->faulted || !b->outputs_armed) return;
+    wr(b, R(CH2_ODMA_BUF_DONE), slots); barrier(b);
+    wr(b, R(CH2_ODMA_BUF_FREE), slots); barrier(b);
 }
 neon_camera_result_t fx1_isp_backend_read_stats_selected(fx1_isp_backend_t *b,unsigned engine,
     neon_isp_stats_sample_t *sample,fx1_isp_stats_select_fn select,void *user)

@@ -18,6 +18,9 @@ executes and calls the image, which returns to the monitor itself.
   fx1_fpga_uart.py run app.elf.bin                       # flat binary for the window
   fx1_fpga_uart.py run app.elf --log out.log             # ELF: the window decides the path
   fx1_fpga_uart.py run app.elf --loader fx1_fpga_loader.elf   # image beyond the window
+  fx1_fpga_uart.py run app.elf --loader fx1_fpga_loader.elf --load-baud 1250000 --blob model.bin@0xA5000000
+                                                         # data for the application (an NPU model), first and
+                                                         # only when the DDR4 does not hold it yet
   fx1_fpga_uart.py run app.elf --stop-after-s 300        # streaming app: key after 300 s, wait for the exit
   fx1_fpga_uart.py run app.elf --detach-s 20             # streaming app: show 20 s, leave it running
   fx1_fpga_uart.py stop                                  # stop a running streaming app (one key)
@@ -50,6 +53,11 @@ PASS_VERDICT = 0x5555
 TIME_REQUEST = b'FX1 TIME?'  # application asks for the time of day (answered with T<UNIX seconds>)
 LOADER_MAGIC = b'FX1L'
 LOADER_CHUNK_BYTES = 1024
+LOADER_MAGIC_SPEED = b'FX1S'
+LOADER_MAGIC_BLOB = b'FX1B'
+LOADER_BLOB_BLOCK_BYTES = 4096
+UART_CLOCK_HZ = 100_000_000
+MONITOR_BAUD = 115200
 
 
 def crc16_xmodem(data):
@@ -233,12 +241,97 @@ def monitor_load_and_start(console, image, what):
     return 0
 
 
-def loader_send(console, address, image, entry):
+def load_blobs(blobs):
+    """[(path, address, bytes)] of the --blob FILE@ADDRESS arguments."""
+    loaded = []
+    for text in blobs:
+        path, separator, address = text.rpartition('@')
+        if not separator:
+            raise ValueError(f'--blob {text}: FILE@ADDRESS wanted')
+        loaded.append((path, int(address, 0), pathlib.Path(path).read_bytes()))
+    return loaded
+
+
+def loader_speed(console, baud):
+    """Move the loader and the port to `baud` ("FX1S"); stays at the monitor's rate when that does not work."""
+    divisor = max(1, round(UART_CLOCK_HZ / 16 / baud))
+    actual = round(UART_CLOCK_HZ / 16 / divisor)
+    console.port.write(LOADER_MAGIC_SPEED + struct.pack('<I', divisor))
+    console.port.flush()
+    if b'OK\r\n' not in console.read(3.0, ('OK\r\n', 'ERR')):
+        return False
+    console.port.baudrate = actual
+    echo, console.echo = console.echo, False  # noise at a rate that does not work
+    works = b'FX1 LOADER READY' in console.read(1.5, 'FX1 LOADER READY')
+    console.echo = echo
+    if works:
+        print(f'[fx1_fpga] loader at {actual} Bd')
+        return True
+    console.port.baudrate = MONITOR_BAUD  # the loader returns by itself after 3 s
+    console.port.reset_input_buffer()
+    console.read(5.0, 'FX1 LOADER READY')
+    print(f'[fx1_fpga] {actual} Bd does not work on this link, staying at {MONITOR_BAUD}', file=sys.stderr)
+    return False
+
+
+def loader_send_blob(console, path, address, data):
+    """Data into the DDR4 or SYSRAM ("FX1B"), skipped when it is already there. 0 or an exit status."""
+    console.port.write(LOADER_MAGIC_BLOB + struct.pack('<III', address, len(data), zlib.crc32(data) & 0xFFFFFFFF))
+    console.port.flush()
+    answer = console.read(90.0, ('HAVE\r\n', 'SEND\r\n', 'ERR'))  # the loader reads the whole range first
+    if b'HAVE\r\n' in answer:
+        print(f'[fx1_fpga] {path}: already at 0x{address:08x} ({len(data)} bytes)')
+        return 0
+    if b'SEND\r\n' not in answer:
+        print(f'[fx1_fpga] loader refused {path} at 0x{address:08x}+{len(data)}', file=sys.stderr)
+        return 3
+    started = time.monotonic()
+    echo, console.echo = console.echo, False
+    offset = retries = 0
+    while offset < len(data):
+        block = data[offset:offset + LOADER_BLOB_BLOCK_BYTES]
+        console.port.write(block + struct.pack('<I', zlib.crc32(block) & 0xFFFFFFFF))
+        console.port.flush()
+        reply = console._wait_byte(10.0, (ord('.'), ord('!'), ord('E')))
+        if reply == ord('.'):
+            offset += len(block)
+            if offset % (1024 * 1024) == 0:
+                print(f'[fx1_fpga] {path}: {offset // 1024 // 1024} of {len(data) / 1024 / 1024:.1f} MiB, '
+                      f'{time.monotonic() - started:.0f} s', flush=True)
+        elif reply == ord('!'):
+            retries += 1
+        else:
+            console.echo = echo
+            print(f'\n[fx1_fpga] {path}: no acknowledgement after byte {offset}', file=sys.stderr)
+            return 3
+    console.echo = echo
+    elapsed = time.monotonic() - started
+    if b'CRC OK\r\n' not in console.read(90.0, ('CRC OK\r\n', 'ERR')):
+        return 3
+    print(f'[fx1_fpga] {path}: {len(data)} bytes at 0x{address:08x} in {elapsed:.1f} s '
+          f'({len(data) / max(elapsed, 0.001) / 1024:.0f} KiB/s, {retries} blocks repeated)')
+    return 0
+
+
+def loader_send(console, address, image, entry, blobs=(), baud=MONITOR_BAUD):
     """Stage-2 loader protocol (fx1_fpga_loader.c); 0 when the loader starts the image."""
     if b'FX1 LOADER READY' not in console.read(5.0, 'FX1 LOADER READY'):
         print('[fx1_fpga] the stage-2 loader did not start', file=sys.stderr)
         return 3
     console.read(0.2)
+    try:
+        if baud != MONITOR_BAUD:
+            loader_speed(console, baud)
+        for path, blob_address, data in blobs:
+            status = loader_send_blob(console, path, blob_address, data)
+            if status:
+                return status
+        return loader_send_image(console, address, image, entry)
+    finally:
+        console.port.baudrate = MONITOR_BAUD  # the loader goes back before it leaves
+
+
+def loader_send_image(console, address, image, entry):
     crc = zlib.crc32(image) & 0xFFFFFFFF
     console.port.write(LOADER_MAGIC + struct.pack('<IIII', address, len(image), entry, crc))
     answer = console.read(3.0, ('OK\r\n', 'ERR'))
@@ -259,7 +352,7 @@ def loader_send(console, address, image, entry):
     elapsed = time.monotonic() - started
     print(f'[fx1_fpga] loader: {len(image)} bytes at 0x{address:08x} in {elapsed:.1f} s '
           f'({len(image) / max(elapsed, 0.001) / 1024:.1f} KiB/s), CRC32 0x{crc:08x}')
-    answer = console.read(5.0, ('GO ', 'ERR'))
+    answer = console.read(5.0, (f'GO {entry:08x}\r\n', 'ERR'))
     if b'GO ' not in answer:
         console.read(1.0, 'eth> ')
         return 1
@@ -269,10 +362,11 @@ def loader_send(console, address, image, entry):
 def run(console, args):
     try:
         address, image, entry = load_image(args.image)
+        blobs = load_blobs(args.blob)
     except (OSError, ValueError) as error:
         print(f'[fx1_fpga] {error}', file=sys.stderr)
         return 3
-    if in_monitor_window(address, image, entry):
+    if in_monitor_window(address, image, entry) and not blobs:
         status = monitor_load_and_start(console, image, 'image')
     else:
         if not args.loader:
@@ -285,7 +379,7 @@ def run(console, args):
             return 3
         status = monitor_load_and_start(console, loader, 'loader')
         if status == 0:
-            status = loader_send(console, address, image, entry)
+            status = loader_send(console, address, image, entry, blobs, args.load_baud)
     if status:
         return status
     if args.detach_s:
@@ -349,6 +443,12 @@ def main():
     run_parser.add_argument('image')
     run_parser.add_argument('--loader', help='stage-2 loader (fx1_fpga_loader.elf) for an image outside the '
                                              'monitor window')
+    run_parser.add_argument('--blob', action='append', default=[], metavar='FILE@ADDRESS',
+                            help='data to load before the image through the stage-2 loader, skipped when the memory '
+                                 'already holds it (repeatable)')
+    run_parser.add_argument('--load-baud', type=int, default=MONITOR_BAUD,
+                            help='baud rate of the stage-2 loader while it receives (default %(default)s; '
+                                 '100 MHz / 16 / n: 1250000, 781250, ...); applications keep 115200')
     run_parser.add_argument('--until', default='FX1 APP EXIT', help='stop capturing at this text')
     run_parser.add_argument('--timeout-s', type=float, default=600.0)
     run_parser.add_argument('--stop-after-s', type=float, default=0.0,

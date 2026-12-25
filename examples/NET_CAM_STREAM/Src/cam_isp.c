@@ -58,6 +58,14 @@ _Static_assert(CAM_BUFFERS <= 32U, "spare mask");
 #define CAM_TASK_ISP 1U
 #define CAM_TASK_3A 2U
 
+/* The hot path (poll, hand-off, 3A) shares 48 KiB of ISRAM with other code: where the image has a tier for rarely
+ * executed code (DDR4, FX1_FPGA_CAM_DDR), start-up, shut-down and diagnostics go there. */
+#if defined(FX1_FPGA_IMAGE_DDR)
+#define CAM_COLD __attribute__((cold, noinline))
+#else
+#define CAM_COLD
+#endif
+
 extern void fpga_profile(fx1_isp_profile_t *);
 
 static struct {
@@ -136,6 +144,70 @@ static void detach(void *u) {
 #include "native_owner.inc"
 
 static void pump(void);
+
+#if defined(CONFIG_CAM_STREAM_RGB)
+_Static_assert(CAM_RGB_SLOTS == FX1_ISP_CH2_RGB_SLOT_COUNT && CAM_RGB_STRIDE == FX1_ISP_CH2_RGB_STRIDE, "CH2 slots");
+/* CH2 slots (critical sections: the poll and the consumer both serve them). A completed slot is with the application
+ * (rgb_held), the newest one (rgb_ready), or goes straight back to the ISP. The ISP may fill the slots in any order
+ * and skips frames without a free one: slots are ordered by their frame IDs only. */
+static cam_rgb_config_t rgb_config;
+static bool rgb_enabled;
+static uint32_t rgb_ready = CAM_NO_SLOT, rgb_ready_frame, rgb_held;
+static uint32_t rgb_frames, rgb_taken;
+
+static void rgb_service(void) {
+    uint32_t done = fx1_isp_ch2_done(&work.backend) & ~rgb_held;
+    uint32_t back = 0u;
+    if (rgb_ready != CAM_NO_SLOT) {
+        done &= ~(1u << rgb_ready);
+    }
+    for (; done != 0u; done &= done - 1u) {
+        const uint32_t slot = (uint32_t)__builtin_ctz(done);
+        const uint32_t frame = fx1_isp_ch2_frame(&work.backend, slot);
+        ++rgb_frames;
+        if (rgb_ready == CAM_NO_SLOT || (int32_t)(frame - rgb_ready_frame) > 0) {
+            back |= rgb_ready != CAM_NO_SLOT ? 1u << rgb_ready : 0u;
+            rgb_ready = slot;
+            rgb_ready_frame = frame;
+        } else {
+            back |= 1u << slot;
+        }
+    }
+    fx1_isp_ch2_free(&work.backend, back);
+}
+
+int cam_rgb_take(uint32_t *slot, uint32_t *frame) {
+    int taken_one = 0;
+    taskENTER_CRITICAL();
+    if (rgb_enabled && started && !returning && !fault) {
+        rgb_service();
+        if (rgb_ready != CAM_NO_SLOT) {
+            *slot = rgb_ready;
+            *frame = rgb_ready_frame;
+            rgb_held |= 1u << rgb_ready;
+            rgb_ready = CAM_NO_SLOT;
+            ++rgb_taken;
+            taken_one = 1;
+        }
+    }
+    taskEXIT_CRITICAL();
+    return taken_one;
+}
+
+void cam_rgb_give(uint32_t slot) {
+    if (slot >= CAM_RGB_SLOTS) {
+        return;
+    }
+    taskENTER_CRITICAL();
+    if ((rgb_held & (1u << slot)) != 0u) {
+        rgb_held &= ~(1u << slot);
+        if (started && !returning) {
+            fx1_isp_ch2_free(&work.backend, 1u << slot);
+        }
+    }
+    taskEXIT_CRITICAL();
+}
+#endif
 
 static uint32_t sensor_mmio_read(void *u, uint32_t o) {
     (void)u;
@@ -295,6 +367,11 @@ static void pump(void) {
         cam_map(index, next);
         published = true;
     }
+#if defined(CONFIG_CAM_STREAM_RGB)
+    if (rgb_enabled) {
+        rgb_service();
+    }
+#endif
     taskEXIT_CRITICAL();
     if (published) {
         (void)xSemaphoreGive(frame_sem);
@@ -412,7 +489,7 @@ static void cam_3a_task(void *argument) {
     cam_task_exit(CAM_TASK_3A);
 }
 
-static void wait_ingress_ready(void) {
+static CAM_COLD void wait_ingress_ready(void) {
     uint32_t t = cycles();
     while (!work.observation.hardware.ingress_ready && !fault && cycles() - t < 2u * CPU_HZ) {
         pump();
@@ -422,7 +499,7 @@ static void wait_ingress_ready(void) {
     }
 }
 
-static bool wait_recovery(uint32_t previous, bool new_request) {
+static CAM_COLD bool wait_recovery(uint32_t previous, bool new_request) {
     uint32_t t = cycles();
     do {
         uint32_t s = reg_read(R(COMMON_RECOVERY_STATUS));
@@ -437,7 +514,7 @@ static bool wait_recovery(uint32_t previous, bool new_request) {
 
 /* Handoff from the resident firmware: common soft reset with recovery (MAS 9.9.8), engines stopped, LSC load
  * aborted, sticky errors cleared and read back. */
-static bool takeover(void) {
+static CAM_COLD bool takeover(void) {
     if (!wait_recovery(0, false)) {
         return false;
     }
@@ -485,7 +562,7 @@ static bool takeover(void) {
     return true;
 }
 
-static bool finish_return(void) {
+static CAM_COLD bool finish_return(void) {
     if (!wait_recovery(return_sequence, true)) {
         return false;
     }
@@ -502,12 +579,18 @@ static bool finish_return(void) {
     ready_slot = CAM_NO_SLOT;
     taskEXIT_CRITICAL();
     returning = false;
+#if defined(CONFIG_CAM_STREAM_RGB)
+    taskENTER_CRITICAL();
+    rgb_ready = CAM_NO_SLOT;
+    rgb_held = 0u;
+    taskEXIT_CRITICAL();
+#endif
     return true;
 }
 
 /* Stop the producer before cutting the receiver (FX1_MIPI_ISP_UART stop()), drain every slot, then soft-reset
  * so that the resident firmware reprograms the ISP from scratch. */
-static bool stop(void) {
+static CAM_COLD bool stop(void) {
     if (sensor_streaming) {
         if (!imx274_stream_off()) {
             return false;
@@ -553,14 +636,8 @@ static bool stop(void) {
 
 static cam_status_t cam_start(void);
 
-/* Receiver set-up and start, sensor stream on, HS clock and four lanes (FX1_MIPI_ISP_UART start_pipeline). */
-static cam_status_t cam_link_up(const sensor_io_t *io) {
-    (void)io;
-    if (!cam_mipi_configure(pump)) {
-        record_fault(0xFD03u);
-        return CAM_E_MIPI;
-    }
-    cam_mipi_start();
+/* Sensor stream on, then D-PHY initialized, HS clock and four lanes. */
+static CAM_COLD cam_status_t cam_stream_on(void) {
     sensor_streaming = true; /* a partial sequence must be stopped too */
     if (!imx274_stream_on()) {
         record_fault(0xFD05u);
@@ -573,10 +650,36 @@ static cam_status_t cam_link_up(const sensor_io_t *io) {
     return CAM_OK;
 }
 
+/* Phase 1 of the link start (FX1_MIPI_ISP_UART start_pipeline, cam_mipi.h): sensor reset and Mode 3 tables, D-PHY
+ * reset, receiver on, a short stream with the non-continuous clock that completes the D-PHY initialization; then the
+ * sensor waits in standby with the continuous clock selected. Phase 2 is cam_stream_on() once the ISP is ready. */
+static CAM_COLD cam_status_t cam_link_prime(const sensor_io_t *io) {
+    if (!imx274_prepare(io)) {
+        record_fault(0xFD02u);
+        return CAM_E_SENSOR;
+    }
+    if (!cam_mipi_start(pump)) {
+        record_fault(0xFD03u);
+        return CAM_E_MIPI;
+    }
+    const cam_status_t primed = cam_stream_on();
+    if (primed != CAM_OK) {
+        return primed;
+    }
+    uint8_t clock_mode = 0xFFu;
+    if (!imx274_warm_continuous(&clock_mode)) {
+        record_fault(0xFD08u);
+        return CAM_E_SENSOR;
+    }
+    sensor_streaming = false;
+    cam_mipi_clear();
+    return CAM_OK;
+}
+
 /* Frames reach the ISP: in CAM_LINK_CHECK_MS the receiver delivered at least one frame (FRAME_COUNT includes the
  * dropped ones) and dropped fewer than CAM_LINK_CHECK_DROPS. A bad link may also count no frame at all, or a few per
  * second and drop each of them (board 2026-12-23). */
-static bool cam_link_healthy(void) {
+static CAM_COLD bool cam_link_healthy(void) {
     cam_mipi_stats_t before;
     cam_mipi_stats_t after;
     cam_mipi_get_stats(&before);
@@ -590,7 +693,7 @@ static bool cam_link_healthy(void) {
     return counted > drops && drops < CAM_LINK_CHECK_DROPS;
 }
 
-cam_status_t cam_open(const cam_config_t *config) {
+CAM_COLD cam_status_t cam_open(const cam_config_t *config) {
     if (config == NULL) {
         return CAM_E_RTOS;
     }
@@ -601,6 +704,12 @@ cam_status_t cam_open(const cam_config_t *config) {
     if (cam_lock == NULL || frame_sem == NULL) {
         return CAM_E_RTOS;
     }
+#if defined(CONFIG_CAM_STREAM_RGB)
+    rgb_enabled = config->rgb != NULL;
+    if (rgb_enabled) {
+        rgb_config = *config->rgb;
+    }
+#endif
     cam_lock_take();
     const cam_status_t status = cam_start();
     cam_lock_give();
@@ -624,9 +733,9 @@ cam_status_t cam_open(const cam_config_t *config) {
 }
 
 /* The live start-up sequence of FX1_MIPI_ISP_UART (start_pipeline, MIPI_KEEP_RESIDENT=0) with the ISP owner of
- * FX1_ISP_FPGA_UART on CH0, under cam_lock: sensor reset and Mode 3 tables (stream off), ISP takeover and session,
- * receiver set-up and start, sensor stream on, link confirmation, first exposure. */
-static cam_status_t cam_start(void) {
+ * FX1_ISP_FPGA_UART on CH0, under cam_lock: link phase 1 (cam_link_prime), ISP takeover and session, sensor stream on
+ * with the continuous clock, link confirmation, first exposure. */
+static CAM_COLD cam_status_t cam_start(void) {
     version = reg_read(R(COMMON_VER_ID));
     if (cam_mipi_version() != CAM_MIPI_IP_VERSION) {
         record_fault(0xFD01u);
@@ -637,9 +746,9 @@ static cam_status_t cam_start(void) {
                       .cycles = sensor_cycles,
                       .frame = sensor_frame,
                       .cpu_hz = CPU_HZ};
-    if (!imx274_prepare(&io)) {
-        record_fault(0xFD02u);
-        return CAM_E_SENSOR;
+    const cam_status_t primed = cam_link_prime(&io);
+    if (primed != CAM_OK) {
+        return primed;
     }
     fpga_profile(&work.profile);
     if (!native_init(&native.algorithm, &work.profile)) {
@@ -684,6 +793,20 @@ static cam_status_t cam_start(void) {
     work.backend.ch2_rgb = false;
     work.backend.ch0_crop_top = (uint16_t)(CAM_OUT_HEIGHT != CAM_HEIGHT ? CAM_CROP_TOP : 0U);
     work.backend.ch0_crop_height = (uint16_t)(CAM_OUT_HEIGHT != CAM_HEIGHT ? CAM_OUT_HEIGHT : 0U);
+#if defined(CONFIG_CAM_STREAM_RGB)
+    if (rgb_enabled) {
+        fx1_isp_ch2_stream_t *const ch2 = &work.backend.ch2_stream;
+        ch2->crop_x = rgb_config.crop_x;
+        ch2->crop_y = rgb_config.crop_y;
+        ch2->crop_width = rgb_config.crop_width;
+        ch2->crop_height = rgb_config.crop_height;
+        ch2->scale = rgb_config.scale;
+        ch2->out_width = rgb_config.out_width;
+        ch2->out_height = rgb_config.out_height;
+        memcpy(ch2->address, rgb_config.address, sizeof(ch2->address));
+        ch2->enabled = true;
+    }
+#endif
     neon_camera_result_t r = ops->claim(&work.backend, &work);
     if (r != NEON_CAMERA_OK) {
         record_fault(0xF800u + (uint32_t)r);
@@ -703,7 +826,7 @@ static cam_status_t cam_start(void) {
         return CAM_E_INGRESS;
     }
     for (uint32_t attempt = 1U;; ++attempt) {
-        const cam_status_t link = cam_link_up(&io);
+        const cam_status_t link = cam_stream_on();
         if (link != CAM_OK) {
             return link;
         }
@@ -717,9 +840,9 @@ static cam_status_t cam_start(void) {
         }
         sensor_streaming = false;
         cam_mipi_stop();
-        if (!imx274_prepare(&io)) {
-            record_fault(0xFD02u);
-            return CAM_E_SENSOR;
+        const cam_status_t again = cam_link_prime(&io);
+        if (again != CAM_OK) {
+            return again;
         }
     }
     io.service = sensor_service;
@@ -730,7 +853,7 @@ static cam_status_t cam_start(void) {
     return CAM_OK;
 }
 
-void cam_dump(void) {
+CAM_COLD void cam_dump(void) {
     if (cam_lock != NULL) {
         cam_lock_take();
     }
@@ -781,7 +904,7 @@ void cam_dump(void) {
     }
 }
 
-void cam_close(void) {
+CAM_COLD void cam_close(void) {
     if (cam_lock == NULL) {
         return;
     }
@@ -885,9 +1008,14 @@ void cam_get_stats(cam_stats_t *stats) {
     stats->link_restarts = link_restarts;
     stats->lsc_sel_at_takeover = seen_lsc_sel;
     stats->selected = native.selected;
+#if defined(CONFIG_CAM_STREAM_RGB)
+    stats->rgb_frames = rgb_frames;
+    stats->rgb_taken = rgb_taken;
+    stats->rgb_skips = work.observation.hardware.ch2_drops;
+#endif
 }
 
-const char *cam_status_name(cam_status_t status) {
+CAM_COLD const char *cam_status_name(cam_status_t status) {
     switch (status) {
         case CAM_OK:
             return "ok";

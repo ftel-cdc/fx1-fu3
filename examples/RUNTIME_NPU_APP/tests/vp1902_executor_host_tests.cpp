@@ -19,7 +19,15 @@
 
 namespace {
 
-constexpr uint32_t kDdrBase  = 0xD0000000u;
+/* Address map of the package under test: VP_MIRROR (Profile 2) by default, others with -DVP1902_TEST_*. */
+#ifndef VP1902_TEST_DDR_BASE
+#define VP1902_TEST_DDR_BASE 0xD0000000u
+#define VP1902_TEST_MODEL_BASE 0xDC000000u
+#define VP1902_TEST_WORK_BASE 0xD8000000u
+#define VP1902_TEST_DFC_FIRST 0xD1800000u /* DFC jobs address nothing below ... */
+#define VP1902_TEST_DFC_END 0xE0000000u   /* ... and nothing from here on */
+#endif
+constexpr uint32_t kDdrBase  = VP1902_TEST_DDR_BASE;
 constexpr uint32_t kDdrSize  = 0x10000000u;
 constexpr uint32_t kBramBase = 0xC0040000u;
 constexpr uint32_t kBramSize = 0x00040000u;
@@ -258,8 +266,8 @@ void fx1_npu_mmio_write32(uint32_t off, uint32_t val) {
                 for (uint32_t idx : kDfcAddrWords) {
                     const uint32_t a = g_chip.dfc_running_shadow[idx];
                     if (a >= 0x00200000u) {
-                        /* Must be strictly inside VP_MIRROR PL DDR4 [0xD1800000..0xE0000000) */
-                        assert(a >= 0xD1800000u && a < 0xE0000000u);
+                        /* Must be strictly inside the NPU regions of the map */
+                        assert(a >= VP1902_TEST_DFC_FIRST && a < VP1902_TEST_DFC_END);
                     }
                 }
                 if (g_chip.record_trace) {
@@ -370,8 +378,8 @@ namespace {
 
 void testUpsampleBitExact(uint32_t C, uint32_t H, uint32_t W)
 {
-    constexpr uint32_t kSrcAddr = 0xD8000000u;
-    constexpr uint32_t kDstAddr = 0xD8200000u;
+    constexpr uint32_t kSrcAddr = VP1902_TEST_WORK_BASE;
+    constexpr uint32_t kDstAddr = VP1902_TEST_WORK_BASE + 0x00200000u;
     const uint32_t in_bytes = C * H * W;
     const uint32_t ow = W * 2u, oh = H * 2u, out_bytes = C * oh * ow;
 
@@ -460,15 +468,15 @@ void testFullYolov8nExecutorEquivalence(const char *pkg_path)
     const long fsize = ftell(fp);
     assert(fsize > 128);
     assert(fseek(fp, 0, SEEK_SET) == 0);
-    assert(fread(g_chip.ddr.data() + (0xDC000000u - kDdrBase), 1, static_cast<size_t>(fsize), fp) ==
+    assert(fread(g_chip.ddr.data() + (VP1902_TEST_MODEL_BASE - kDdrBase), 1, static_cast<size_t>(fsize), fp) ==
            static_cast<size_t>(fsize));
     fclose(fp);
 
     const Vp1902PkgHeader *hdr = reinterpret_cast<const Vp1902PkgHeader *>(
-        g_chip.ddr.data() + (0xDC000000u - kDdrBase));
+        g_chip.ddr.data() + (VP1902_TEST_MODEL_BASE - kDdrBase));
     assert(hdr->magic == VP1902_PKG_MAGIC && hdr->version == VP1902_PKG_VERSION);
     const uint32_t *prog_ddr = reinterpret_cast<const uint32_t *>(
-        g_chip.ddr.data() + (0xDC000000u - kDdrBase) + hdr->prog_offset);
+        g_chip.ddr.data() + (VP1902_TEST_MODEL_BASE - kDdrBase) + hdr->prog_offset);
 
     NeonCdProgramInstr ins{};
     ins.opcode = static_cast<NeonOpcode>(0x0Bu);
@@ -541,7 +549,8 @@ void testFullYolov8nExecutorEquivalence(const char *pkg_path)
     assert(g_chip.gvu_hash == base_gvu_hash);
     assert(g_chip.sramc_hash == base_sramc_hash);
     assert(ex_opt.bramSramcHits() > 0u);
-    assert(ex_opt.bramProgRefills() > 0u);
+    /* The executor uses the BRAM program window only for programs in the 0xD0000000 DDR map. */
+    assert(ex_opt.bramProgRefills() > 0u || VP1902_TEST_MODEL_BASE < 0xD0000000u);
     assert(g_chip.upsample_stream_01 == 2u && g_chip.upsample_stream_11 == 0u);
     assert(w_opt < w_base);
 

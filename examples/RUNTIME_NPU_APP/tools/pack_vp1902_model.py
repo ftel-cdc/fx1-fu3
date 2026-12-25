@@ -16,6 +16,8 @@ By default strips all CDP_TRACE records (saving ~15-25 s of uncached DDR CPU has
 strips the trailing CPU yolov8_pp step so inference executes 100% on NPU hardware with
 0 CPU fallback ops (pass --keep-postproc / --keep-trace to retain them).
 """
+from __future__ import annotations  # Python 3.9 (the lab machines) parses the X | None hints
+
 import argparse
 import json
 from pathlib import Path

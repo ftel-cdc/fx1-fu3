@@ -30,6 +30,17 @@ typedef struct {
     bool (*attach)(void *);
     void (*detach)(void *);
 } fx1_isp_backend_port_t;
+/* CH2 beside CH0 (OUTPUT_ENABLE 5; fox_isp hcmut, fx1_isp_csr_ext.h): packed RGB888 next to the session's CH0 output,
+ * for a consumer slower than the video. The session does not retire it: the owner of the ISP takes completed slots
+ * with fx1_isp_ch2_done()/fx1_isp_ch2_frame() and gives them back with fx1_isp_ch2_free(). While no slot is free the
+ * ISP writes CH0 only and counts the frame in CH2_DROP_COUNT, so a held slot never stalls the video. */
+typedef struct {
+    bool enabled;
+    uint16_t crop_x, crop_y, crop_width, crop_height; /* input window in the active frame, even values */
+    uint8_t scale;                                    /* CH2_RESIZER_CTRL.SCALE preset (16: 640x640, 8: 640x360) */
+    uint16_t out_width, out_height;                   /* size of that preset, checked against CH2_RESIZER_OUT_W/H */
+    uint32_t address[FX1_ISP_CH2_RGB_SLOT_COUNT];     /* first pixel of each slot, 16-byte aligned */
+} fx1_isp_ch2_stream_t;
 typedef struct {
     fx1_isp_backend_port_t port;
     const void *owner;
@@ -46,6 +57,7 @@ typedef struct {
     /* CH0 only, set before begin: FullRes crop to ch0_crop_height rows from row ch0_crop_top, full width
      * (both even; 0 = no crop). A height in whole 16-row macroblocks lets an encoder read the output as is. */
     uint16_t ch0_crop_top, ch0_crop_height;
+    fx1_isp_ch2_stream_t ch2_stream; /* CH0 only, set before begin. */
     bool ch2_only; /* Derived when output_rgb888_640x640 is set with zero NV12 spans. */
     bool vp_direct_ingress; /* VP_FX1_V3.0 ISP_INGRESS direct stream mode (IDMA_EN=0). */
     uint8_t output_head;
@@ -68,4 +80,9 @@ neon_camera_result_t fx1_isp_backend_init(fx1_isp_backend_t *, const fx1_isp_bac
 neon_camera_result_t fx1_isp_backend_read_stats_selected(fx1_isp_backend_t *,unsigned,
     neon_isp_stats_sample_t *,fx1_isp_stats_select_fn,void *);
 const neon_isp_session_backend_t *fx1_isp_backend_ops(void);
+/* ch2_stream slots, by the ISP owner only: completed ones (bit mask, not taken back yet), the ingress frame ID of a
+ * completed one (same numbering as the CH0 identities), and slots returned to the ISP (DONE cleared before FREE). */
+uint32_t fx1_isp_ch2_done(fx1_isp_backend_t *);
+uint32_t fx1_isp_ch2_frame(fx1_isp_backend_t *, unsigned slot);
+void fx1_isp_ch2_free(fx1_isp_backend_t *, uint32_t slots);
 #endif

@@ -147,6 +147,9 @@ public:
     /* Validates MDP2 header + IEEE CRC32 at regions.model_base, runs one-time hardware
      * stream validation (cdCheckStructure + cdCheckDfc), and plans VP_MIRROR workspaces. */
     int validateAndPlan(const Vp1902MemoryRegions &regions);
+    /* The same, and copies the program stream to program_copy (CPU memory) if it fits: the interpreter then reads it
+     * there instead of uncached DDR. The copy belongs to the runner until the next reset()/validateAndPlan(). */
+    int validateAndPlan(const Vp1902MemoryRegions &regions, uint32_t *program_copy, uint32_t program_copy_words);
 
     const Vp1902WorkspacePlan &plan() const { return plan_; }
 
@@ -180,6 +183,7 @@ private:
     void *mock_user_ = nullptr;
 #endif
     Vp1902WorkspacePlan plan_{};
+    const uint32_t *program_copy_ = nullptr;
     uint32_t bitstream_id_ = 0u;
     uint32_t dfc_words_ = 0u;
     bool npu_ready_ = false;
