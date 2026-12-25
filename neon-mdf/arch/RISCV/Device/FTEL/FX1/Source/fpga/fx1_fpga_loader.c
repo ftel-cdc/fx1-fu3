@@ -49,7 +49,7 @@
 #define LOADER_BLOB_RETRIES 16u
 #define LOADER_BLOB_GAP_CYCLES (FX1_MTIME_HZ / 10u) /* a silent line inside a block: bytes were lost */
 #define LOADER_SPEED_TIMEOUT_CYCLES (3u * FX1_MTIME_HZ)
-#define LOADER_SPEED_SETTLE_CYCLES (FX1_MTIME_HZ / 20u) /* the host changes its rate meanwhile */
+#define LOADER_SPEED_SETTLE_CYCLES (FX1_MTIME_HZ / 5u) /* the host changes its rate meanwhile */
 #define LOADER_BLOB_REGIONS 2u /* of s_regions: data regions, not the loader's ISRAM */
 #define LOADER_HEADER_TIMEOUT_CYCLES (30u * FX1_MTIME_HZ)
 #define LOADER_BYTE_TIMEOUT_CYCLES (5u * FX1_MTIME_HZ)

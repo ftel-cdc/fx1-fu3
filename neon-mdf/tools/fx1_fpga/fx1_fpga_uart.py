@@ -134,15 +134,24 @@ class Console:
         self.text = b''
         self.time_scan = 0
 
-    def read(self, seconds, until=None):
-        """Collect output for `seconds` or until a marker (a str or a tuple of str) appears."""
+    def read(self, seconds, until=None, silence=0.0):
+        """Collect output for `seconds`, until a marker (a str or a tuple of str) appears, or until `silence` seconds
+        (when not 0) without output: then self.silent is set."""
+        self.silent = False
+        heard = time.monotonic()
         markers = (until,) if isinstance(until, str) else (until or ())
         start_len = len(self.text)
         end = time.monotonic() + seconds
         while time.monotonic() < end:
-            chunk = self.port.read(4096)
+            # What is there, at once: read(4096) would hold a marker back for the port's whole time-out, longer than
+            # the stage-2 loader waits before it uses a new baud rate.
+            chunk = self.port.read(max(1, self.port.in_waiting))
             if not chunk:
+                if silence and time.monotonic() - heard > silence:
+                    self.silent = True
+                    break
                 continue
+            heard = time.monotonic()
             self.text += chunk
             if self.echo:
                 sys.stdout.write(chunk.decode('latin-1'))
@@ -271,7 +280,7 @@ def loader_speed(console, baud):
     console.port.baudrate = MONITOR_BAUD  # the loader returns by itself after 3 s
     console.port.reset_input_buffer()
     console.read(5.0, 'FX1 LOADER READY')
-    print(f'[fx1_fpga] {actual} Bd does not work on this link, staying at {MONITOR_BAUD}', file=sys.stderr)
+    print(f'[fx1_fpga] {actual} Bd does not work on this link', file=sys.stderr)
     return False
 
 
@@ -321,8 +330,8 @@ def loader_send(console, address, image, entry, blobs=(), baud=MONITOR_BAUD):
         return 3
     console.read(0.2)
     try:
-        if baud != MONITOR_BAUD:
-            loader_speed(console, baud)
+        while baud > MONITOR_BAUD and not loader_speed(console, baud):
+            baud //= 2  # which rates work depends on the board's USB-UART bridge and cable
         for path, blob_address, data in blobs:
             status = loader_send_blob(console, path, blob_address, data)
             if status:
@@ -385,7 +394,10 @@ def run(console, args):
         return status
     if args.detach_s:
         # Leave a streaming application running: show its start, send nothing, stop with `stop` later.
-        console.read(args.detach_s, args.until)
+        console.read(args.detach_s, args.until, args.silence_s)
+        if console.silent:
+            print(f'\n[fx1_fpga] no output for {args.silence_s:.0f} s: the application or the CPU hangs', file=sys.stderr)
+            return 5
         if re.search(rb'FX1 APP EXIT ([0-9a-fA-F]{8})', console.text) is None:
             print(f'\n[fx1_fpga] detached after {args.detach_s} s: the application keeps running '
                   f'(stop it with: fx1_fpga_uart.py stop)', file=sys.stderr)
@@ -465,6 +477,9 @@ def main():
                             help='send a key (q) after this many seconds: stops a streaming application')
     run_parser.add_argument('--detach-s', type=float, default=0.0,
                             help='show the console this many seconds, then leave the application running')
+    run_parser.add_argument('--silence-s', type=float, default=0.0,
+                            help='with --detach-s: exit status 5 after this long without output (an application that '
+                                 'reports regularly)')
     run_parser.add_argument('--log', default=argparse.SUPPRESS, help='same as the global --log')
     stop_parser = sub.add_parser('stop', help='send a key to a running streaming application, wait for its exit')
     stop_parser.add_argument('--timeout-s', type=float, default=30.0)

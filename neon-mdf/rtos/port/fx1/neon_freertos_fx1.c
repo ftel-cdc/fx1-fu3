@@ -185,7 +185,24 @@ void vApplicationMallocFailedHook(void)
     fx1_fail(0xF302);
 }
 
+#if defined(NEON_FX1_IDLE_SPIN)
+/* Chẩn đoán treo (-DNEON_FX1_IDLE_SPIN): lúc rảnh không WFI mà đếm chu kỳ trong
+ * ISRAM, không truy cập bus. */
+static __attribute__((section(".fast"), noinline)) void idle_spin(void)
+{
+    uint32_t start, now;
+    __asm__ volatile("csrr %0, mcycle" : "=r"(start));
+    do {
+        __asm__ volatile("csrr %0, mcycle" : "=r"(now));
+    } while (now - start < 2000u);
+}
+#endif
+
 void vApplicationIdleHook(void)
 {
+#if defined(NEON_FX1_IDLE_SPIN)
+    idle_spin();
+#else
     fx1_wfi();
+#endif
 }
