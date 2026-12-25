@@ -1,5 +1,6 @@
 """Sinh header/SVD FX1 từ YAML, giữ ngữ nghĩa access của CSR v1.07."""
 
+import os
 from pathlib import Path
 import re
 from xml.etree import ElementTree as ET
@@ -12,6 +13,15 @@ BASE_MACROS = {"CLINT": "CLINT", "PLIC": "PLIC", "UART": "UART", "SYS_DMA": "SYS
                "SIM_CTRL": "SIM_CTRL", "I2C0": "I2C0", "ISP": "ISP_CSR", "NPU": "NPU_CSR",
                "H264_H265": "H264_H265_CSR", "ETH": "ETH_CSR", "MIPI_CSI2": "MIPI_CSR",
                "DDR3": "DDR3_CSR", "DDR_SYSCTRL": "DDR_SYSCTRL"}
+
+
+def write_if_changed(path, content):
+    """Ghi file sinh ra chỉ khi nội dung đổi, thay nguyên tử: nhiều example configure cùng lúc trên một cây nguồn."""
+    if path.is_file() and path.read_text(encoding="utf-8") == content:
+        return
+    partial = path.with_name(f".{path.name}.{os.getpid()}")
+    partial.write_text(content, encoding="utf-8")
+    os.replace(partial, path)
 
 
 def _require(condition, message):
@@ -228,5 +238,5 @@ def generate(device, repo_root):
     files = {directory / "fx1_registers.h": register_header(device),
              generated / "FX1.svd": svd(device)}
     for path, content in files.items():
-        path.write_text(content, encoding="utf-8")
+        write_if_changed(path, content)
     return [str(path) for path in files]

@@ -47,6 +47,6 @@ def generate(device, repo_root):
     lines.extend(["#endif", "#ifndef __ASSEMBLER__", '#include "fx1_registers.h"', "#endif", "#endif", ""])
     header = directory / "FX1.h"
     alias = directory / "mcu_device.h"
-    header.write_text("\n".join(lines), encoding="utf-8")
-    alias.write_text('/* Sinh tu FX1.yaml. */\n#include "FX1.h"\n', encoding="utf-8")
+    gen_fx1_registers.write_if_changed(header, "\n".join(lines))
+    gen_fx1_registers.write_if_changed(alias, '/* Sinh tu FX1.yaml. */\n#include "FX1.h"\n')
     return [str(header), str(alias)] + gen_fx1_registers.generate(device, repo_root)

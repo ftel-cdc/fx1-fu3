@@ -37,9 +37,16 @@
 /* Chroma placement in a slot: U, then V, right after the Y rows the ISP writes. With
  * CONFIG_CAM_STREAM_ISP_CROP_1072 these are the encoder's planes (1920 x 1072, 960 x 536). */
 #define CAM_UV_OFFSET (CAM_WIDTH * CAM_OUT_HEIGHT)
+#if defined(CONFIG_CAM_STREAM_ISP_720P)
+#define CAM_Y_DMA_BYTES CAM_UV_OFFSET
+#else
+#define CAM_Y_DMA_BYTES Y_DMA_BYTES
 _Static_assert(DMA_STRIDE == CAM_WIDTH && Y_DMA_BYTES == CAM_WIDTH * CAM_HEIGHT && UV_DMA_BYTES == Y_DMA_BYTES / 2U,
                "ISP slot geometry");
-_Static_assert(CAM_UV_OFFSET % 16U == 0U && CAM_UV_OFFSET + UV_DMA_BYTES <= CAM_SLOT_BYTES, "ISP UV placement");
+#endif
+#define CAM_UV_DMA_BYTES (CAM_Y_DMA_BYTES / 2U)
+_Static_assert(WIDTH == CAM_SENSOR_WIDTH && HEIGHT == CAM_HEIGHT && CAM_WIDTH % 16U == 0U, "ISP picture");
+_Static_assert(CAM_UV_OFFSET % 16U == 0U && CAM_UV_OFFSET + CAM_UV_DMA_BYTES <= CAM_SLOT_BYTES, "ISP UV placement");
 _Static_assert(CAM_BUFFERS *CAM_SLOT_BYTES <= FX1_FPGA_FRAME_BUF_SIZE, "frame buffers fit FX1_FPGA_FRAME_BUF");
 _Static_assert(CAM_BUFFERS <= 32U, "spare mask");
 
@@ -751,6 +758,8 @@ static CAM_COLD cam_status_t cam_start(void) {
         return primed;
     }
     fpga_profile(&work.profile);
+    work.profile.iq.output.y_stride_bytes = CAM_WIDTH; /* a constraint checked against the session's strides */
+    work.profile.iq.output.uv_stride_bytes = CAM_WIDTH;
     if (!native_init(&native.algorithm, &work.profile)) {
         return CAM_E_PROFILE;
     }
@@ -758,8 +767,8 @@ static CAM_COLD cam_status_t cam_start(void) {
     logging = false;
     work.config = (neon_isp_session_config_t){.width = WIDTH,
                                               .height = HEIGHT,
-                                              .y_stride = DMA_STRIDE,
-                                              .uv_stride = DMA_STRIDE,
+                                              .y_stride = CAM_WIDTH,
+                                              .uv_stride = CAM_WIDTH,
                                               .dma_alignment = 16,
                                               .raw_depth = 10,
                                               .bayer_pattern = 0,
@@ -769,8 +778,8 @@ static CAM_COLD cam_status_t cam_start(void) {
                                               .stats_capture_mask = work.profile.statistics.engines};
     for (unsigned i = 0; i < CAM_SLOTS; ++i) {
         const uint32_t base = cam_buffer_base(i);
-        work.config.outputs[i].y = (neon_isp_session_span_t){base, Y_DMA_BYTES};
-        work.config.outputs[i].uv = (neon_isp_session_span_t){base + CAM_UV_OFFSET, UV_DMA_BYTES};
+        work.config.outputs[i].y = (neon_isp_session_span_t){base, CAM_Y_DMA_BYTES};
+        work.config.outputs[i].uv = (neon_isp_session_span_t){base + CAM_UV_OFFSET, CAM_UV_DMA_BYTES};
         index_buffer[i] = i;
     }
     spare = ((1u << CAM_BUFFERS) - 1u) & ~((1u << CAM_SLOTS) - 1u);
@@ -791,8 +800,14 @@ static CAM_COLD cam_status_t cam_start(void) {
     }
     work.backend.ch1_only = false; /* CH0: planar I420 on this image */
     work.backend.ch2_rgb = false;
+#if defined(CONFIG_CAM_STREAM_ISP_720P)
+    work.backend.ch0_scale = CAM_RESIZER_SCALE;
+    work.backend.ch0_out_width = CAM_WIDTH;
+    work.backend.ch0_out_height = CAM_OUT_HEIGHT;
+#else
     work.backend.ch0_crop_top = (uint16_t)(CAM_OUT_HEIGHT != CAM_HEIGHT ? CAM_CROP_TOP : 0U);
     work.backend.ch0_crop_height = (uint16_t)(CAM_OUT_HEIGHT != CAM_HEIGHT ? CAM_OUT_HEIGHT : 0U);
+#endif
 #if defined(CONFIG_CAM_STREAM_RGB)
     if (rgb_enabled) {
         fx1_isp_ch2_stream_t *const ch2 = &work.backend.ch2_stream;

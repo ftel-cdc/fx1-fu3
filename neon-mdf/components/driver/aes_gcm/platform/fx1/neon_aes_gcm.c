@@ -390,7 +390,7 @@ neon_status_t neon_aes_gcm_set_key(neon_aes_gcm_handle_t *hgcm, const uint8_t *k
 }
 
 /** @copydoc neon_aes_gcm_encrypt */
-neon_status_t neon_aes_gcm_encrypt(neon_aes_gcm_handle_t *hgcm, const uint8_t *iv, const uint8_t *aad,
+FX1_SEND_PATH neon_status_t neon_aes_gcm_encrypt(neon_aes_gcm_handle_t *hgcm, const uint8_t *iv, const uint8_t *aad,
                                    uint32_t aad_size_bytes, const uint8_t *input, uint8_t *output,
                                    uint32_t size_bytes, uint8_t *tag, uint32_t tag_size_bytes) {
     neon_status_t status =

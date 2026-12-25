@@ -11,6 +11,11 @@
 
 #include "mbedtls/aes.h"
 #include "mbedtls/platform_util.h"
+#if defined(NEON_FAST_SEND_PATH)
+#include "fx1_fw.h" /* FX1_SEND_PATH */
+#else
+#define FX1_SEND_PATH /* also built for the PC */
+#endif
 
 /*==================================================================================================
 *                                        DEFINES AND MACROS
@@ -82,7 +87,7 @@ void neon_tls_srtp_free(neon_tls_srtp_t *ctx) {
     mbedtls_platform_zeroize(ctx, sizeof(*ctx));
 }
 
-int neon_tls_srtp_protect(neon_tls_srtp_t *ctx, uint8_t *packet, size_t *size, size_t capacity) {
+FX1_SEND_PATH int neon_tls_srtp_protect(neon_tls_srtp_t *ctx, uint8_t *packet, size_t *size, size_t capacity) {
     size_t header = 0U;
     if (ctx == NULL || !ctx->ready || packet == NULL || size == NULL ||
         srtp_rtp_header_size(packet, *size, &header) != 0 || *size + NEON_TLS_SRTP_TAG_BYTES > capacity) {

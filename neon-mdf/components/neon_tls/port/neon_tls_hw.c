@@ -20,6 +20,7 @@
 *                                          INCLUDE FILES
 ==================================================================================================*/
 #include "neon_tls_hw.h"
+#include "fx1_fw.h"
 #include <string.h>
 
 #include "sdkconfig.h"
@@ -187,7 +188,7 @@ void neon_tls_hw_note_handshake(const struct mbedtls_ssl_context *ssl) {
 }
 
 /** @copydoc neon_tls_hw_gcm_encrypt */
-int neon_tls_hw_gcm_encrypt(const unsigned char key[16], size_t length, const unsigned char *iv, size_t iv_len,
+FX1_SEND_PATH int neon_tls_hw_gcm_encrypt(const unsigned char key[16], size_t length, const unsigned char *iv, size_t iv_len,
                             const unsigned char *add, size_t add_len, const unsigned char *input,
                             unsigned char *output, size_t tag_len, unsigned char *tag) {
 #if defined(CONFIG_NEON_MDF_TLS_HW_AES_GCM)

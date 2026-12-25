@@ -27,7 +27,22 @@
  * multiply-accumulate loops) and SHA-256 stay in the ISRAM. For an application
  * whose steady state needs the ISRAM more than its few handshakes do
  * (examples/NET_CAM_WEBRTC: camera owner + WebRTC, about 10 KiB freed).
+ * FX1_FPGA_FAST_SEND_PATH (same way, with -DNEON_FAST_SEND_PATH for the compiler): software SHA-256 leaves the ISRAM
+ * (cold where the image has code in the DDR4, else in the window) for the per-packet code tagged FX1_SEND_PATH
+ * (fx1_fw.h). For a video sender with SHA-256 on the engine: thousands of packets per second against a handshake.
  */
+#if defined(FX1_FPGA_FAST_SEND_PATH)
+#define FX1_FPGA_FAST_SHA_FILE
+#define FX1_FPGA_FAST_SHA_TEXT
+#define FX1_FPGA_COLD_SHA_FILE *libneon_mdf_mbedtls.a:sha256.c.obj
+#define FX1_FPGA_COLD_SHA_TEXT *libneon_mdf_mbedtls.a:sha256.c.obj(.text .text.*)
+#else
+#define FX1_FPGA_FAST_SHA_FILE *libneon_mdf_mbedtls.a:sha256.c.obj
+#define FX1_FPGA_FAST_SHA_TEXT *libneon_mdf_mbedtls.a:sha256.c.obj(.text .text.*)
+#define FX1_FPGA_COLD_SHA_FILE
+#define FX1_FPGA_COLD_SHA_TEXT
+#endif
+
 #if defined(FX1_FPGA_FAST_TLS_PK_IN_WINDOW)
 #define FX1_FPGA_FAST_TLS_PK_FILES
 #define FX1_FPGA_FAST_TLS_PK_TEXT
@@ -92,6 +107,10 @@
  * interpreter, which stays warm. Patterns that match nothing cost nothing.
  */
 #define FX1_FPGA_DDR_COLD_FILES                                                \
+    FX1_FPGA_COLD_SHA_FILE                                                     \
+    *fcam_cloud.c.obj                                                          \
+    *fcam_bench*.c.obj                                                         \
+    *imx274_control.c.obj                                                      \
     *libneon_mdf_npu_yolo.a:neon_npu_yolo.cpp.obj                              \
     *libneon_mdf_npu_yolo.a:Vp1902Preprocess.c.obj                             \
     *libneon_mdf_npu_yolo.a:PostProcYolov8.cpp.obj                             \
@@ -138,6 +157,10 @@
     *cam_mipi.c.obj                                                            \
     *imx274_init.c.obj
 #define FX1_FPGA_DDR_COLD_TEXT                                                 \
+    FX1_FPGA_COLD_SHA_TEXT                                                     \
+    *fcam_cloud.c.obj(.text .text.*)                                           \
+    *fcam_bench*.c.obj(.text .text.*)                                          \
+    *imx274_control.c.obj(.text .text.*)                                       \
     *libneon_mdf_npu_yolo.a:neon_npu_yolo.cpp.obj(.text .text.*)               \
     *libneon_mdf_npu_yolo.a:Vp1902Preprocess.c.obj(.text .text.*)              \
     *libneon_mdf_npu_yolo.a:PostProcYolov8.cpp.obj(.text .text.*)              \
@@ -188,7 +211,7 @@
     *libneon_mdf_device_FX1.a:fx1_libc.c.obj                                   \
     FX1_FPGA_FAST_TLS_PK_FILES                                                 \
     *libneon_mdf_mbedtls.a:bignum_core.c.obj                                   \
-    *libneon_mdf_mbedtls.a:sha256.c.obj                                        \
+    FX1_FPGA_FAST_SHA_FILE                                                     \
     *libneon_mdf_rtp.a:neon_rtp_stream.c.obj                                   \
     FX1_FPGA_FAST_CAMERA_FILES
 
@@ -199,7 +222,7 @@
         *libneon_mdf_device_FX1.a:fx1_libc.c.obj(.text .text.*)                \
         FX1_FPGA_FAST_TLS_PK_TEXT                                              \
         *libneon_mdf_mbedtls.a:bignum_core.c.obj(.text .text.*)                \
-        *libneon_mdf_mbedtls.a:sha256.c.obj(.text .text.*)                     \
+        FX1_FPGA_FAST_SHA_TEXT                                                 \
         *libneon_mdf_rtp.a:neon_rtp_stream.c.obj(.text .text.*)                \
         FX1_FPGA_FAST_CAMERA_TEXT                                              \
         . = ALIGN(4);                                                          \

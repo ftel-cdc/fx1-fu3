@@ -24,6 +24,7 @@ executes and calls the image, which returns to the monitor itself.
   fx1_fpga_uart.py run app.elf --stop-after-s 300        # streaming app: key after 300 s, wait for the exit
   fx1_fpga_uart.py run app.elf --detach-s 20             # streaming app: show 20 s, leave it running
   fx1_fpga_uart.py stop                                  # stop a running streaming app (one key)
+  fx1_fpga_uart.py watch --seconds 60 [--key 3]          # console of a running app, after one key if given
 
 The port defaults to $FX1_FPGA_UART, else the board's CP2102N under /dev/serial/by-id, else
 /dev/ttyUSB0.
@@ -411,6 +412,15 @@ def stop(console, seconds):
     return verdict(console, seconds)
 
 
+def watch(console, args):
+    """Show (and log) the console of a running application; 0 when --until appeared or was not asked for."""
+    if args.key:
+        console.port.write(args.key[:1].encode('ascii'))
+        console.port.flush()
+    text = console.read(args.seconds, args.until)
+    return 0 if not args.until or args.until.encode() in text else 1
+
+
 def verdict(console, seconds=0.0):
     """Report the application's FX1 APP EXIT verdict: 0 on pass, 1 on fail or none."""
     match = re.search(rb'FX1 APP EXIT ([0-9a-fA-F]{8})', console.text)
@@ -458,6 +468,11 @@ def main():
     run_parser.add_argument('--log', default=argparse.SUPPRESS, help='same as the global --log')
     stop_parser = sub.add_parser('stop', help='send a key to a running streaming application, wait for its exit')
     stop_parser.add_argument('--timeout-s', type=float, default=30.0)
+    watch_parser = sub.add_parser('watch', help='show the console of a running application, sending at most one key')
+    watch_parser.add_argument('--seconds', type=float, default=60.0)
+    watch_parser.add_argument('--key', help='one character to send first')
+    watch_parser.add_argument('--until', help='stop at this text (exit status 1 when it does not appear)')
+    watch_parser.add_argument('--log', default=argparse.SUPPRESS, help='same as the global --log')
     args = parser.parse_args()
     APP_BASE, APP_MAX_BYTES = args.app_base, args.app_max
     log = None
@@ -476,6 +491,8 @@ def main():
             return 2
         console.command('info')
         return 0
+    if args.action == 'watch':
+        return watch(console, args)
     if args.action == 'stop':
         return stop(console, args.timeout_s)
     return run(console, args)

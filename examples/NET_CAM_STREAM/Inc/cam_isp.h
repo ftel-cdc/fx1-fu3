@@ -41,14 +41,24 @@
 extern "C" {
 #endif
 
-#define CAM_WIDTH 1920U
+/** Sensor picture: what the ISP receives, the 3A sees and an RGB window refers to. */
+#define CAM_SENSOR_WIDTH 1920U
 #define CAM_HEIGHT 1080U
 /** Picture the ISP writes: CONFIG_CAM_STREAM_ISP_CROP_1072 (NET_CAM_H264) crops 4 rows at the top and 4 at the
  *  bottom, so that Y (1072 rows), U and V (536 rows) are exactly the encoder's planes (16-row macroblocks). */
-#if defined(CONFIG_CAM_STREAM_ISP_CROP_1072)
+#if defined(CONFIG_CAM_STREAM_ISP_720P)
+/** CONFIG_CAM_STREAM_ISP_720P: the whole picture through the ISP's CH0 resizer (45 macroblock rows, 2.2 times fewer
+ *  macroblocks for the encoder than 1920x1072). */
+#define CAM_WIDTH 1280U
+#define CAM_OUT_HEIGHT 720U
+#define CAM_CROP_TOP 0U
+#define CAM_RESIZER_SCALE 6U
+#elif defined(CONFIG_CAM_STREAM_ISP_CROP_1072)
+#define CAM_WIDTH 1920U
 #define CAM_OUT_HEIGHT 1072U
 #define CAM_CROP_TOP ((CAM_HEIGHT - CAM_OUT_HEIGHT) / 2U)
 #else
+#define CAM_WIDTH 1920U
 #define CAM_OUT_HEIGHT CAM_HEIGHT
 #define CAM_CROP_TOP 0U
 #endif

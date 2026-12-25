@@ -44,6 +44,7 @@ SECTIONS
     .text : {
         KEEP(*(.text.init))
         EXCLUDE_FILE(FX1_FPGA_FAST_FILES) *(.text .text.*)
+        *(.window) /* tagged code of files that are otherwise in the ISRAM */
         __text_end = .;
     } > EXEC
 

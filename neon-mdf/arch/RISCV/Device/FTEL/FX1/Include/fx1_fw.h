@@ -96,6 +96,15 @@ static inline void fx1_dma_complete(const volatile void* addr, uint32_t bytes, f
     fx1_mb();
 }
 
+/* Hot code of a packet stream (one call per packet: SRTP, AES-GCM, raw UDP). With NEON_FAST_SEND_PATH (a compile
+ * definition of the whole application, together with FX1_FPGA_FAST_SEND_PATH for the linker script,
+ * Source/gcc/fx1_fpga_fast.ld.inc) it runs from the ISRAM, its static helpers inlined; else it stays with other code. */
+#if defined(NEON_FAST_SEND_PATH)
+#define FX1_SEND_PATH __attribute__((section(".fast.send"), flatten))
+#else
+#define FX1_SEND_PATH
+#endif
+
 static inline uint32_t fx1_hartid(void)
 {
     uint32_t id;

@@ -4,17 +4,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Word and halfword views of byte buffers (no strict-aliasing assumption). */
+/* Word view of byte buffers (no strict-aliasing assumption). */
 typedef uint32_t __attribute__((may_alias)) fx1_word_t;
-typedef uint16_t __attribute__((may_alias)) fx1_half_t;
 
 /* Keep GCC from turning the loops below back into memcpy/memset calls. */
 #define FX1_LIBC_LOOP __attribute__((optimize("no-tree-loop-distribute-patterns")))
 
-/* Forward copy by 32-bit words when both pointers share their alignment
- * modulo 4, by halfwords when they share it modulo 2, else by bytes. Every
- * load/store without a cache is a bus access (FPGA: about 20 cycles), so word
- * accesses cut a frame copy by about four. Safe for overlapping buffers with
+/* Forward copy by 32-bit words: every load/store without a cache is a bus
+ * access (FPGA: 10 to 50 cycles), so word accesses cut a copy by about four.
+ * Pointers of different alignment: aligned words are read and shifted
+ * together (an RTP payload after its 14 header bytes, 1286 bytes per H.264
+ * fragment, has any alignment). Such a read may touch up to 3 bytes before
+ * and after the source, inside the words that hold its first and last bytes:
+ * for memory, not for device registers. Safe for overlapping buffers with
  * dst < src (memmove). */
 static FX1_LIBC_LOOP void copy_forward(unsigned char* d, const unsigned char* s, size_t n)
 {
@@ -36,16 +38,28 @@ static FX1_LIBC_LOOP void copy_forward(unsigned char* d, const unsigned char* s,
         for (; n >= 4u; n -= 4u) *dw++ = *sw++;
         d = (unsigned char*)dw;
         s = (const unsigned char*)sw;
-    } else if (n >= 8u && (skew & 1u) == 0u) {
-        if (((uintptr_t)d & 1u) != 0u) {
+    } else if (n >= 16u) {
+        while (((uintptr_t)d & 3u) != 0u) {
             *d++ = *s++;
             --n;
         }
-        fx1_half_t* dh = (fx1_half_t*)(void*)d;
-        const fx1_half_t* sh = (const fx1_half_t*)(const void*)s;
-        for (; n >= 2u; n -= 2u) *dh++ = *sh++;
-        d = (unsigned char*)dh;
-        s = (const unsigned char*)sh;
+        const unsigned right = 8u * ((uintptr_t)s & 3u); /* 8, 16 or 24 */
+        const unsigned left = 32u - right;
+        fx1_word_t* dw = (fx1_word_t*)(void*)d;
+        const fx1_word_t* sw = (const fx1_word_t*)((uintptr_t)s & ~(uintptr_t)3u);
+        uint32_t low = *sw++;
+        s += n & ~(size_t)3u;
+        for (; n >= 8u; n -= 8u, dw += 2, sw += 2) {
+            const uint32_t w0 = sw[0], w1 = sw[1];
+            dw[0] = (low >> right) | (w0 << left);
+            dw[1] = (w0 >> right) | (w1 << left);
+            low = w1;
+        }
+        if (n >= 4u) {
+            *dw++ = (low >> right) | (*sw << left);
+            n -= 4u;
+        }
+        d = (unsigned char*)dw;
     }
     while (n--) *d++ = *s++;
 }

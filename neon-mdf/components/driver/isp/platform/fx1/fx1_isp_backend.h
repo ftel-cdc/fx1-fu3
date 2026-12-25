@@ -57,6 +57,10 @@ typedef struct {
     /* CH0 only, set before begin: FullRes crop to ch0_crop_height rows from row ch0_crop_top, full width
      * (both even; 0 = no crop). A height in whole 16-row macroblocks lets an encoder read the output as is. */
     uint16_t ch0_crop_top, ch0_crop_height;
+    /* CH0 only, set before begin, instead of the crop: RESIZER_CTRL.SCALE preset (6: 1280x720; 0: no resizer) and its
+     * size, checked against RESIZER_OUT_W/H. The session's y_stride/uv_stride follow the output width. */
+    uint8_t ch0_scale;
+    uint16_t ch0_out_width, ch0_out_height;
     fx1_isp_ch2_stream_t ch2_stream; /* CH0 only, set before begin. */
     bool ch2_only; /* Derived when output_rgb888_640x640 is set with zero NV12 spans. */
     bool vp_direct_ingress; /* VP_FX1_V3.0 ISP_INGRESS direct stream mode (IDMA_EN=0). */

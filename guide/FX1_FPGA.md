@@ -409,3 +409,8 @@ fx1_fpga_uart.py run app.elf --loader fx1_fpga_loader.elf --load-baud 1250000 --
 
 12 MB: ước ~100 s ở 1 250 000 Bd (115200 Bd: ~17 phút). Baud không chạy được thì công cụ tự quay về 115200. Test giao thức trên
 PC: `tools/fx1_fpga/tests/run_test.sh`.
+
+Đo fps khi có NPU: ứng dụng gửi video nhiều gói/giây có thể bật `FX1_FPGA_FAST_SEND_PATH` (linker) cùng `NEON_FAST_SEND_PATH`
+(compiler): SRTP, AES-GCM và UDP mỗi gói chạy từ ISRAM, SHA-256 phần mềm ra khỏi ISRAM. ISP CH0 có thể ra 1280x720
+(`CONFIG_CAM_STREAM_ISP_720P`). Theo dõi ứng dụng đang chạy mà không dừng nó:
+`fx1_fpga_uart.py watch [--seconds N] [--key K] [--until T] [--log F]`. Cả ba mới build và kiểm trên PC.

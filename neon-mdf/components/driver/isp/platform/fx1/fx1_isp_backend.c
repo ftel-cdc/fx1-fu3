@@ -106,6 +106,9 @@ static neon_camera_result_t begin(void *device, const neon_isp_session_config_t 
         return NEON_CAMERA_UNSUPPORTED; /* No MMIO mutation before this return. */
     if(use_rgb && ((!use_ch1 && !ch2_only) || width!=1920u || height!=1080u))
         return NEON_CAMERA_UNSUPPORTED;
+    if (b->ch0_scale && (use_rgb || use_ch1 || b->ch0_crop_height || !b->ch0_out_width || !b->ch0_out_height ||
+                         b->ch0_out_width > width || b->ch0_out_height > height || c->y_stride < b->ch0_out_width))
+        return NEON_CAMERA_UNSUPPORTED;
     const fx1_isp_ch2_stream_t *s2 = &b->ch2_stream;
     if (s2->enabled) {
         if (use_rgb || use_ch1 || !s2->crop_width || !s2->crop_height ||
@@ -254,7 +257,7 @@ static neon_camera_result_t progress_setup(fx1_isp_backend_t *b)
             } else {
                 wr(b, b->ch1_only ? R(CH1_CROP_CTRL) : R(CH0_CROP_CTRL), 0);
             }
-            wr(b, O(RESIZER_CTRL), 0);
+            wr(b, O(RESIZER_CTRL), b->ch0_scale ? ((uint32_t)b->ch0_scale << 3) | 5u : 0u);
             if (b->ch1_only) { wr(b, R(CH1_CROP_ORIGIN), 0); wr(b, R(CH1_CROP_SIZE), 0); }
         } else {
             /* Strictly disable CH0 & CH1 pipelines (clears any residual resident monitor state). */
@@ -477,6 +480,7 @@ static neon_camera_result_t poll(void *device, neon_isp_session_observation_t *o
                (rd(b,O(RESIZER_STATUS))&M(RESIZER_STATUS_BUSY)))return NEON_CAMERA_PENDING;
             neon_camera_result_t active=neon_isp_active_geometry(&b->config,&width,&height);
             if(!b->ch1_only && b->ch0_crop_height) height=b->ch0_crop_height; /* CH0 FullRes crop */
+            if(b->ch0_scale) {width=b->ch0_out_width;height=b->ch0_out_height;}
             if(active!=NEON_CAMERA_OK ||
                rd(b,O(RESIZER_OUT_W))!=width || rd(b,O(RESIZER_OUT_H))!=height) {
                 b->faulted=true;o->flags|=NEON_ISP_OBS_FAULT;return NEON_CAMERA_OK;

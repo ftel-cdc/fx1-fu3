@@ -33,6 +33,12 @@
 #define CAM_MIPI_XPHY_DLY_CFG23 (FX1_FPGA_CAM_MON_BASE + 0x1CU)
 #define CAM_MIPI_XPHY_LOAD_US 10U
 #define CAM_MIPI_LANES_4 3U
+/* This file fills the rest of the ISRAM on FX1_FPGA_CAM_SYSRAM (fx1_fpga_fast.ld.inc); its polling loop need not. */
+#if defined(FX1_FPGA_IMAGE_SYSRAM)
+#define CAM_MIPI_WINDOW __attribute__((section(".window")))
+#else
+#define CAM_MIPI_WINDOW
+#endif
 
 static uint32_t cam_mipi_ms(uint64_t ticks) {
     return (uint32_t)(ticks / (FX1_MTIME_HZ / 1000U));
@@ -84,7 +90,7 @@ void cam_mipi_clear(void) {
     fx1_write32(C(IRQ_STATUS), CAM_MIPI_IRQ_CLEAR);
 }
 
-bool cam_mipi_confirm(uint32_t timeout_ms, void (*service)(void)) {
+CAM_MIPI_WINDOW bool cam_mipi_confirm(uint32_t timeout_ms, void (*service)(void)) {
     const uint64_t start = fx1_mtime();
     for (;;) {
         const uint32_t up =

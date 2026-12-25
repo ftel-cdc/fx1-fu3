@@ -759,6 +759,65 @@ static void probe_cache(void)
     expect(slept > 990000u && slept < 1010000u, "mcycle counts at 100 MHz through wfi");
 }
 
+/* NEO NPU of camera Profile 2/3 (fx1_v2_fpga camera_bringup/PROFILE_3_DUAL.md): identity registers and one 1 KiB copy
+ * DDR4 -> NPU SRAM -> DDR4 by its DMA in the Profile 3 region 0xA4000000. Images without an NPU trap at the first read:
+ * reported as absent, not as a failure. Register offsets: neon_mdf runtime_npu/platform/FX1_VP1902. */
+#define NPU_BASE 0x08500000u
+#define NPU_SAURIA (NPU_BASE + 0x10000u)
+#define NPU_GVU (NPU_BASE + 0x20000u)
+#define NPU_DMA (NPU_BASE + 0x30000u)
+#define NPU_TEST_SOURCE 0xA4000000u
+#define NPU_TEST_TARGET 0xA4010000u
+#define NPU_TEST_BYTES 1024u
+
+static uint32_t npu_copy(uint32_t source, uint32_t target)
+{
+    REG(NPU_DMA + 0x10u) = source;
+    REG(NPU_DMA + 0x20u) = target;
+    REG(NPU_DMA + 0x30u) = NPU_TEST_BYTES;
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+    REG(NPU_DMA) = 0x3u;
+    for (uint32_t polls = 0u; polls < 100000u; ++polls) {
+        if ((REG(NPU_DMA + 0x0Cu) & 0x3u) == 0x3u) {
+            REG(NPU_DMA + 0x0Cu) = 0x3u;
+            return 1u;
+        }
+    }
+    return 0u;
+}
+
+static void probe_npu(void)
+{
+    uint32_t id;
+    const uint32_t cause = probe_try_load(NPU_BASE, &id);
+    if (cause != 0u || (id >> 24) != 0xC0u) {
+        line_hex("npu_absent_value", cause != 0u ? cause : id);
+        return;
+    }
+    line_hex("npu_dfc_id", id);
+    line_hex("npu_sauria_id", REG(NPU_SAURIA));
+    line_hex("npu_sauria_version", REG(NPU_SAURIA + 0x1Cu));
+    line_hex("npu_dma_id", REG(NPU_DMA));
+    line_hex("npu_gvu", REG(NPU_GVU));
+    line_hex("npu_dfc_word_113", REG(NPU_BASE + 0x1D0u)); /* mapped: 113 DFC words, what the runtime needs */
+    line_hex("npu_dfc_past_end", REG(NPU_BASE + 0x1D4u)); /* 1badadd2 */
+    expect((REG(NPU_SAURIA) >> 24) == 0xACu && REG(NPU_SAURIA + 0x1Cu) == 0x00772020u, "NPU SAURIA identity");
+    expect((REG(NPU_DMA) >> 24) == 0x2Du && (REG(NPU_GVU) & 1u) == 0u, "NPU DMA identity, GVU idle");
+    expect(REG(NPU_BASE + 0x1D0u) != 0x1BADADD2u && REG(NPU_BASE + 0x1D4u) == 0x1BADADD2u, "NPU has 113 DFC words");
+    for (uint32_t i = 0u; i < NPU_TEST_BYTES / 4u; ++i) {
+        REG(NPU_TEST_SOURCE + 4u * i) = i * 0x9E3779B1u;
+        REG(NPU_TEST_TARGET + 4u * i) = 0u;
+    }
+    REG(NPU_DMA + 0x04u) = 0x3u;
+    const uint32_t start = cycles();
+    const uint32_t done = npu_copy(NPU_TEST_SOURCE, 0u) != 0u && npu_copy(0u, NPU_TEST_TARGET) != 0u;
+    line_dec("npu_dma_2x1k_cycles", cycles() - start);
+    uint32_t bad = 0u;
+    for (uint32_t i = 0u; i < NPU_TEST_BYTES / 4u; ++i) bad += REG(NPU_TEST_TARGET + 4u * i) != i * 0x9E3779B1u;
+    line_dec("npu_dma_bad_words", bad);
+    expect(done != 0u && bad == 0u, "NPU DMA DDR4 -> SRAM -> DDR4");
+}
+
 uint32_t probe_main(void)
 {
     put_text("\nFX1 PROBE start\n");
@@ -767,6 +826,7 @@ uint32_t probe_main(void)
     probe_exec();
     probe_profile1();
     probe_cache();
+    probe_npu();
     probe_timer();
     probe_plic();
     line_dec("failures", s_failures);

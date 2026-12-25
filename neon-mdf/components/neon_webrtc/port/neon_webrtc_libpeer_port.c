@@ -315,7 +315,7 @@ static uint16_t port_ip_checksum(const uint8_t *ip) {
 
 /* Ethernet/IPv4/UDP header + the datagram to the driver under the lwIP core lock (the stack is the driver's
  * owner). Returns 1 when queued; 0 when lwIP has to send it (no route or next-hop MAC yet, ring full, other). */
-static int port_raw_send(int s, const void *data, size_t size, const struct sockaddr *to, socklen_t tolen) {
+static FX1_SEND_PATH int port_raw_send(int s, const void *data, size_t size, const struct sockaddr *to, socklen_t tolen) {
     if (port_raw_net == NULL || to == NULL || tolen < (socklen_t)sizeof(struct sockaddr_in) ||
         to->sa_family != AF_INET || size > PORT_RAW_PAYLOAD_MAX) {
         return 0;
@@ -394,7 +394,8 @@ static int port_raw_send(int s, const void *data, size_t size, const struct sock
     return queued;
 }
 
-int neon_webrtc_port_sendto(int s, const void *data, size_t size, int flags, const struct sockaddr *to, socklen_t tolen) {
+FX1_SEND_PATH int neon_webrtc_port_sendto(int s, const void *data, size_t size, int flags, const struct sockaddr *to,
+                                           socklen_t tolen) {
     const uint64_t start = fx1_mtime();
     int ret;
     if (port_raw_send(s, data, size, to, tolen)) {
