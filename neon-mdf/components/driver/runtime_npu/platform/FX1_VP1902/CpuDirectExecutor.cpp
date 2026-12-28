@@ -351,6 +351,7 @@ int CpuDirectExecutor::pad2d(uint8_t src_sp, uint8_t dst_sp, uint8_t fill, const
   }
 }
 
+__attribute__((optimize("Os")))
 int CpuDirectExecutor::copy3(uint8_t src_sp, uint8_t dst_sp, const uint32_t *a, const Bases &b,
                              CpuDirectCoherence *coh) {
   const uint32_t src_addr = res(src_sp, a[0], b);
@@ -391,6 +392,7 @@ int CpuDirectExecutor::copy3(uint8_t src_sp, uint8_t dst_sp, const uint32_t *a, 
   return 0;
 }
 
+__attribute__((optimize("Os")))
 int CpuDirectExecutor::upsample(uint8_t src_sp, uint8_t dst_sp, uint8_t scale, const uint32_t *a,
                                 const Bases &b, CpuDirectCoherence *coh) {
   const uint32_t src_addr = res(src_sp, a[0], b);
@@ -577,6 +579,7 @@ uint32_t CpuDirectExecutor::gvuLongReadSelfTest(uint32_t scratch, uint32_t ddr) 
   return ok ? VP1902_GVU_BANK_HALF : CD_GVU_BANK_READ_MAX;
 }
 
+__attribute__((optimize("Os")))
 int CpuDirectExecutor::gvuBankRead(uint32_t src, uint32_t dst, uint32_t n) {
   if (gvu_active_) { uart_puts("[CpuDirect] ERROR GVU-bank read while the GVU runs\r\n"); return -8; }
   const uint32_t n0 = n / kGvuSeqSeg, done = n0 * kGvuSeqSeg;
@@ -627,8 +630,21 @@ int CpuDirectExecutor::dfcStart() {
   return 0;
 }
 
-int CpuDirectExecutor::dfcWait() {
-  const int rc = cd_poll(CD_DFC + 0x00u, 0x2u, 0x2u, &stats_);
+int CpuDirectExecutor::dfcWait(const GraphHooks *hooks) {
+  int rc = -1;
+  for (uint32_t k = 0u; k < CD_POLL_LIMIT; ++k) {
+    ++stats_.polls;
+    if ((fx1_npu_mmio_read32(CD_DFC + 0x00u) & 0x2u) == 0x2u) {
+      rc = 0;
+      break;
+    }
+    if ((k & 255u) == 255u) {
+#if defined(__riscv)
+      uart_tx_drain();
+#endif
+      if (hooks && hooks->on_poll) hooks->on_poll(hooks->user);
+    }
+  }
   cd_wr32(CD_DFC + 0x00u, 0x2u, &stats_);
   cd_wr32(CD_DFC + 0x0Cu, 0x1u, &stats_);
   cd_wr32(CD_DMA + 0x0Cu, 0x3u, &stats_);
@@ -842,7 +858,10 @@ int CpuDirectExecutor::run(const NeonCdProgramInstr &ins, const uint32_t *prog,
           b1 == CDP_SPACE_CONST && b2 == CDP_SPACE_LOCAL &&
           a[1] >= 0x80000u && a[1] < 0x100000u && (b3 & 1u) == 0u &&
           a[2] > 0u && a[2] <= 65536u) {
-        bram_work_touched = true;
+        if (!bram_work_touched) {
+          if (hooks && hooks->on_dfc_busy) hooks->on_dfc_busy(hooks->user, 0xFFFFFFFFu);
+          bram_work_touched = true;
+        }
         const uint32_t s_addr = res(b1, a[0], b);
         const uint32_t len = a[2];
         const uint32_t base_bus = cd_bus_addr(bram_work_);
@@ -921,7 +940,10 @@ int CpuDirectExecutor::run(const NeonCdProgramInstr &ins, const uint32_t *prog,
       break;
     case CDP_UPSAMPLE:
 #ifdef NEON_FX1_FPGA
-      if (upsample_mode_ == UPSAMPLE_BRAM) bram_work_touched = true;
+      if (upsample_mode_ == UPSAMPLE_BRAM && !bram_work_touched) {
+        if (hooks && hooks->on_dfc_busy) hooks->on_dfc_busy(hooks->user, 0xFFFFFFFFu);
+        bram_work_touched = true;
+      }
 #endif
       rc = upsample(b1, b2, b3, a, b, coh);
       break;
@@ -999,7 +1021,7 @@ int CpuDirectExecutor::run(const NeonCdProgramInstr &ins, const uint32_t *prog,
       if (hooks && hooks->on_dfc_busy && !bram_work_touched) {
         hooks->on_dfc_busy(hooks->user, step_idx);
       }
-      rc = dfcWait();
+      rc = dfcWait(hooks);
       dfc_running_ = false;
       break;
     case CDP_BASES: {
@@ -1029,6 +1051,13 @@ int CpuDirectExecutor::run(const NeonCdProgramInstr &ins, const uint32_t *prog,
       uart_put_u32("[CpuDirect] ERROR record ", i, "\r\n");
       return rc;
     }
+#ifdef NEON_FX1_FPGA
+    if (hooks && hooks->on_poll &&
+        (op == CDP_SAURIA_WAIT || op == CDP_GVU_WAIT || op == CDP_COPY3 ||
+         op == CDP_PAD2D || op == CDP_UPSAMPLE || (op == CDP_GVU_REGS && b2 != 0u))) {
+      hooks->on_poll(hooks->user);
+    }
+#endif
     i += wlen;
     if (consumed_next) {
 #ifdef NEON_FX1_FPGA

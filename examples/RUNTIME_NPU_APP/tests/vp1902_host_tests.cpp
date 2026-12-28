@@ -1040,12 +1040,19 @@ void testYoloPostprocBitExact(void)
             Vp1902YoloPostprocStats st_step{};
             assert(vp1902_yolo_postproc_step(&sjob, false, yieldAfterN, &yc, &st_step) == 1);
             assert(sjob.active && sjob.dfl_done == 17u);
-            /* Yield again right before NMS (after remaining K-17 DFL candidates) */
-            YieldCtx yc2{sjob.K - 17u};
+            /* Yield again mid-NMS class 0, mid-NMS class 1, and before C4 emit (10 FPS multi-step yield)! */
+            YieldCtx yc2{sjob.K - 17u}; /* finishes DFL, yields at phase 1 */
             assert(vp1902_yolo_postproc_step(&sjob, false, yieldAfterN, &yc2, &st_step) == 1);
-            assert(sjob.active && sjob.dfl_done == sjob.K);
-            /* Resume inside Step 0 DFC wait with no yield -> must finish 0-ULP bit-exact with 0 NPU MMIO! */
-            assert(vp1902_yolo_postproc_finish(&sjob, false, &st_step) == 0);
+            assert(sjob.active && sjob.dfl_done == sjob.K && sjob.phase == 1u);
+            /* Repeatedly yield every 3 work units across SORT -> NMS_CLS0 -> NMS_CLS1 -> C4_EMIT! */
+            uint32_t multi_yields = 0u;
+            int step_rc = 1;
+            while (step_rc == 1) {
+                YieldCtx ycm{3u};
+                step_rc = vp1902_yolo_postproc_step(&sjob, false, yieldAfterN, &ycm, &st_step);
+                if (step_rc == 1) ++multi_yields;
+            }
+            assert(step_rc == 0 && multi_yields >= 4u); /* Proves repeated yields inside NMS! */
             assert(!sjob.active && hw.starts == s2 && hw.dma1d_starts == d2);
             assert(st_step.bbox_count == st_gold.bbox_count && st_step.truncated == st_gold.truncated);
             assert(memcmp(ddr.data() + (kOutBase - kBusBase),

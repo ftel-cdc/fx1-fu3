@@ -327,7 +327,7 @@ void vp1902_csi_get_status(Vp1902MipiCsiStatus *st)
     st->xphy_dly_out23 = mmio_rd(XPHY_BASE + 0x28u);
 }
 
-bool vp1902_csi_check_alive(uint32_t window_ms, uint32_t *out_delta)
+bool vp1902_csi_check_alive(uint32_t max_window_ms, uint32_t *out_delta)
 {
     if (out_delta) *out_delta = 0u;
     if (!vp1902_csi_is_present()) return false;
@@ -337,16 +337,21 @@ bool vp1902_csi_check_alive(uint32_t window_ms, uint32_t *out_delta)
         !(stream & NEON_FX1_MIPI_CSI2_STREAM_CONFIG_AXIS_ENABLE_MASK)) {
         return false;
     }
+    const uint32_t win_ms = max_window_ms ? max_window_ms : 1000u;
+    const uint32_t ticks = win_ms * (CPU_HZ / 1000u);
     const uint32_t f0 = mmio_rd(CSI_REG(FRAME_COUNT));
     const uint32_t d0 = mmio_rd(CSI_REG(FRAME_DROP_COUNT));
     const uint32_t a0 = mmio_rd(CSI_REG(LANE_ABORT_COUNT));
-    delay_ms(window_ms ? window_ms : 180u);
-    const uint32_t f1 = mmio_rd(CSI_REG(FRAME_COUNT));
-    const uint32_t d1 = mmio_rd(CSI_REG(FRAME_DROP_COUNT));
-    const uint32_t a1 = mmio_rd(CSI_REG(LANE_ABORT_COUNT));
-    const uint32_t delta = f1 - f0;
-    const uint32_t drops = d1 - d0;
-    const uint32_t aborts = a1 - a0;
+    const uint32_t start = fx1_cycles();
+    uint32_t delta = 0u, drops = 0u, aborts = 0u;
+    do {
+        if (fx1_vp1902_uart_service) fx1_vp1902_uart_service();
+        delta = mmio_rd(CSI_REG(FRAME_COUNT)) - f0;
+        drops = mmio_rd(CSI_REG(FRAME_DROP_COUNT)) - d0;
+        aborts = mmio_rd(CSI_REG(LANE_ABORT_COUNT)) - a0;
+        if (aborts != 0u) break;
+        if (delta >= 2u && drops < delta) break;
+    } while ((uint32_t)(fx1_cycles() - start) < ticks);
     if (out_delta) *out_delta = delta;
     return (delta > 0u) && (drops < delta) && (aborts == 0u);
 }
@@ -451,7 +456,7 @@ int vp1902_csi_recover_phase2(void)
     }
     mmio_wr(CSI_REG(IRQ_STATUS), 0x00FFFFFFu);
     uint32_t delta = 0u;
-    if (!vp1902_csi_check_alive(250u, &delta)) {
+    if (!vp1902_csi_check_alive(1000u, &delta)) {
         return -4;
     }
     return 0;

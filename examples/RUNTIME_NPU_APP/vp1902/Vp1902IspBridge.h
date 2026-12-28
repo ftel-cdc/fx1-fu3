@@ -83,6 +83,7 @@ typedef struct {
     bool started;
     bool returning;
     bool capture_armed;
+    bool keep_latest;
     bool captured_valid;
     uint32_t held_mask;
     uint32_t fault;
@@ -111,6 +112,15 @@ int vp1902_isp_init(Vp1902IspBridge *br, const Vp1902IspPort *port);
  * TUNE_CH2_BUF0_FRAME+4*slot, and immediately returns non-held slots via CH2_ODMA_BUF_DONE W1C
  * + CH2_ODMA_BUF_FREE W1S so ISP ODMA never stalls. Safe to call during NPU inference or UART TX. */
 void vp1902_isp_pump(Vp1902IspBridge *br);
+
+/* Ultra-low-overhead NPU-safe pump: checks CH2_ODMA_BUF_DONE (1 CSR read) and skips full poll()
+ * when no non-held CH2 slot completed, keeping DDR3 contention near zero during NPU/postproc. */
+void vp1902_isp_pump_fast(Vp1902IspBridge *br);
+
+/* Zero-wait keep-latest mode: while enabled, vp1902_isp_pump() keeps at most 1 single
+ * newest completed CH2 slot locked (leaving 3/4 slots rotating freely for ISP at any FPS) and
+ * swaps atomically whenever a newer frame_id arrives, so vp1902_isp_acquire_latest() hits in <5 us. */
+void vp1902_isp_set_keep_latest(Vp1902IspBridge *br, bool enable);
 
 /* Acquires and LOCKS the newest completed CH2 RGB888 slot (CH2_ODMA_BUF_DONE bit=1,
  * CH2_ODMA_BUF_FREE bit=0), auto-recycling any older published slots first.

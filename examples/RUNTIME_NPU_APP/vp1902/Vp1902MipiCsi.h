@@ -40,9 +40,10 @@ bool vp1902_csi_is_present(void);
 /* Reads a live snapshot of FTEL MIPI CSI-2 + XPHY registers (safe even if not FTEL CSI). */
 void vp1902_csi_get_status(Vp1902MipiCsiStatus *st);
 
-/* Checks if CSI link is healthy AND frame_count advances within window_ms (e.g. 180 ms).
- * Returns true if live frames are actively flowing into ISP (no recovery needed). */
-bool vp1902_csi_check_alive(uint32_t window_ms, uint32_t *out_delta);
+/* Checks if CSI link is healthy AND frame_count advances within max_window_ms (default 1000 ms).
+ * Early-exits as soon as >= 2 clean frames arrive (or immediately on lane abort), so it stays fast
+ * at high FPS (30/60+ FPS) while supporting low FPS down to ~1 FPS without false recovery. */
+bool vp1902_csi_check_alive(uint32_t max_window_ms, uint32_t *out_delta);
 
 /* Phase 1 of board-proven VP1902 2-phase IMX274 + FTEL CSI-2 bring-up (from FX1_MIPI_ISP_UART):
  *   1) GPIO XCLR reset + IMX274 Mode 3 (1920x1080 RAW10 RGGB, 4-lane 1.44 Gbps, 3A43=01).

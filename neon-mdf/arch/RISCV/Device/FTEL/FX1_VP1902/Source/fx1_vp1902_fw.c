@@ -14,10 +14,45 @@
 void (*fx1_vp1902_uart_service)(void) = NULL;
 static uint32_t g_uart_tx_bytes = 0u;
 static uint32_t g_uart_div = FX1_VP1902_UART_DIV_MONITOR;
+static uint8_t  g_uart_tx_ring[512];
+static uint16_t g_uart_tx_head = 0u;
+static uint16_t g_uart_tx_tail = 0u;
+static uint8_t  g_uart_tx_async = 0u;
 
 static inline void fx1_vp1902_fence(void)
 {
     __asm__ volatile("fence iorw, iorw" ::: "memory");
+}
+
+void uart_tx_drain(void)
+{
+    uint16_t t = g_uart_tx_tail;
+    const uint16_t h = g_uart_tx_head;
+    if (t == h) return;
+    for (unsigned n = 0u; n < 16u && t != h; ++n) {
+        if ((UART_REG(UART_LSR) & UART_LSR_THRE) == 0u) break;
+        UART_REG(UART_RBR_THR) = g_uart_tx_ring[t];
+        t = (uint16_t)((t + 1u) & 511u);
+    }
+    g_uart_tx_tail = t;
+    fx1_vp1902_fence();
+}
+
+void uart_tx_flush(void)
+{
+    uint32_t spins = 0u;
+    while (g_uart_tx_tail != g_uart_tx_head) {
+        uart_tx_drain();
+        if (((++spins) & 4095u) == 0u && fx1_vp1902_uart_service) {
+            fx1_vp1902_uart_service();
+        }
+    }
+}
+
+void uart_tx_set_async(int enable)
+{
+    g_uart_tx_async = enable ? 1u : 0u;
+    if (!enable) uart_tx_drain();
 }
 
 uint32_t fx1_cycles(void)
@@ -29,6 +64,21 @@ uint32_t fx1_cycles(void)
 
 void fx1_vp1902_uart_putc(char value)
 {
+    if (g_uart_tx_async) {
+        const uint16_t next = (uint16_t)((g_uart_tx_head + 1u) & 511u);
+        uint32_t spins = 0u;
+        while (next == g_uart_tx_tail) {
+            uart_tx_drain();
+            if (((++spins) & 4095u) == 0u && fx1_vp1902_uart_service) {
+                fx1_vp1902_uart_service();
+            }
+        }
+        g_uart_tx_ring[g_uart_tx_head] = (uint8_t)value;
+        g_uart_tx_head = next;
+        uart_tx_drain();
+        return;
+    }
+    if (g_uart_tx_tail != g_uart_tx_head) uart_tx_flush();
     if (((++g_uart_tx_bytes) & 127u) == 0u && fx1_vp1902_uart_service) {
         fx1_vp1902_uart_service();
     }
@@ -49,6 +99,10 @@ int fx1_vp1902_uart_getc(uint8_t *value)
 
 void uart_raw_putc(uint8_t value)
 {
+    if (g_uart_tx_tail != g_uart_tx_head) uart_tx_flush();
+    if (((++g_uart_tx_bytes) & 127u) == 0u && fx1_vp1902_uart_service) {
+        fx1_vp1902_uart_service();
+    }
     while ((UART_REG(UART_LSR) & UART_LSR_THRE) == 0u) fx1_vp1902_fence();
     UART_REG(UART_RBR_THR) = value;
     fx1_vp1902_fence();
@@ -87,6 +141,7 @@ void uart_put_u32(const char *prefix, uint32_t value, const char *suffix)
 void uart_set_divisor(uint32_t divisor)
 {
     if (divisor == 0u || divisor > 0xFFFFu) return;
+    uart_tx_flush();
     while ((UART_REG(UART_LSR) & UART_LSR_TEMT) == 0u) fx1_vp1902_fence();
     UART_REG(UART_LCR) = 0x80u;
     fx1_vp1902_fence();

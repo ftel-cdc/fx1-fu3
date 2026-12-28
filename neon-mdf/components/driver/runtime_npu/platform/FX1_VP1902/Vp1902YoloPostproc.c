@@ -631,6 +631,8 @@ static __attribute__((noinline)) uint32_t pp_c1_scan_windows(const uint8_t *cls_
                                                              const uint32_t row_masks[PP_WIN_ROWS],
                                                              int32_t q_min,
                                                              uint32_t k_cap,
+                                                             vp1902_pp_service_fn service_cb,
+                                                             void *service_user,
                                                              bool *over_out)
 {
     uint32_t K = 0u;
@@ -638,6 +640,7 @@ static __attribute__((noinline)) uint32_t pp_c1_scan_windows(const uint8_t *cls_
     const bool swar_c1 = (q_min >= 0 && q_min < PP_Q_NONE);
     const uint32_t add_q = swar_c1 ? ((uint32_t)(128 - q_min) * 0x01010101u) : 0u;
     for (uint32_t R = 0u; R < PP_WIN_ROWS && !over; ++R) {
+        if ((R & 3u) == 3u && service_cb) service_cb(service_user);
         const uint32_t hm = row_masks[R];
         if (hm == 0u) continue;
         const uint32_t r_end = (4u * R + 4u < PP_VIEW_ROWS) ? (4u * R + 4u) : PP_VIEW_ROWS;
@@ -851,22 +854,35 @@ static __attribute__((noinline)) void pp_decode_dfl_quad_ddr(const uint8_t *reg_
 /* ---- C3 fast-reject division-free greedy NMS (bit-exact to Q3 PostProcYolov8.cpp) ----
  * Uses 32-bit IoU arithmetic whenever nd*max_area fits in 31 bits (2 mul vs 9 mul/mulhu),
  * plus word-bitmask skipping over suppressed candidates via inline pp_ctz32(). */
-static uint32_t pp_nms(uint32_t lo,
-                       uint32_t hi,
-                       const Vp1902YoloPostprocConfig *cfg,
-                       bool fast_u32,
-                       uint32_t *ev_out)
+/* Resumable per-row flat-SoA greedy NMS (yields <150 us when should_yield() triggers). */
+static bool pp_nms_step(uint32_t *t_io,
+                        uint32_t hi,
+                        const Vp1902YoloPostprocConfig *cfg,
+                        bool fast_u32,
+                        uint32_t *kept_io,
+                        uint32_t *ev_io,
+                        vp1902_pp_yield_fn should_yield,
+                        void *yield_user,
+                        vp1902_pp_service_fn service_cb,
+                        void *service_user)
 {
-    uint32_t kept = 0u;
-    uint32_t ev = 0u;
+    uint32_t kept = *kept_io;
+    uint32_t ev = *ev_io;
     const uint32_t nms_n32 = cfg->nms_n;
     const uint32_t nd32 = cfg->nms_n + cfg->nms_d;
     const uint64_t nms_n64 = (uint64_t)nms_n32;
     const uint64_t nd64 = (uint64_t)nd32;
     const uint32_t hi_w = (hi + 31u) >> 5;
 
-    for (uint32_t t = lo; t < hi; ++t) {
+    for (uint32_t t = *t_io; t < hi; ++t) {
+        if ((t & 3u) == 3u && service_cb) service_cb(service_user);
         if (!pp_bit_get(g_pp_alive, t)) continue;
+        if (should_yield && should_yield(yield_user)) {
+            *t_io = t;
+            *kept_io = kept;
+            *ev_io = ev;
+            return false;
+        }
         pp_bit_set(g_pp_keep, t);
         ++kept;
         const YoloNmsBox *bt = &g_pp_nms_box[t];
@@ -914,8 +930,10 @@ static uint32_t pp_nms(uint32_t lo,
             }
         }
     }
-    *ev_out += ev;
-    return kept;
+    *t_io = hi;
+    *kept_io = kept;
+    *ev_io = ev;
+    return true;
 }
 
 static inline int32_t pp_restore_q4(int32_t v, int32_t p_off, int32_t m_q16, int32_t crop_q4, int32_t lim_q4)
@@ -1075,7 +1093,7 @@ int vp1902_yolo_postproc_begin(const Vp1902YoloPostprocPort *port,
                 g_pp_cnt[0][qi] = 0u;
                 g_pp_cnt[1][qi] = 0u;
             }
-            K = pp_c1_scan_windows(cls_ptr, row_masks, q_min, k_cap, &over);
+            K = pp_c1_scan_windows(cls_ptr, row_masks, q_min, k_cap, service_cb, service_user, &over);
         } else {
             /* CPU fallback scan over all 8,400 anchors (2,100 word pairs; SWAR fast-skip!). */
             const uint8_t *cls_ptr = pp_bus_ptr(port, active_cls_bus);
@@ -1084,6 +1102,7 @@ int vp1902_yolo_postproc_begin(const Vp1902YoloPostprocPort *port,
                 g_pp_cnt[1][qi] = 0u;
             }
             for (uint32_t a0 = 0u; a0 < VP1902_YOLO_ANCHORS && !over; a0 += 4u) {
+                if ((a0 & 1023u) == 0u && service_cb) service_cb(service_user);
                 const uint32_t w0 = pp_rd32(cls_ptr, a0);
                 const uint32_t w1 = pp_rd32(cls_ptr, VP1902_YOLO_ANCHORS + a0);
                 if (swar_c1) {
@@ -1148,6 +1167,7 @@ int vp1902_yolo_postproc_begin(const Vp1902YoloPostprocPort *port,
     }
 
     /* ---- Stage C2: Coalesced NPU TDMA reg gather -> DATA BRAM (+ optional pack for CPU||NPU async) ---- */
+    if (service_cb) service_cb(service_user);
     const bool do_pack = pack_for_async && use_bram && (bufs->bram_work_bytes >= 131072u);
     const uint32_t c2_scratch_bus = do_pack ? bufs->bram_work_bus_addr : bram_work_bus;
     const uint32_t c2_scratch_avail = do_pack ? 65536u : bram_work_avail;
@@ -1159,6 +1179,7 @@ int vp1902_yolo_postproc_begin(const Vp1902YoloPostprocPort *port,
 
     uint32_t i = 0u;
     while (i < K) {
+        if (service_cb) service_cb(service_user);
         if (use_bram && max_span >= 8u) {
             const uint32_t a_lo = (uint32_t)g_pp_cand[i].a & ~3u;
             uint32_t j = i;
@@ -1202,6 +1223,7 @@ int vp1902_yolo_postproc_begin(const Vp1902YoloPostprocPort *port,
                     }
                 } else {
                     for (uint32_t m = i; m <= j; ++m) {
+                        if ((m & 7u) == 7u && service_cb) service_cb(service_user);
                         const uint32_t rel = (uint32_t)g_pp_cand[m].a - a_lo;
                         pp_decode_dfl_from_buf(bram_reg_ptr + rel, span, &g_pp_cand[m]);
                     }
@@ -1235,6 +1257,8 @@ int vp1902_yolo_postproc_begin(const Vp1902YoloPostprocPort *port,
 
     job->port = port;
     job->cfg = cfg;
+    job->service_cb = service_cb;
+    job->service_user = service_user;
     job->boxes_dst_bus_addr = bufs->boxes_dst_bus_addr;
     job->bram_work_bus = bram_work_bus;
     job->bram_work_avail = bram_work_avail;
@@ -1272,75 +1296,120 @@ int vp1902_yolo_postproc_step(Vp1902YoloPostprocJob *job,
 
     const uint32_t t_fin0 = fast_pp_cycles(port, direct_hw);
 
-    if (job->reg_packed_in_bram && job->dfl_done < K) {
-        const uint32_t tc0 = fast_pp_cycles(port, direct_hw);
-        const uint8_t *pack_ptr = pp_bus_ptr(port, job->pack_bram_bus);
-        uint32_t m = job->dfl_done;
-        for (; m < K; ++m) {
-            if (should_yield && should_yield(yield_user)) {
-                const uint32_t now = fast_pp_cycles(port, direct_hw);
-                job->dfl_done = m;
-                job->st.c2_dfl_cycles += now - tc0;
-                job->finish_cycles += now - t_fin0;
-                return 1;
+    /* Phase 0: Packed BRAM C2 DFL decode (yields per candidate ~110 us). */
+    if (job->phase == 0u) {
+        if (job->reg_packed_in_bram && job->dfl_done < K) {
+            const uint32_t tc0 = fast_pp_cycles(port, direct_hw);
+            const uint8_t *pack_ptr = pp_bus_ptr(port, job->pack_bram_bus);
+            for (uint32_t m = job->dfl_done; m < K; ++m) {
+                if ((m & 7u) == 7u && job->service_cb) job->service_cb(job->service_user);
+                if (should_yield && should_yield(yield_user)) {
+                    const uint32_t now = fast_pp_cycles(port, direct_hw);
+                    job->dfl_done = m;
+                    job->st.c2_dfl_cycles += now - tc0;
+                    job->finish_cycles += now - t_fin0;
+                    return 1;
+                }
+                pp_decode_dfl_packed64(pack_ptr + m * 64u, &g_pp_cand[m]);
             }
-            pp_decode_dfl_packed64(pack_ptr + m * 64u, &g_pp_cand[m]);
+            job->dfl_done = K;
+            job->st.c2_dfl_cycles += fast_pp_cycles(port, direct_hw) - tc0;
         }
-        job->dfl_done = K;
-        job->st.c2_dfl_cycles += fast_pp_cycles(port, direct_hw) - tc0;
+        job->phase = 1u;
     }
 
+    /* Phase 1: Per-class Counting Sort + Flat-SoA box scatter. */
+    if (job->phase == 1u) {
+        if (should_yield && should_yield(yield_user)) {
+            job->finish_cycles += fast_pp_cycles(port, direct_hw) - t_fin0;
+            return 1;
+        }
+        const uint32_t t_c3_0 = fast_pp_cycles(port, direct_hw);
+        uint32_t pos = 0u;
+        const int32_t qi_lo = (int32_t)q_lo;
+        for (uint32_t k = 0u; k < 2u; ++k) {
+            for (int32_t qi = 255; qi >= qi_lo; --qi) {
+                const uint32_t c = g_pp_cnt[k][qi];
+                g_pp_cnt[k][qi] = (uint16_t)pos;
+                pos += c;
+            }
+        }
+        uint32_t n0 = 0u;
+        uint32_t max_area = 0u;
+        for (uint32_t n = 0u; n < K; ++n) {
+            const YoloCand *c = &g_pp_cand[n];
+            const uint32_t dst = g_pp_cnt[c->k][c->q + 128]++;
+            g_pp_order[dst] = (uint16_t)n;
+            const int32_t bw = (int32_t)c->x2 - (int32_t)c->x1;
+            const int32_t bh = (int32_t)c->y2 - (int32_t)c->y1;
+            const uint32_t ar = (bw > 0 && bh > 0) ? ((uint32_t)bw * (uint32_t)bh) : 0u;
+            g_pp_nms_box[dst].x1 = c->x1;
+            g_pp_nms_box[dst].y1 = c->y1;
+            g_pp_nms_box[dst].x2 = c->x2;
+            g_pp_nms_box[dst].y2 = c->y2;
+            g_pp_nms_box[dst].area = ar;
+            if (ar > max_area) max_area = ar;
+            if (c->k == 0u) ++n0;
+        }
+        const uint32_t words = (K + 31u) >> 5;
+        for (uint32_t w = 0u; w < words; ++w) {
+            g_pp_alive[w] = ~0u;
+            g_pp_keep[w] = 0u;
+        }
+        const uint64_t nd_u64 = (uint64_t)cfg->nms_n + (uint64_t)cfg->nms_d;
+        job->fast_u32 = (nd_u64 * (uint64_t)max_area <= 0x7FFFFFFFull) &&
+                        ((uint64_t)cfg->nms_n * (uint64_t)max_area * 2ull <= 0xFFFFFFFFull);
+        job->n0 = n0;
+        job->nms_t = 0u;
+        job->nms_kept = 0u;
+        job->nms_evals = 0u;
+        job->st.c3_nms_cycles += fast_pp_cycles(port, direct_hw) - t_c3_0;
+        job->phase = 2u;
+    }
+
+    /* Phase 2: Resumable NMS class 0 (HEAD). */
+    if (job->phase == 2u) {
+        const uint32_t tn0 = fast_pp_cycles(port, direct_hw);
+        const bool done0 = pp_nms_step(&job->nms_t, job->n0, cfg, job->fast_u32,
+                                       &job->nms_kept, &job->nms_evals, should_yield, yield_user,
+                                       job->service_cb, job->service_user);
+        const uint32_t now = fast_pp_cycles(port, direct_hw);
+        job->st.c3_nms_cycles += now - tn0;
+        if (!done0) {
+            job->finish_cycles += now - t_fin0;
+            return 1;
+        }
+        job->nms_t = job->n0;
+        job->phase = 3u;
+    }
+
+    /* Phase 3: Resumable NMS class 1 (PERSON). */
+    if (job->phase == 3u) {
+        const uint32_t tn1 = fast_pp_cycles(port, direct_hw);
+        const bool done1 = pp_nms_step(&job->nms_t, K, cfg, job->fast_u32,
+                                       &job->nms_kept, &job->nms_evals, should_yield, yield_user,
+                                       job->service_cb, job->service_user);
+        const uint32_t now = fast_pp_cycles(port, direct_hw);
+        job->st.c3_nms_cycles += now - tn1;
+        if (!done1) {
+            job->finish_cycles += now - t_fin0;
+            return 1;
+        }
+        job->st.kept_nms = job->nms_kept;
+        job->st.iou_evals = job->nms_evals;
+        job->phase = 4u;
+    }
+
+    /* Phase 4: Merge (q desc, class 0 first), restore to ISP pixels, 0-ULP FP32 emit. */
     if (should_yield && should_yield(yield_user)) {
         job->finish_cycles += fast_pp_cycles(port, direct_hw) - t_fin0;
         return 1;
     }
 
+    const uint32_t n0 = job->n0;
     Vp1902YoloPostprocStats st = job->st;
     job->active = false;
 
-    /* ---- Stage C3: Per-class Counting Sort (active [q_lo..255] only!) + Flat-SoA 32-bit NMS ---- */
-    const uint32_t t_c3_0 = fast_pp_cycles(port, direct_hw);
-    uint32_t pos = 0u;
-    const int32_t qi_lo = (int32_t)q_lo;
-    for (uint32_t k = 0u; k < 2u; ++k) {
-        for (int32_t qi = 255; qi >= qi_lo; --qi) {
-            const uint32_t c = g_pp_cnt[k][qi];
-            g_pp_cnt[k][qi] = (uint16_t)pos;
-            pos += c;
-        }
-    }
-    uint32_t n0 = 0u;
-    uint32_t max_area = 0u;
-    for (uint32_t n = 0u; n < K; ++n) {
-        const YoloCand *c = &g_pp_cand[n];
-        const uint32_t dst = g_pp_cnt[c->k][c->q + 128]++;
-        g_pp_order[dst] = (uint16_t)n;
-        const int32_t bw = (int32_t)c->x2 - (int32_t)c->x1;
-        const int32_t bh = (int32_t)c->y2 - (int32_t)c->y1;
-        const uint32_t ar = (bw > 0 && bh > 0) ? ((uint32_t)bw * (uint32_t)bh) : 0u;
-        g_pp_nms_box[dst].x1 = c->x1;
-        g_pp_nms_box[dst].y1 = c->y1;
-        g_pp_nms_box[dst].x2 = c->x2;
-        g_pp_nms_box[dst].y2 = c->y2;
-        g_pp_nms_box[dst].area = ar;
-        if (ar > max_area) max_area = ar;
-        if (c->k == 0u) ++n0;
-    }
-    const uint32_t words = (K + 31u) >> 5;
-    for (uint32_t w = 0u; w < words; ++w) {
-        g_pp_alive[w] = ~0u;
-        g_pp_keep[w] = 0u;
-    }
-    const uint64_t nd_u64 = (uint64_t)cfg->nms_n + (uint64_t)cfg->nms_d;
-    const bool fast_u32 = (nd_u64 * (uint64_t)max_area <= 0x7FFFFFFFull) &&
-                          ((uint64_t)cfg->nms_n * (uint64_t)max_area * 2ull <= 0xFFFFFFFFull);
-    uint32_t evals = 0u;
-    const uint32_t kept = pp_nms(0u, n0, cfg, fast_u32, &evals) + pp_nms(n0, K, cfg, fast_u32, &evals);
-    st.c3_nms_cycles = fast_pp_cycles(port, direct_hw) - t_c3_0;
-    st.kept_nms = kept;
-    st.iou_evals = evals;
-
-    /* ---- Stage C4: Merge (q desc, class 0 first), restore to ISP pixels, 0-ULP FP32 emit ---- */
     const uint32_t t_c4_0 = fast_pp_cycles(port, direct_hw);
     const bool stage_boxes_in_bram =
         (allow_dma_writeback && job->use_bram && job->bram_work_avail >= VP1902_YOLO_BBOX_PAYLOAD_MAX);
@@ -1383,6 +1452,7 @@ int vp1902_yolo_postproc_step(Vp1902YoloPostprocJob *job,
         pp_wr32(emit_ptr, off + 16u, vp1902_yolo_postproc_q4_to_f32_bits((uint32_t)X2));
         pp_wr32(emit_ptr, off + 20u, vp1902_yolo_postproc_q4_to_f32_bits((uint32_t)Y2));
         ++count;
+        if ((count & 31u) == 31u && job->service_cb) job->service_cb(job->service_user);
     }
 
     if (stage_boxes_in_bram && count > 0u) {

@@ -43,6 +43,7 @@ bool g_bram_dma_ok = false;
 bool g_bram_accel_on = false;
 bool g_tdma_shadow_ok = false;
 bool g_step_log = false; /* per-step timing CSV off by default (enable with `steplog on`) */
+uint8_t g_stream_log_mode = 0u; /* 0=full (non-blocking TX), 1=compact, 2=off */
 bool g_dfc_sauria_ok = false;
 uint32_t g_dfc_flags = VP1902_SAURIA_VBANK2_FULL;
 bool g_sauria_gvu_ok = false;
@@ -73,16 +74,20 @@ constexpr uint32_t kDfcScratchAddr     = FX1_VP1902_NPU_WORK_BASE + 0x004D0000u;
 constexpr uint32_t kUpsTestScratchAddr = FX1_VP1902_NPU_WORK_BASE + 0x004E0000u; /* 16 KiB upsample A/B probe (src 3200 B + dst 12800 B) */
 constexpr uint32_t kUploadChunk = 1024u;
 constexpr uint32_t kRxTimeoutCycles = 5u * FX1_VP1902_CLOCK_HZ;
-constexpr uint32_t kAcquireTimeoutCycles = 2u * FX1_VP1902_CLOCK_HZ;
-constexpr uint32_t kPumpIntervalCycles = FX1_VP1902_CLOCK_HZ / 15u; /* ~66.7 ms throttle (< 3-slot 100 ms CH2 margin) */
+constexpr uint32_t kAcquireTimeoutCycles = 5u * FX1_VP1902_CLOCK_HZ; /* supports ISP down to 0.2 FPS */
+constexpr uint32_t kPumpIntervalCycles = FX1_VP1902_CLOCK_HZ / 200u; /* 5 ms 1-CSR fast-path (~0.5 us idle, safe up to 200+ FPS) */
+
+bool g_in_isp_pump = false;
 
 void ispPumpTrampoline(void)
 {
-    if (g_isp_ok) {
-        g_last_pump_cycles = fx1_cycles();
-        vp1902_isp_pump(&g_isp);
-        vp1902_isp_3a_drain(&g_isp_3a, &g_isp);
-    }
+    uart_tx_drain();
+    if (!g_isp_ok || g_in_isp_pump) return;
+    g_in_isp_pump = true;
+    vp1902_isp_pump(&g_isp);
+    vp1902_isp_3a_drain(&g_isp_3a, &g_isp);
+    g_last_pump_cycles = fx1_cycles();
+    g_in_isp_pump = false;
 }
 
 void isp3aObsTrampoline(void *user, const neon_isp_session_observation_t *obs)
@@ -115,12 +120,22 @@ void sensorServiceCb(void *u) { (void)u; ispPumpTrampoline(); }
 void ispPumpCb(void *user)
 {
     (void)user;
-    if (!g_isp_ok) return;
+    uart_tx_drain();
+    if (!g_isp_ok || g_in_isp_pump) return;
     const uint32_t now = fx1_cycles();
     if ((now - g_last_pump_cycles) >= kPumpIntervalCycles) {
-        g_last_pump_cycles = now;
-        vp1902_isp_pump(&g_isp);
+        g_in_isp_pump = true;
+        /* 1-CSR fast check + at most 1x BRAM-stack poll (NO 5x 3a_drain loop!) -> zero DDR3 storm. */
+        vp1902_isp_pump_fast(&g_isp);
+        /* Stamp AFTER pump completes so slow DDR3 contention can never self-trigger back-to-back. */
+        g_last_pump_cycles = fx1_cycles();
+        g_in_isp_pump = false;
     }
+}
+
+void uartServiceCb(void)
+{
+    ispPumpCb(nullptr);
 }
 
 void logHex(const char *label, uint32_t v)
@@ -724,7 +739,7 @@ void probeFastPreprocSelfTests(void)
         __asm__ volatile("fence iorw, iorw" ::: "memory");
         Vp1902PreprocStats st{};
         if (vp1902_npu_sram_gvu_hwc_to_nchw_int8(&probe_port, kSrcAddr, kDstAddr, kW, kH, kW * 3u,
-                                                 kGvuLutScratchAddr, nullptr, nullptr, nullptr, &st) == 0) {
+                                                 kGvuLutScratchAddr, nullptr, ispPumpCb, nullptr, &st) == 0) {
             bool ok = true;
             for (uint32_t i = 0u; i < kBytes; ++i) {
                 if (dst[i] != gold[i]) { ok = false; break; }
@@ -739,7 +754,7 @@ void probeFastPreprocSelfTests(void)
         __asm__ volatile("fence iorw, iorw" ::: "memory");
         Vp1902PreprocStats st{};
         if (vp1902_npu_dma_sram_hwc_to_nchw(&probe_port, kSrcAddr, kDstAddr, kW, kH, kW * 3u,
-                                            nullptr, nullptr, &st) == 0) {
+                                            ispPumpCb, nullptr, &st) == 0) {
             bool ok = true;
             for (uint32_t i = 0u; i < kBytes; ++i) {
                 if (static_cast<uint8_t>(dst[i] ^ 0x80u) != gold[i]) { ok = false; break; }
@@ -755,7 +770,7 @@ void probeFastPreprocSelfTests(void)
         __asm__ volatile("fence iorw, iorw" ::: "memory");
         Vp1902PreprocStats st{};
         if (vp1902_npu_dma_hwc_to_nchw(&probe_port, kSrcAddr, kDstAddr, kW, kH, kW * 3u,
-                                       nullptr, nullptr, &st) == 0) {
+                                       ispPumpCb, nullptr, &st) == 0) {
             bool ok = true;
             for (uint32_t i = 0u; i < kBytes; ++i) {
                 if (static_cast<uint8_t>(dst[i] ^ 0x80u) != gold[i]) { ok = false; break; }
@@ -772,7 +787,7 @@ void probeFastPreprocSelfTests(void)
             lcg = lcg * 1664525u + 1013904223u;
             src[i] = static_cast<uint8_t>((lcg >> 24) ^ (i & 0xFFu));
         }
-        (void)vp1902_rgb888_to_nchw(src, gold, kW512, kH512, VP1902_INPUT_ENC_INT8_M128, nullptr, nullptr);
+        (void)vp1902_rgb888_to_nchw(src, gold, kW512, kH512, VP1902_INPUT_ENC_INT8_M128, ispPumpCb, nullptr);
         __asm__ volatile("fence iorw, iorw" ::: "memory");
         uint32_t seg512 = 0u, c512 = 0xFFFFFFFFu, w512 = 0xFFFFFFFFu;
         const uint32_t cand512 = VP1902_SAURIA_VBANK2_FULL | VP1902_DFC_FLAG_TILE512 | VP1902_DFC_FLAG_MINI_C4;
@@ -1981,28 +1996,12 @@ bool runOneInference(uint32_t iter_idx)
     return true;
 }
 
-bool wait3aConverge(void)
-{
-    if (!g_isp_3a.ready || g_isp_3a.tpg_mode || !g_isp_3a.sensor.configured || g_isp_3a.applied >= 5u) {
-        return true;
-    }
-    const uint32_t prev_calls = g_isp_3a.calls;
-    const uint32_t t3a0 = fx1_cycles();
-    const uint32_t t3a_lim = (FX1_VP1902_CLOCK_HZ / 1000u) * 45u;
-    uint8_t stop_b = 0u;
-    while ((uint32_t)(fx1_cycles() - t3a0) < t3a_lim && g_isp_3a.calls == prev_calls) {
-        ispPumpTrampoline();
-        vp1902_isp_3a_worker(&g_isp_3a, &g_isp);
-        if (fx1_vp1902_uart_getc(&stop_b) > 0) return false;
-    }
-    return true;
-}
-
 /* Autonomous continuous FPGA loop: ISP streams frames -> NPU selects latest frame ID
  * -> writes BBoxSlot to 4-slot FIFO ring [0xD2000000..0xD3FFFFFF] continuously.
+ * FPS-independent (low FPS down to <1 FPS and high FPS up to 200+ FPS): no fixed-FPS busy waits.
  * In default npu_dfc_sauria + npu_hybrid mode, overlaps frame k+1 async NPU DFC preprocess
  * in parallel with frame k CPU postproc (DFL+NMS+FP32 on DATA BRAM) + ring publish + UART print.
- * Post-convergence 3A runs non-blocking (zero 45 ms stalls). Send any byte to pause into shell. */
+ * Send any byte to pause into shell. */
 void runContinuousLoop(void)
 {
     uart_puts("STREAM_START while(1) ISP->LatestFrameID->NPU->4SlotRing[0xD2000000..0xD3FFFFFF] "
@@ -2022,7 +2021,6 @@ void runContinuousLoop(void)
             if (fx1_vp1902_uart_getc(&stop_b) > 0) break;
             ispPumpTrampoline();
             vp1902_isp_3a_worker(&g_isp_3a, &g_isp);
-            if (!wait3aConverge()) goto stream_done;
             if (!runOneInference(iter++)) {
                 if (!g_isp_ok || g_isp.fault || !g_npu_ok || !g_runner.plan().valid) break;
             }
@@ -2049,37 +2047,48 @@ void runContinuousLoop(void)
         auto dfcDoneYield = [](void *u) -> bool {
             return vp1902_npu_dfc_sauria_poll_done(static_cast<const Vp1902DfcAsyncJob *>(u));
         };
-        auto flushDeferred = [](DeferredPostCtx *d) {
-            if (!d || !d->active) return;
-            d->active = false;
-            if (!d->pp_done) {
-                if (vp1902_yolo_postproc_finish(&d->pp_job, /*allow_dma_writeback=*/false, &d->pp_st) != 0) {
-                    (void)vp1902_out_ring_abort(&g_out_ring, &d->out_h);
-                    d->fail = true;
-                    return;
-                }
-                d->pp_done = true;
-            }
-            if (!d->published) {
-                if (vp1902_out_ring_publish(&g_out_ring, &d->out_h, d->pp_st.bbox_count, d->pp_st.truncated) != 0) {
-                    (void)vp1902_out_ring_abort(&g_out_ring, &d->out_h);
-                    d->fail = true;
-                    return;
-                }
-                d->out_h.bbox_count = d->pp_st.bbox_count;
-                d->out_h.flags = d->pp_st.truncated ? VP1902_BBOX_FLAG_TRUNCATED : 0u;
-                d->published = true;
-            }
-            recordAndPrintInferOk(d->iter_idx, d->fr, d->out_h, d->pre_st, d->npu_st, d->pp_st,
-                                  d->reg_fnv, d->cls_fnv);
+        auto curNpuDfcDoneYield = [](void *) -> bool {
+            return ((*(volatile const uint32_t *)(uintptr_t)(FX1_VP1902_NPU_BASE + 0x0000u)) & 0x2u) != 0u;
         };
-        auto onStep0DfcBusy = [](void *u, uint32_t /*step_idx*/) {
-            DeferredPostCtx *d = static_cast<DeferredPostCtx *>(u);
+        auto emitStreamResult = [](DeferredPostCtx *d) {
+            if (g_stream_log_mode == 0u) {
+                uart_tx_set_async(1);
+                recordAndPrintInferOk(d->iter_idx, d->fr, d->out_h, d->pre_st, d->npu_st, d->pp_st,
+                                      d->reg_fnv, d->cls_fnv);
+                uart_tx_set_async(0);
+                return;
+            }
+            ++g_infer_count;
+            g_last_frame = d->fr;
+            g_last_stats = d->npu_st;
+            g_last_pre_stats = d->pre_st;
+            g_last_pp_stats = d->pp_st;
+            g_last_published = d->out_h;
+            g_last_reg_fnv = d->reg_fnv;
+            g_last_cls_fnv = d->cls_fnv;
+            g_last_infer_valid = true;
+            if (g_stream_log_mode == 2u) return;
+            uart_tx_set_async(1);
+            constexpr uint32_t kCycPerUs = FX1_VP1902_CLOCK_HZ / 1000000u;
+            constexpr uint32_t kCycPerMs = FX1_VP1902_CLOCK_HZ / 1000u;
+            uart_put_u32("S ", d->iter_idx, " 0x");
+            uart_put_hex(d->fr.frame_id);
+            uart_put_u32(" b=", d->pp_st.bbox_count, " ");
+            uart_put_u32("", (d->pre_st.dma_cycles + d->pre_st.xor_cycles) / kCycPerUs, "/");
+            uart_put_u32("", d->pp_st.total_cycles / kCycPerUs, "/");
+            uart_put_u32("", d->npu_st.total_cycles / kCycPerMs, "\r\n");
+            uart_tx_set_async(0);
+        };
+        auto advanceDeferred = [](DeferredPostCtx *d, vp1902_pp_yield_fn yfn, void *yuser,
+                                  void (*emit)(DeferredPostCtx *)) {
             if (!d || !d->active) return;
-            d->active = false;
             if (!d->pp_done) {
-                if (vp1902_yolo_postproc_finish(&d->pp_job, /*allow_dma_writeback=*/false, &d->pp_st) != 0) {
+                const int rc = vp1902_yolo_postproc_step(&d->pp_job, /*allow_dma_writeback=*/false,
+                                                         yfn, yuser, &d->pp_st);
+                if (rc == 1) return; /* Yielded cleanly (<150 us); resume on next DFC step! */
+                if (rc < 0) {
                     (void)vp1902_out_ring_abort(&g_out_ring, &d->out_h);
+                    d->active = false;
                     d->fail = true;
                     return;
                 }
@@ -2088,6 +2097,7 @@ void runContinuousLoop(void)
             if (!d->published) {
                 if (vp1902_out_ring_publish(&g_out_ring, &d->out_h, d->pp_st.bbox_count, d->pp_st.truncated) != 0) {
                     (void)vp1902_out_ring_abort(&g_out_ring, &d->out_h);
+                    d->active = false;
                     d->fail = true;
                     return;
                 }
@@ -2095,8 +2105,9 @@ void runContinuousLoop(void)
                 d->out_h.flags = d->pp_st.truncated ? VP1902_BBOX_FLAG_TRUNCATED : 0u;
                 d->published = true;
             }
-            recordAndPrintInferOk(d->iter_idx, d->fr, d->out_h, d->pre_st, d->npu_st, d->pp_st,
-                                  d->reg_fnv, d->cls_fnv);
+            d->active = false;
+            emit(d);
+            uart_tx_drain();
         };
 
         uint32_t raw_out_bases[VP1902_PKG_MAX_OUTPUTS]{};
@@ -2105,6 +2116,19 @@ void runContinuousLoop(void)
         Vp1902IspFrame pending_fr{};
         Vp1902PreprocStats pending_pre_st{};
         DeferredPostCtx deferred{};
+        struct StepHookState {
+            DeferredPostCtx *d;
+            bool (*npu_done)(void *);
+            void (*emit)(DeferredPostCtx *);
+            void (*advance)(DeferredPostCtx *, vp1902_pp_yield_fn, void *, void (*)(DeferredPostCtx *));
+        } hook_state{&deferred, curNpuDfcDoneYield, emitStreamResult, advanceDeferred};
+        auto onStepDfcBusy = [](void *u, uint32_t step_idx) {
+            uart_tx_drain();
+            StepHookState *hs = static_cast<StepHookState *>(u);
+            if (!hs || !hs->d || !hs->d->active) return;
+            const bool flush_now = (step_idx == 0xFFFFFFFFu);
+            hs->advance(hs->d, flush_now ? nullptr : hs->npu_done, nullptr, hs->emit);
+        };
         uint32_t pending_nchw = 0u;
         bool pending_ready = false;
         uint32_t nchw_idx = 0u;
@@ -2123,12 +2147,11 @@ void runContinuousLoop(void)
             uint8_t stop_b = 0u;
             if (fx1_vp1902_uart_getc(&stop_b) > 0) {
                 (void)retirePending();
-                flushDeferred(&deferred);
+                advanceDeferred(&deferred, nullptr, nullptr, emitStreamResult);
                 break;
             }
             ispPumpTrampoline();
             vp1902_isp_3a_worker(&g_isp_3a, &g_isp);
-            if (!pending_dfc.active && !pending_ready && !deferred.active && !wait3aConverge()) goto stream_done;
 
             vp1902_isp_3a_set_paused(&g_isp_3a, true);
             Vp1902IspFrame fr{};
@@ -2136,7 +2159,7 @@ void runContinuousLoop(void)
             uint32_t nchw_addr = 0u;
             if (pending_dfc.active) {
                 if (retirePending() != 0) {
-                    flushDeferred(&deferred);
+                    advanceDeferred(&deferred, nullptr, nullptr, emitStreamResult);
                     vp1902_isp_3a_set_paused(&g_isp_3a, false);
                     uart_puts("INFER_FAIL async dfc wait\r\n");
                     if (!g_isp_ok || g_isp.fault || !g_npu_ok) break;
@@ -2149,7 +2172,7 @@ void runContinuousLoop(void)
                 nchw_addr = pending_nchw;
                 pending_ready = false;
             } else {
-                flushDeferred(&deferred);
+                advanceDeferred(&deferred, nullptr, nullptr, emitStreamResult);
                 if (vp1902_isp_acquire_latest(&g_isp, kAcquireTimeoutCycles, &fr) != 0) {
                     vp1902_isp_3a_set_paused(&g_isp_3a, false);
                     uart_puts("INFER_FAIL isp acquire timeout\r\n");
@@ -2173,18 +2196,19 @@ void runContinuousLoop(void)
                 }
             }
 
-            /* Overlap any remaining previous-frame pp_finish + publish + UART inside Step 0 (110 ms DFC)! */
-            if (deferred.active) {
-                g_runner.setDfcBusyHook(onStep0DfcBusy, &deferred);
-            }
+            /* Enable zero-wait ISP keep_latest (holds <= 1/4 slot with newest frame_id during NPU;
+             * leaves 3/4 slots rotating continuously for ISP at any FPS) + cooperative DFC hook. */
+            vp1902_isp_set_keep_latest(&g_isp, true);
+            g_runner.setDfcBusyHook(onStepDfcBusy, &hook_state);
             Vp1902RunStats st{};
             const int npu_rc = g_runner.runToOutputs(nchw_addr, raw_out_bases,
                                                      ispPumpCb, nullptr, &st);
             g_runner.setDfcBusyHook(nullptr, nullptr);
-            if (deferred.active) flushDeferred(&deferred);
+            if (deferred.active) advanceDeferred(&deferred, nullptr, nullptr, emitStreamResult);
             vp1902_npu_dfc_invalidate_cache();
             if (npu_rc != 0 || deferred.fail) {
                 deferred.fail = false;
+                vp1902_isp_set_keep_latest(&g_isp, false);
                 vp1902_isp_3a_set_paused(&g_isp_3a, false);
                 if (npu_rc != 0) {
                     uart_put_u32("INFER_FAIL step=", st.steps_run, " rc=-");
@@ -2198,6 +2222,7 @@ void runContinuousLoop(void)
             /* Reserve BBoxSlot only after previous frame is guaranteed published (strictly <= 1 NPU_WRITING slot). */
             Vp1902OutSlotHandle out_h{};
             if (vp1902_out_ring_reserve(&g_out_ring, fr.frame_id, &out_h) != 0) {
+                vp1902_isp_set_keep_latest(&g_isp, false);
                 vp1902_isp_3a_set_paused(&g_isp_3a, false);
                 uart_puts("INFER_FAIL no writable output ring slot\r\n");
                 continue;
@@ -2215,14 +2240,15 @@ void runContinuousLoop(void)
             }
             if (ppb_rc != 0) {
                 (void)vp1902_out_ring_abort(&g_out_ring, &out_h);
+                vp1902_isp_set_keep_latest(&g_isp, false);
                 vp1902_isp_3a_set_paused(&g_isp_3a, false);
                 uart_put_u32("INFER_FAIL postproc rc=-", static_cast<uint32_t>(ppb_rc < 0 ? -ppb_rc : ppb_rc), "\r\n");
                 break;
             }
 
-            /* Launch frame k+1 async NPU DFC preprocess NOW, overlapped with frame k CPU postproc + UART!
-             * Do NOT pump before acquire_latest (pumping while unarmed discards completed CH2 slots!). */
-            if (vp1902_isp_acquire_latest(&g_isp, (FX1_VP1902_CLOCK_HZ / 1000u) * 35u, &pending_fr) == 0) {
+            /* Non-blocking acquire (<5 us from keep_latest; zero fixed-FPS spin if ISP is slower)
+             * + launch frame k+1 async NPU DFC preprocess. */
+            if (vp1902_isp_acquire_latest(&g_isp, 0u, &pending_fr) == 0) {
                 pending_nchw = kNchwPingPong[nchw_idx];
                 if (vp1902_npu_dfc_sauria_start(
                         &g_npu_dma_port, pending_fr.rgb_addr, pending_nchw,
@@ -2244,55 +2270,28 @@ void runContinuousLoop(void)
             deferred.reg_fnv = st.output_fnv1a[pl.reg_output_idx];
             deferred.cls_fnv = st.output_fnv1a[pl.cls_output_idx];
 
-            /* Run frame k CPU postproc (100% BRAM, 0 NPU MMIO) during frame k+1 DFC preprocess (~20.4 ms).
-             * Yields immediately when DFC completes so NPU Step 0 starts with 0 idle gap, then finishes
-             * any remaining DFL/NMS/C4 + publish + UART inside NPU Step 0's 110 ms autonomous DFC wait! */
-            if (deferred.pp_job.K == 0u || !pending_dfc.active) {
-                flushDeferred(&deferred);
-                vp1902_isp_3a_set_paused(&g_isp_3a, false);
-                if (deferred.fail) {
-                    deferred.fail = false;
-                    uart_puts("INFER_FAIL postproc finish/publish\r\n");
-                    break;
-                }
-            } else {
-                const int s_rc = vp1902_yolo_postproc_step(&deferred.pp_job, /*allow_dma_writeback=*/false,
-                                                           dfcDoneYield, &pending_dfc, &deferred.pp_st);
-                if (s_rc < 0) {
-                    (void)vp1902_out_ring_abort(&g_out_ring, &deferred.out_h);
-                    deferred.active = false;
-                    (void)retirePending();
-                    vp1902_isp_3a_set_paused(&g_isp_3a, false);
-                    uart_puts("INFER_FAIL postproc step\r\n");
-                    break;
-                }
-                if (s_rc == 0) {
-                    deferred.pp_done = true;
-                    if (vp1902_out_ring_publish(&g_out_ring, &deferred.out_h,
-                                                deferred.pp_st.bbox_count, deferred.pp_st.truncated) != 0) {
-                        (void)vp1902_out_ring_abort(&g_out_ring, &deferred.out_h);
-                        deferred.active = false;
-                        (void)retirePending();
-                        vp1902_isp_3a_set_paused(&g_isp_3a, false);
-                        uart_puts("INFER_FAIL ring publish\r\n");
-                        break;
-                    }
-                    deferred.out_h.bbox_count = deferred.pp_st.bbox_count;
-                    deferred.out_h.flags = deferred.pp_st.truncated ? VP1902_BBOX_FLAG_TRUNCATED : 0u;
-                    deferred.published = true;
-                }
-                /* Leave remaining postproc (if yielded) + UART print in `deferred` -> runs inside NPU Step 0! */
-                vp1902_isp_3a_set_paused(&g_isp_3a, false);
+            /* Run frame k CPU postproc (100% BRAM, 0 NPU MMIO) during frame k+1 DFC preprocess.
+             * Yields <150 us when DFC completes, resuming cooperatively across NPU Steps 0, 1, 2...;
+             * UART log is queued non-blocking (~25 us) and drained during NPU polling! */
+            advanceDeferred(&deferred, pending_dfc.active ? dfcDoneYield : nullptr, &pending_dfc, emitStreamResult);
+            vp1902_isp_3a_set_paused(&g_isp_3a, false);
+            if (deferred.fail) {
+                deferred.fail = false;
+                (void)retirePending();
+                uart_puts("INFER_FAIL postproc finish/publish\r\n");
+                break;
             }
             if (pending_dfc.active && vp1902_npu_dfc_sauria_poll_done(&pending_dfc)) {
                 (void)retirePending();
             }
         }
         (void)retirePending();
-        flushDeferred(&deferred);
+        advanceDeferred(&deferred, nullptr, nullptr, emitStreamResult);
+        vp1902_isp_set_keep_latest(&g_isp, false);
         vp1902_isp_3a_set_paused(&g_isp_3a, false);
     }
 stream_done:
+    uart_tx_flush();
     uart_puts("STREAM_PAUSED (entering UART shell; type stream to resume or exit to return)\r\n");
 }
 
@@ -2586,8 +2585,8 @@ extern "C" void cmdCsiStatus(void)
     logHex("XPHY_DLY_OUT01", cst.xphy_dly_out01);
     logHex("XPHY_DLY_OUT23", cst.xphy_dly_out23);
     uint32_t delta = 0u;
-    const bool alive = vp1902_csi_check_alive(180u, &delta);
-    uart_put_u32("CSI_ALIVE=", alive ? 1u : 0u, " delta_180ms=");
+    const bool alive = vp1902_csi_check_alive(1000u, &delta);
+    uart_put_u32("CSI_ALIVE=", alive ? 1u : 0u, " delta=");
     uart_put_u32("", delta, " tpg=");
     uart_put_u32("", cst.tpg_active ? 1u : 0u, " owned=");
     uart_put_u32("", cst.sensor_owned ? 1u : 0u, "\r\n");
@@ -2609,8 +2608,8 @@ bool startIspAndCsiPipeline(bool force_csi_recover, bool use_tpg)
         uint32_t delta = 0u;
         bool need_recover = force_csi_recover;
         if (!need_recover) {
-            if (vp1902_csi_check_alive(180u, &delta)) {
-                uart_put_u32("[CSI] FTEL CSI-2 live link OK (delta=", delta, " frames/180ms)\r\n");
+            if (vp1902_csi_check_alive(1000u, &delta)) {
+                uart_put_u32("[CSI] FTEL CSI-2 live link OK (delta=", delta, ")\r\n");
             } else {
                 uart_put_u32("[CSI] FTEL CSI-2 link unhealthy (delta=", delta, "); running 2-phase recovery...\r\n");
                 need_recover = true;
@@ -2654,7 +2653,7 @@ bool startIspAndCsiPipeline(bool force_csi_recover, bool use_tpg)
     const int isp_rc = vp1902_isp_init(&g_isp, &isp_port);
     g_isp_ok = (isp_rc == 0);
     if (g_isp_ok) {
-        fx1_vp1902_uart_service = ispPumpTrampoline;
+        fx1_vp1902_uart_service = uartServiceCb;
         applyPostprocCoordMode(g_pp_coord_mode);
         Vp1902IspStatus ist{};
         vp1902_isp_get_status(&g_isp, &ist);
@@ -2699,9 +2698,9 @@ bool startIspAndCsiPipeline(bool force_csi_recover, bool use_tpg)
     }
 
     if (has_ftel_csi && !effective_tpg && !run_phase2 && !force_csi_recover) {
-        /* Verify ISP actually receives frames (guard against CSI handoff with silent drops). */
+        /* Verify ISP actually receives frames (early-exits on first frame; 1 s budget supports >= 1 FPS). */
         const uint32_t ct0 = fx1_cycles();
-        const uint32_t clim = (FX1_VP1902_CLOCK_HZ / 1000u) * 150u;
+        const uint32_t clim = FX1_VP1902_CLOCK_HZ;
         Vp1902IspStatus chk{};
         do {
             ispPumpTrampoline();
@@ -2723,10 +2722,10 @@ bool startIspAndCsiPipeline(bool force_csi_recover, bool use_tpg)
         sio.service = sensorServiceCb;
         sio.cpu_hz = FX1_VP1902_CLOCK_HZ;
         if (vp1902_isp_3a_boot_sensor(&g_isp_3a, &g_isp, &sio)) {
-            /* Warmup up to 1.5 s (exits early once 3 live AEC+AWB+IQ cycles apply) so AWB/BLC/2DNR/CNF/EE
-             * converge before the first NPU inference frame. */
+            /* Warmup up to 3.0 s (exits early once 3 live AEC+AWB+IQ cycles apply; adapts to low or high FPS)
+             * so AWB/BLC/2DNR/CNF/EE converge before the first NPU inference frame. */
             const uint32_t wt0 = fx1_cycles();
-            const uint32_t wlim = (FX1_VP1902_CLOCK_HZ / 10u) * 15u;
+            const uint32_t wlim = 3u * FX1_VP1902_CLOCK_HZ;
             while ((uint32_t)(fx1_cycles() - wt0) < wlim && g_isp_3a.applied < 3u) {
                 ispPumpTrampoline();
                 vp1902_isp_3a_worker(&g_isp_3a, &g_isp);
@@ -3002,6 +3001,15 @@ int main(void)
                 } else if (strcmp(cmd, "steplog off") == 0) {
                     g_step_log = false;
                     uart_puts("STEPLOG_OK off\r\n");
+                } else if (strcmp(cmd, "streamlog full") == 0) {
+                    g_stream_log_mode = 0u;
+                    uart_puts("STREAMLOG_OK full\r\n");
+                } else if (strcmp(cmd, "streamlog compact") == 0) {
+                    g_stream_log_mode = 1u;
+                    uart_puts("STREAMLOG_OK compact\r\n");
+                } else if (strcmp(cmd, "streamlog off") == 0) {
+                    g_stream_log_mode = 2u;
+                    uart_puts("STREAMLOG_OK off\r\n");
                 } else if (strcmp(cmd, "archive on") == 0) {
                     g_archive_infer_rgb = true;
                     uart_puts("ARCHIVE_OK on\r\n");
@@ -3082,7 +3090,7 @@ int main(void)
                     if (g_isp_ok) {
                         if (!vp1902_isp_stop(&g_isp)) {
                             uart_puts("STOP TIMEOUT; retry exit\r\n");
-                            fx1_vp1902_uart_service = ispPumpTrampoline;
+                            fx1_vp1902_uart_service = uartServiceCb;
                             n = 0u;
                             overflow = false;
                             continue;

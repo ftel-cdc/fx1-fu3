@@ -60,6 +60,14 @@ void onDfcBusyTrampoline(void *user, uint32_t step_idx)
         ctx->dfc_busy_fn(ctx->dfc_busy_user, step_idx);
     }
 }
+
+void onPollTrampoline(void *user)
+{
+    StepHookCtx *ctx = static_cast<StepHookCtx *>(user);
+    if (ctx && ctx->service_cb) {
+        ctx->service_cb(ctx->service_user);
+    }
+}
 #endif
 
 void recordStepCycles(StepHookCtx *ctx, uint32_t now)
@@ -481,7 +489,15 @@ int Vp1902GraphRunner::validateAndPlan(const Vp1902MemoryRegions &regions)
     }
 
     const uint8_t *pkg_bytes = reinterpret_cast<const uint8_t *>(hdr);
-    const uint32_t got_crc = vp1902_crc32(0u, pkg_bytes + 16u, hdr->total_bytes - 16u);
+    uint32_t got_crc = 0u;
+    const uint32_t crc_total = hdr->total_bytes - 16u;
+    for (uint32_t off = 0u; off < crc_total; off += 16384u) {
+        const uint32_t chunk = (crc_total - off < 16384u) ? (crc_total - off) : 16384u;
+        got_crc = vp1902_crc32(got_crc, pkg_bytes + 16u + off, chunk);
+#ifdef FX1_VP1902
+        if (fx1_vp1902_uart_service) fx1_vp1902_uart_service();
+#endif
+    }
     if (got_crc != hdr->payload_crc32) {
         return -7;
     }
@@ -650,7 +666,8 @@ int Vp1902GraphRunner::runToOutputs(uint32_t input_nchw_bus_addr,
 
     CpuDirectExecutor::Bases init_b{};
     CpuDirectExecutor::GraphHooks hooks{onStepTrampoline, &hook_ctx,
-                                        dfc_busy_fn_ ? onDfcBusyTrampoline : nullptr};
+                                        dfc_busy_fn_ ? onDfcBusyTrampoline : nullptr,
+                                        service_cb ? onPollTrampoline : nullptr};
     rc = npu_.run(ins, prog_words, init_b, nullptr, plan_.programs_validated, &hooks);
 #else
     /* Host-only whole-graph stream simulator: walks every record, executes applyStepBases()

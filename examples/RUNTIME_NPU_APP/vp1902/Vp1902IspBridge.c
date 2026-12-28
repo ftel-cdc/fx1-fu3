@@ -284,11 +284,17 @@ void vp1902_isp_pump(Vp1902IspBridge *br)
 {
     if (!br || !br->started || br->returning) return;
 
-    neon_camera_result_t r = br->ops->poll(&br->backend, &br->observation);
+    /* Keep 568-byte observation on zero-wait-state DATA BRAM stack (avoids uncached DDR3 memset/memcpy
+     * contention with NPU DFC bursts); mirror only ingress_ready for boot init. */
+    neon_isp_session_observation_t obs;
+    neon_camera_result_t r = br->ops->poll(&br->backend, &obs);
+    if (!br->observation.hardware.ingress_ready && obs.hardware.ingress_ready) {
+        br->observation.hardware.ingress_ready = true;
+    }
     if (r != NEON_CAMERA_OK && r != NEON_CAMERA_NO_DATA && r != NEON_CAMERA_PENDING) {
         record_fault(br, 0xF200u + (uint32_t)r);
     }
-    const neon_isp_session_observation_t *o = &br->observation;
+    const neon_isp_session_observation_t *o = &obs;
     br->stream_error_seen = o->hardware.stream_error_seen;
     br->stream_drops = o->hardware.stream_drops;
     if (o->flags & NEON_ISP_OBS_FAULT) {
@@ -307,7 +313,8 @@ void vp1902_isp_pump(Vp1902IspBridge *br)
             br->last_frame_id = id->ingress_frame;
             br->last_profile_id = id->profile_id;
 
-            const bool usable = br->capture_armed && !br->fault &&
+            const bool want_capture = br->capture_armed || br->keep_latest;
+            const bool usable = want_capture && !br->fault &&
                 ((id->valid & (NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE)) ==
                  (NEON_ISP_ID_FRAME | NEON_ISP_ID_PROFILE)) &&
                 o->outputs[i].rgb.valid && o->outputs[i].rgb.bytes >= FX1_ISP_CH2_RGB_SLOT_BYTES;
@@ -337,7 +344,12 @@ void vp1902_isp_pump(Vp1902IspBridge *br)
                         continue;
                     }
                 }
-                br->held_mask |= bit;
+                /* Enforce strict single-slot lock invariant (popcount(held_mask) <= 1):
+                 * release any stale bit before locking the newest slot so 3/4 slots always rotate for ISP. */
+                if (br->held_mask & ~bit) {
+                    release_mask |= (br->held_mask & ~bit);
+                }
+                br->held_mask = bit;
                 br->captured.slot = o->outputs[i].slot;
                 br->captured.frame_id = wid->ingress_frame;
                 br->captured.profile_id = wid->profile_id;
@@ -369,6 +381,17 @@ void vp1902_isp_pump(Vp1902IspBridge *br)
             record_fault(br, 0xF400u + (uint32_t)r);
         }
     }
+}
+
+void vp1902_isp_pump_fast(Vp1902IspBridge *br)
+{
+    if (!br || !br->started || br->returning) return;
+    /* 1-CSR fast check: only invoke full poll() when a non-held CH2 slot actually completed. */
+    const uint32_t done = isp_rd(br, R(CH2_ODMA_BUF_DONE)) & 15u;
+    if (((done | br->backend.published) & ~br->held_mask) == 0u) {
+        return;
+    }
+    vp1902_isp_pump(br);
 }
 
 int vp1902_isp_init(Vp1902IspBridge *br, const Vp1902IspPort *port)
@@ -466,10 +489,43 @@ int vp1902_isp_init(Vp1902IspBridge *br, const Vp1902IspPort *port)
     return br->fault ? -8 : 0;
 }
 
+void vp1902_isp_set_keep_latest(Vp1902IspBridge *br, bool enable)
+{
+    if (!br || !br->started) return;
+    if (enable) {
+        /* Guarantee at most 1 slot locked before enabling keep_latest (3/4 slots always free for ISP). */
+        const uint32_t keep_bit = br->captured_valid ? (1u << br->captured.slot) : 0u;
+        if (br->held_mask & ~keep_bit) {
+            br->held_mask = keep_bit;
+            vp1902_isp_pump(br);
+        }
+        br->keep_latest = true;
+        return;
+    }
+    br->keep_latest = false;
+    if (!br->capture_armed && br->captured_valid) {
+        const uint32_t bit = 1u << br->captured.slot;
+        br->held_mask &= ~bit;
+        br->captured_valid = false;
+        vp1902_isp_pump(br);
+    }
+}
+
 int vp1902_isp_acquire_latest(Vp1902IspBridge *br, uint32_t timeout_cycles, Vp1902IspFrame *out)
 {
     if (!br || !out || !br->started || br->fault || br->backend.stopping) {
         return -1;
+    }
+    /* Fast zero-wait path: when keep_latest pre-latched the newest CH2 slot during NPU,
+     * do one fresh poll to pick up any even newer EOF and hand it over immediately (<5 us). */
+    if (br->keep_latest) {
+        vp1902_isp_pump(br);
+        br->keep_latest = false;
+        if (br->captured_valid && !br->fault) {
+            *out = br->captured;
+            br->captured_valid = false;
+            return 0;
+        }
     }
     /* Release any stale held slot if caller recovered from an earlier error. */
     if (br->held_mask) {
@@ -495,6 +551,7 @@ int vp1902_isp_acquire_latest(Vp1902IspBridge *br, uint32_t timeout_cycles, Vp19
         return -1;
     }
     *out = br->captured;
+    br->captured_valid = false;
     return 0;
 }
 
@@ -508,11 +565,23 @@ int vp1902_isp_release_frame(Vp1902IspBridge *br, Vp1902IspFrame *frame)
     br->captured_valid = false;
 
     if (br->backend.published & bit) {
-        neon_camera_result_t r = br->ops->release_outputs(&br->backend, bit);
-        if (r != NEON_CAMERA_OK) {
+        neon_camera_result_t r = NEON_CAMERA_BUSY;
+        for (unsigned tries = 0u; tries < 64u; ++tries) {
+            r = br->ops->release_outputs(&br->backend, bit);
+            if (r != NEON_CAMERA_BUSY) break;
+            isp_bar(br);
+        }
+        /* Transient NEON_CAMERA_BUSY is non-fatal (matches vp1902_isp_pump): held_mask bit is
+         * already cleared, so the next vp1902_isp_pump() automatically returns it to FREE. */
+        if (r != NEON_CAMERA_OK && r != NEON_CAMERA_BUSY) {
             record_fault(br, 0xF410u + (uint32_t)r);
             return -2;
         }
+    }
+    /* Immediately recycle any other non-held published slots so CH2_ODMA_BUF_FREE recovers now. */
+    const uint32_t extra = br->backend.published & ~br->held_mask;
+    if (extra && !br->backend.stopping) {
+        (void)br->ops->release_outputs(&br->backend, extra);
     }
     frame->done_csr_released = isp_rd(br, R(CH2_ODMA_BUF_DONE)) & 15u;
     frame->free_csr_released = isp_rd(br, R(CH2_ODMA_BUF_FREE)) & 15u;
@@ -532,6 +601,7 @@ static bool finish_return(Vp1902IspBridge *br)
     br->held_mask = 0u;
     br->captured_valid = false;
     br->capture_armed = false;
+    br->keep_latest = false;
     br->returning = false;
     return true;
 }
@@ -549,6 +619,7 @@ bool vp1902_isp_stop(Vp1902IspBridge *br)
     }
 
     br->capture_armed = false;
+    br->keep_latest = false;
     br->captured_valid = false;
     br->held_mask = 0u;
     (void)br->ops->stop(&br->backend);

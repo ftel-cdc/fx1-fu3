@@ -27,6 +27,7 @@ public:
     void (*on_step)(void *user, uint32_t step_idx, uint8_t kind, uint8_t base_mask, Bases *b);
     void *user;
     void (*on_dfc_busy)(void *user, uint32_t step_idx) = nullptr;
+    void (*on_poll)(void *user) = nullptr;
   };
 
   void boot();
@@ -116,7 +117,7 @@ private:
   int upsampleStream(uint32_t src, uint32_t dst, uint32_t C, uint32_t H, uint32_t W, uint32_t rx, uint32_t ry);
   int dfcLoad(uint32_t n_relocs, uint32_t n, uint32_t mode, const uint32_t *a, const Bases &b);
   int dfcStart();
-  int dfcWait();
+  int dfcWait(const GraphHooks *hooks = nullptr);
 #endif
 
   bool opgen_ = false;

@@ -205,6 +205,8 @@ uint32_t vp1902_yolo_postproc_q4_to_f32_bits(uint32_t q4);
 typedef struct {
     const Vp1902YoloPostprocPort *port;
     const Vp1902YoloPostprocConfig *cfg;
+    vp1902_pp_service_fn service_cb;
+    void *service_user;
     uint32_t boxes_dst_bus_addr;
     uint32_t bram_work_bus;
     uint32_t bram_work_avail;
@@ -212,9 +214,15 @@ typedef struct {
     uint32_t poll_limit;
     uint32_t K;
     uint32_t dfl_done;
+    uint32_t n0;
+    uint32_t nms_t;
+    uint32_t nms_kept;
+    uint32_t nms_evals;
     uint32_t q_lo;
     uint32_t begin_cycles;
     uint32_t finish_cycles;
+    uint8_t  phase;      /* 0=DFL, 1=SORT_INIT, 2=NMS_CLS0, 3=NMS_CLS1, 4=C4_EMIT */
+    bool     fast_u32;
     bool     direct_hw;
     bool     use_bram;
     bool     reg_packed_in_bram;
