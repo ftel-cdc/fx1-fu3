@@ -148,6 +148,10 @@ void cam_log_flush(void) {
     }
 }
 
+uint32_t cam_log_room(void) {
+    return CAM_LOG_RING_BYTES - (head - tail);
+}
+
 uint32_t cam_log_dropped(void) {
     return dropped;
 }

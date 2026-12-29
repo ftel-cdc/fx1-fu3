@@ -39,6 +39,8 @@ void cam_log_value(const char *prefix, const char *text, uint32_t value);
 int cam_log_drain(void);
 /** @brief Move every queued character out, waiting for the UART (before the application ends). */
 void cam_log_flush(void);
+/** @brief Characters the ring takes now: a task with much to print waits for enough of them. */
+uint32_t cam_log_room(void);
 /** @brief Characters dropped because the ring was full. */
 uint32_t cam_log_dropped(void);
 

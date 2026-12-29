@@ -47,6 +47,7 @@ static uint32_t cam_mipi_ms(uint64_t ticks) {
 static void cam_mipi_delay_us(uint32_t us) {
     const uint64_t start = fx1_mtime();
     while (fx1_mtime() - start < (uint64_t)us * (FX1_MTIME_HZ / 1000000U)) {
+        NEON_FX1_IRQ_POLL_POINT();
     }
 }
 

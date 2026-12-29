@@ -8,7 +8,8 @@
  *          profile (profile.c + generated iq_tables.h) and the tuning binaries (native_bins.S) are used
  *          unchanged from that example. Their UART helpers (text, dec, hex, log_hex) come from isp_port.c.
  *          FreeRTOS: pump() and native_worker() keep the single serialized owner of that example by running
- *          under cam_lock (recursive: the sensor writer and the console helpers call pump() back); the
+ *          under cam_lock (recursive: the sensor writer and the console helpers call pump() back), except for the
+ *          computation itself (cam_native_process()); the
  *          "cam_isp" task polls, the "cam_3a" task runs the worker. Only the frame hand-off state (ready_slot,
  *          spare) is shared with the consumer, in critical sections.
  */
@@ -49,6 +50,10 @@ _Static_assert(WIDTH == CAM_SENSOR_WIDTH && HEIGHT == CAM_HEIGHT && CAM_WIDTH % 
 _Static_assert(CAM_UV_OFFSET % 16U == 0U && CAM_UV_OFFSET + CAM_UV_DMA_BYTES <= CAM_SLOT_BYTES, "ISP UV placement");
 _Static_assert(CAM_BUFFERS *CAM_SLOT_BYTES <= FX1_FPGA_FRAME_BUF_SIZE, "frame buffers fit FX1_FPGA_FRAME_BUF");
 _Static_assert(CAM_BUFFERS <= 32U, "spare mask");
+#if defined(CONFIG_CAM_STREAM_ISP_720P) && FX1_FPGA_SYS_MHZ < 100 && IMX274_TIMING_MODE == 0
+/* Measured on PDI profile3_ddr4_2812 (80 MHz): every second frame is lost and the others end after 12 % of the lines. */
+#error "clk_sys at 80 MHz: the ISP's CH0 scaler does not keep up with 30 frames/s; build with IMX274_TIMING_MODE=2 (15 frames/s)"
+#endif
 
 #define CAM_ISP_STACK_WORDS 2048U
 #define CAM_3A_STACK_WORDS 4096U /* libisp_3a/libisp_iq: frames up to 1.6 KiB, several deep */
@@ -148,7 +153,22 @@ static void detach(void *u) {
 }
 
 #include "native.h"
+
+static void cam_lock_take(void);
+static void cam_lock_give(void);
+
+/* The computation of native_worker(), 20 ms and more: on the worker's own state only (native.processing keeps the poll
+ * out of it), so the polls go on meanwhile. */
+static bool cam_native_process(native_state_t *state, const neon_isp_aec_snapshot_t *aec, const neon_isp_awb_snapshot_t *awb,
+                               fx1_isp_profile_t *profile) {
+    cam_lock_give();
+    const bool result = native_process(state, aec, awb, profile);
+    cam_lock_take();
+    return result;
+}
+#define native_process cam_native_process
 #include "native_owner.inc"
+#undef native_process
 
 static void pump(void);
 
@@ -498,7 +518,7 @@ static void cam_3a_task(void *argument) {
 
 static CAM_COLD void wait_ingress_ready(void) {
     uint32_t t = cycles();
-    while (!work.observation.hardware.ingress_ready && !fault && cycles() - t < 2u * CPU_HZ) {
+    while (!work.observation.hardware.ingress_ready && !fault && cycles() - t < 2u * FX1_MTIME_HZ) {
         pump();
     }
     if (!work.observation.hardware.ingress_ready && !fault) {
@@ -515,7 +535,7 @@ static CAM_COLD bool wait_recovery(uint32_t previous, bool new_request) {
              ((s & M(COMMON_RECOVERY_STATUS_DONE)) && reg_read(R(COMMON_RECOVERY_SEQUENCE)) == previous + 1u))) {
             return true;
         }
-    } while (cycles() - t < 2u * CPU_HZ);
+    } while (cycles() - t < 2u * FX1_MTIME_HZ);
     return false;
 }
 
@@ -542,7 +562,7 @@ static CAM_COLD bool takeover(void) {
     uint32_t t = cycles();
     while ((reg_read(R(LSC_LOAD_STATUS)) & M(LSC_LOAD_STATUS_LOAD_BUSY)) ||
            (reg_read(R(LSC_PROFILE_STATUS)) & M(LSC_PROFILE_STATUS_PREP_BUSY))) {
-        if (cycles() - t >= 2u * CPU_HZ) {
+        if (cycles() - t >= 2u * FX1_MTIME_HZ) {
             return false;
         }
     }
@@ -637,7 +657,7 @@ static CAM_COLD bool stop(void) {
             reg_write(R(COMMON_CTRL), M(COMMON_CTRL_SOFT_RST));
             return finish_return();
         }
-    } while (cycles() - t < 2u * CPU_HZ);
+    } while (cycles() - t < 2u * FX1_MTIME_HZ);
     return false;
 }
 
@@ -752,7 +772,7 @@ static CAM_COLD cam_status_t cam_start(void) {
                       .write = sensor_mmio_write,
                       .cycles = sensor_cycles,
                       .frame = sensor_frame,
-                      .cpu_hz = CPU_HZ};
+                      .cpu_hz = FX1_MTIME_HZ};
     const cam_status_t primed = cam_link_prime(&io);
     if (primed != CAM_OK) {
         return primed;

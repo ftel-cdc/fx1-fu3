@@ -501,6 +501,6 @@ static void stream_bench(void) {
     static const char *const names[5] = {"bench ns ddr4 read", "bench ns ddr4 write", "bench ns ddr4 write+readback",
                                          "bench ns sysram read", "bench ns isp register read"};
     for (uint32_t k = 0U; k < 5U; ++k) {
-        stream_log_value(names[k], (uint32_t)(t[k] * (1000000000ULL / FX1_MTIME_HZ) / N));
+        stream_log_value(names[k], (uint32_t)(t[k] * 1000000000ULL / FX1_MTIME_HZ / N));
     }
 }
