@@ -3,9 +3,11 @@
  * @brief   Neon overlay: rectangles and short labels drawn by the CPU into a planar I420 frame (detection boxes on a
  *          camera frame before the H.264 encoder reads it).
  * @details Everything is clipped to the frame. Coordinates are luma pixels and are rounded down to even values, so
- *          that the 2x2-subsampled chroma follows the luma. Spans are written as aligned 32-bit words with single
- *          bytes at the ends: the frame may lie in uncached DDR4, where a store costs the same for one byte or four.
- *          A box of 400 x 800 pixels with 4-pixel lines is about 3 200 stores. No allocation, no global state.
+ *          that the 2x2-subsampled chroma follows the luma. Spans are written with the widest aligned stores: the frame
+ *          may lie in uncached DDR4, where a store costs the same for one byte or four. A box of 400 x 800 pixels with
+ *          4-pixel lines is about 4 400 stores when x is a multiple of 4 (more otherwise), its corners with arms of 40
+ *          pixels about 530, a label of 10 characters at scale 4 about 3 300 (every pixel is written once). No
+ *          allocation, no global state.
  * @note    The caller owns the frame while drawing and orders its writes before starting the device that reads it.
  */
 #ifndef __NEON_OVERLAY_H__
@@ -49,6 +51,13 @@ void neon_overlay_fill(const neon_overlay_frame_t *frame, int32_t x, int32_t y, 
  */
 void neon_overlay_box(const neon_overlay_frame_t *frame, int32_t x1, int32_t y1, int32_t x2, int32_t y2,
                       uint32_t thickness, neon_overlay_color_t color);
+/**
+ * @brief Only the four corners of that outline: what a box costs then no longer grows with its size.
+ * @param[in] arm Length of the lines from each corner (rounded up to an even value, at least the thickness); from half
+ *                a side on, that side is a whole line.
+ */
+void neon_overlay_corners(const neon_overlay_frame_t *frame, int32_t x1, int32_t y1, int32_t x2, int32_t y2,
+                          uint32_t thickness, uint32_t arm, neon_overlay_color_t color);
 /**
  * @brief A line of text on a filled background.
  * @param[in] text ASCII; lower case is drawn as upper case, characters without a glyph as a space.

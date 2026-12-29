@@ -17,4 +17,8 @@ target_compile_features(neon_mdf_npu_yolo PRIVATE cxx_std_17 c_std_11)
 target_compile_options(neon_mdf_npu_yolo PRIVATE -Os
   $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit>)
 set_source_files_properties(src/neon_npu_yolo.cpp src/neon_npu_yolo_port.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+# FX1 dual-core CPU: FreeRTOS polls for interrupts, also at the entry of every function built with -pg.
+if(NEON_MDF_FX1_POLLED_IRQ)
+  target_compile_options(neon_mdf_npu_yolo PRIVATE -pg)
+endif()
 target_link_libraries(neon_mdf_npu_yolo PUBLIC neon_mdf::freertos)

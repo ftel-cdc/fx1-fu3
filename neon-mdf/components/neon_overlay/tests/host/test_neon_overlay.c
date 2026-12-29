@@ -62,6 +62,22 @@ static void reference_box(int32_t x1, int32_t y1, int32_t x2, int32_t y2, int32_
     }
 }
 
+/* The outline within `arm` pixels of a corner, a side of at most two arms whole. */
+static void reference_corners(const int32_t *box, int32_t line, int32_t arm, neon_overlay_color_t c) {
+    const int32_t x1 = box[0], y1 = box[1], x2 = box[2], y2 = box[3];
+    for (int32_t y = y1; y < y2; ++y) {
+        for (int32_t x = x1; x < x2; ++x) {
+            const int row_line = y < y1 + line || y >= y2 - line;
+            const int column_line = x < x1 + line || x >= x2 - line;
+            const int near_x = x < x1 + arm || x >= x2 - arm || 2 * arm >= x2 - x1;
+            const int near_y = y < y1 + arm || y >= y2 - arm || 2 * arm >= y2 - y1;
+            if ((row_line && near_x) || (column_line && near_y)) {
+                dot(x, y, c);
+            }
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     const neon_overlay_color_t green = {150, 44, 21};
     const neon_overlay_color_t black = {16, 128, 128};
@@ -78,7 +94,23 @@ int main(int argc, char **argv) {
         reference_box(boxes[i][0], boxes[i][1], boxes[i][2], boxes[i][3], 6, green);
         check(name);
     }
+    for (size_t i = 0; i < sizeof(boxes) / sizeof(boxes[0]); ++i) {
+        static const int32_t arms[] = {2, 6, 24, 40, 200, 2000};
+        for (size_t a = 0; a < sizeof(arms) / sizeof(arms[0]); ++a) {
+            char name[64];
+            snprintf(name, sizeof(name), "corners %zu arm %d", i, (int)arms[a]);
+            reset();
+            neon_overlay_corners(&frame, boxes[i][0], boxes[i][1], boxes[i][2], boxes[i][3], 6U, (uint32_t)arms[a], green);
+            if (boxes[i][2] - boxes[i][0] <= 12 || boxes[i][3] - boxes[i][1] <= 12) {
+                reference_box(boxes[i][0], boxes[i][1], boxes[i][2], boxes[i][3], 6, green);
+            } else {
+                reference_corners(boxes[i], 6, arms[a] < 6 ? 6 : arms[a], green);
+            }
+            check(name);
+        }
+    }
     reset(); /* nothing to draw */
+    neon_overlay_corners(&frame, 200, 100, 100, 200, 6U, 20U, green);
     neon_overlay_box(&frame, 100, 100, 100, 200, 6U, green);
     neon_overlay_box(&frame, 200, 100, 100, 200, 6U, green);
     neon_overlay_box(&frame, 2000, 100, 2100, 200, 6U, green);
@@ -116,6 +148,21 @@ int main(int argc, char **argv) {
     }
     check("text");
 
+    for (uint32_t scale = 2U; scale <= 8U; scale += 2U) { /* a long label is the row of its characters */
+        static const char label[] = "PERSON 87% HEAD 9% abcxyz-0123456789 .";
+        reset();
+        for (uint32_t i = 0; label[i] != '\0'; ++i) {
+            const char one_character[2] = {label[i], '\0'};
+            neon_overlay_text(&frame, 98 + (int32_t)(i * NEON_OVERLAY_GLYPH_WIDTH * scale), 300, one_character, scale, black, green);
+        }
+        memcpy(reference, memory + GUARD, FRAME_BYTES);
+        for (size_t i = 0; i < FRAME_BYTES; ++i) {
+            memory[GUARD + i] = (uint8_t)(i * 7U + (i >> 9));
+        }
+        neon_overlay_text(&frame, 98, 300, label, scale, black, green);
+        check("long label");
+    }
+
     reset(); /* labels over the edges stay inside the frame (guard bytes; the reference takes what was drawn) */
     neon_overlay_text(&frame, 1850, 1060, "PERSON 87%", 4U, black, green);
     neon_overlay_text(&frame, -30, -10, "HEAD 9%", 4U, black, green);
@@ -128,7 +175,7 @@ int main(int argc, char **argv) {
         const neon_overlay_color_t orange = {173, 30, 186};
         neon_overlay_box(&frame, 300, 180, 760, 1000, 6U, green);
         neon_overlay_text(&frame, 300, 144, "PERSON 87%", 4U, black, green);
-        neon_overlay_box(&frame, 440, 200, 600, 400, 6U, orange);
+        neon_overlay_corners(&frame, 440, 200, 600, 400, 6U, 40U, orange);
         neon_overlay_text(&frame, 440, 164, "HEAD 62%", 4U, black, orange);
         neon_overlay_text(&frame, 40, 40, "ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 %-.", 4U, black, green);
         FILE *out = fopen(argv[1], "wb");

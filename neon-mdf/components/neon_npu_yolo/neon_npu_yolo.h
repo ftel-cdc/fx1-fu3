@@ -103,6 +103,9 @@ typedef struct {
     uint32_t postprocess_us;
     uint32_t candidates; /**< anchors above the threshold, before the non-maximum suppression */
     uint32_t boxes;      /**< boxes found; more than returned when max_boxes was smaller */
+    uint32_t waits;      /**< waits on the NPU that outlasted a first burst of register reads */
+    uint32_t sleeps;     /**< ticks the task slept in them */
+    uint32_t dfc_waits;  /**< waits that ended with the NEO interrupt */
 } neon_npu_yolo_stats_t;
 
 /** @brief Called by neon_npu_yolo_run() when the NPU has read the picture: its buffer may be given back. */
@@ -127,6 +130,13 @@ neon_npu_yolo_status_t neon_npu_yolo_init(const neon_npu_yolo_config_t *config, 
 neon_npu_yolo_status_t neon_npu_yolo_run(uint32_t rgb, neon_npu_yolo_input_done_fn input_done, void *user,
                                          neon_npu_yolo_box_t *boxes, uint32_t max_boxes, uint32_t *count,
                                          neon_npu_yolo_stats_t *stats);
+/**
+ * @brief How a wait on the NPU spends its time (any task; default 0).
+ * @param[in] spin_us The detecting task asks the NPU for so long before it sleeps a tick between two questions. A graph
+ *            has hundreds of jobs shorter than a tick, so 0 costs much of the inference time; with a value, give the
+ *            task a priority below the tasks that must not wait: it uses the CPU time they leave.
+ */
+void neon_npu_yolo_set_spin(uint32_t spin_us);
 /** @brief Release the interrupt. Call it from the task that runs the detection, between two runs. */
 void neon_npu_yolo_deinit(void);
 /** @brief Text for a result. */

@@ -482,6 +482,8 @@ extern "C" neon_npu_yolo_status_t neon_npu_yolo_run(uint32_t rgb, neon_npu_yolo_
         return NEON_NPU_YOLO_E_CONFIG;
     }
     Vp1902PreprocStats pre{};
+    neon_npu_port_waits_t waits{};
+    neon_npu_port_take_waits(&waits);
     const uint32_t start = fx1_cycles();
     const int pre_rc = run_preprocess(*preprocess, dma_port, rgb, cfg.tensor_base, NEON_NPU_YOLO_INPUT_WIDTH,
                                       NEON_NPU_YOLO_INPUT_HEIGHT, &pre);
@@ -527,10 +529,18 @@ extern "C" neon_npu_yolo_status_t neon_npu_yolo_run(uint32_t rgb, neon_npu_yolo_
     times.postprocess_us = (fx1_cycles() - post_start) / kCyclesPerUs;
     times.candidates = post.candidates;
     times.boxes = post.bbox_count;
+    neon_npu_port_take_waits(&waits);
+    times.waits = waits.waits;
+    times.sleeps = waits.sleeps;
+    times.dfc_waits = waits.dfc;
     if (stats != nullptr) {
         *stats = times;
     }
     return NEON_NPU_YOLO_OK;
+}
+
+extern "C" void neon_npu_yolo_set_spin(uint32_t spin_us) {
+    neon_npu_port_set_spin(spin_us);
 }
 
 extern "C" void neon_npu_yolo_deinit(void) {

@@ -4,10 +4,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static unsigned arms, waits;
+static unsigned arms, waits, asked;
 
 extern "C" {
-void neon_npu_poll_wait(void) {}
+void neon_npu_wait_start(void) {
+    asked = 0u;
+}
+int neon_npu_wait_more(void) {
+    return ++asked < 1000000u;
+}
 uint32_t neon_npu_dfc_arm(void) {
     ++arms;
     return 1u;

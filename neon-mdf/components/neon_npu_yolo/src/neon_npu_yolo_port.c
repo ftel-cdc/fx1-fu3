@@ -15,12 +15,14 @@
 #include "semphr.h"
 #include "task.h"
 #include <stddef.h>
+#include <string.h>
 
 /*==================================================================================================
 *                                       DEFINES AND MACROS
 ==================================================================================================*/
 #define PORT_DFC_IEN_ADDR (FX1_VP1902_DFC_BASE + 0x08U)
 #define PORT_DFC_WAIT_MS 200U /* far above one DFC job; then the interrupt counts as missing */
+#define PORT_WAIT_LIMIT_MS 5000U
 #define PORT_HEX_DIGITS 8U
 #define PORT_CRC_YIELD_BYTES 0x00040000U
 
@@ -31,6 +33,9 @@ static void (*port_log)(const char *text);
 static SemaphoreHandle_t dfc_done;
 static uint32_t irq_source;
 static uint32_t irq_works; /* 0 after a missed interrupt: DFC jobs are polled from then on */
+static uint32_t spin_cycles;
+static uint32_t wait_from;
+static neon_npu_port_waits_t wait_counts;
 static uint32_t crc_table[4][256];
 
 /*==================================================================================================
@@ -73,8 +78,38 @@ void neon_npu_port_irq_close(void) {
     }
 }
 
+void neon_npu_port_set_spin(uint32_t spin_us) {
+    spin_cycles = spin_us * (FX1_MTIME_HZ / 1000000U);
+}
+
+void neon_npu_port_take_waits(neon_npu_port_waits_t *counts) {
+    *counts = wait_counts;
+    memset(&wait_counts, 0, sizeof(wait_counts));
+}
+
 void neon_npu_poll_wait(void) {
     vTaskDelay(1U);
+}
+
+void neon_npu_wait_start(void) {
+    wait_from = fx1_cycles();
+    ++wait_counts.waits;
+}
+
+/* A graph has hundreds of jobs of a fraction of a millisecond: a tick slept in each of them adds up. Within
+ * spin_cycles the task asks on; tasks above its priority run all the same. */
+int neon_npu_wait_more(void) {
+    const uint32_t waited = fx1_cycles() - wait_from;
+    if (waited < spin_cycles) {
+        NEON_FX1_IRQ_POLL_POINT();
+        return 1;
+    }
+    if (waited > PORT_WAIT_LIMIT_MS * (FX1_MTIME_HZ / 1000U)) {
+        return 0;
+    }
+    ++wait_counts.sleeps;
+    vTaskDelay(1U);
+    return 1;
 }
 
 uint32_t neon_npu_dfc_arm(void) {
@@ -86,6 +121,7 @@ uint32_t neon_npu_dfc_arm(void) {
 }
 
 void neon_npu_dfc_wait(void) {
+    ++wait_counts.dfc;
     if (irq_source != 0U && irq_works != 0U &&
         xSemaphoreTake(dfc_done, pdMS_TO_TICKS(PORT_DFC_WAIT_MS)) != pdPASS) {
         irq_works = 0U;
