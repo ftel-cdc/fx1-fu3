@@ -25,9 +25,13 @@
  * A 1518-byte frame takes 1.22 ms at 10 Mbps; leave margin for one in flight. */
 #define ETH_RATE_IDLE_TIMEOUT_US 3000U
 #define ETH_MAC_ID 0x45544801UL
-/* MAC clock (i_eth_clk) of the coalescing timer: 100 MHz on the FPGA images (fx1_v2_fpga docs: "ETH 100 MHz"). */
+/* MAC clock (i_eth_clk) of the coalescing timer: clk_sys on the FPGA images. */
 #ifndef FX1_ETH_CLOCK_HZ
+#if defined(FX1_PLATFORM_FPGA)
+#define FX1_ETH_CLOCK_HZ FX1_FPGA_SYS_HZ
+#else
 #define FX1_ETH_CLOCK_HZ 100000000UL
+#endif
 #endif
 #define ETH_COAL_TIMER_NS ((uint32_t)(128ULL * 1000000000ULL / FX1_ETH_CLOCK_HZ))
 

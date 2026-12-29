@@ -76,7 +76,14 @@ typedef portUBASE_TYPE   TickType_t;
 
 /* 32-bit tick type on a 32-bit architecture, so reads of the tick count do
  * not need to be guarded with a critical section. */
-#define portTICK_TYPE_IS_ATOMIC    1
+/* PATCH (neon-mdf, 2026-12-29): NEON_FX1_POLLED_IRQ (FX1 dual-core CPU, rtos/port/fx1/neon_freertos_fx1.c) takes no
+ * interrupt and no trap: portENABLE_INTERRUPTS() asks for pending interrupts, portYIELD() is a function call, and
+ * xTaskGetTickCount() has a critical section, so that a loop on the tick count sees it advance. */
+#if defined( NEON_FX1_POLLED_IRQ )
+    #define portTICK_TYPE_IS_ATOMIC    0
+#else
+    #define portTICK_TYPE_IS_ATOMIC    1
+#endif
 /*-----------------------------------------------------------*/
 
 /* Architecture specifics. */
@@ -91,7 +98,18 @@ typedef portUBASE_TYPE   TickType_t;
 
 /* Scheduler utilities. */
 extern void vTaskSwitchContext( void );
+#if defined( NEON_FX1_POLLED_IRQ )
+    extern void vPortYieldPolled( void );
+    /* A task that goes on after the switch asks for interrupts, as they would come after the mret. */
+    #define portYIELD()             \
+    do                              \
+    {                               \
+        vPortYieldPolled();         \
+        portENABLE_INTERRUPTS();    \
+    } while( 0 )
+#else
 #define portYIELD()                __asm volatile ( "ecall" );
+#endif
 #define portEND_SWITCHING_ISR( xSwitchRequired ) \
     do                                           \
     {                                            \
@@ -111,8 +129,24 @@ extern void vTaskSwitchContext( void );
 /* Critical section management. */
 #define portCRITICAL_NESTING_IN_TCB    0
 
+#if defined( NEON_FX1_POLLED_IRQ )
+    extern void NEON_FX1_IRQ_Poll( void );
+    #define portDISABLE_INTERRUPTS()                               __asm volatile ( "" ::: "memory" )
+    /* 0x880: MTIP and MEIP. */
+    #define portENABLE_INTERRUPTS()                                       \
+    do                                                                    \
+    {                                                                     \
+        size_t uxPendingInterrupts;                                       \
+        __asm volatile ( "csrr %0, mip" : "=r" ( uxPendingInterrupts )::"memory" ); \
+        if( ( uxPendingInterrupts & 0x880U ) != 0U )                      \
+        {                                                                 \
+            NEON_FX1_IRQ_Poll();                                          \
+        }                                                                 \
+    } while( 0 )
+#else
 #define portDISABLE_INTERRUPTS()                                   __asm volatile ( "csrc mstatus, 8" )
 #define portENABLE_INTERRUPTS()                                    __asm volatile ( "csrs mstatus, 8" )
+#endif
 
 extern size_t xCriticalNesting;
 #define portENTER_CRITICAL()      \

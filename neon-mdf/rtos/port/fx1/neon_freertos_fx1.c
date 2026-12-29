@@ -8,6 +8,15 @@
  * freertos_risc_v_application_interrupt_handler(): mcause 7 là timer FU3
  * (reload theo configTICK_RATE_HZ, ack STATUS rồi xTaskIncrementTick), mcause
  * 11 là PLIC FU3. vPortSetupTimerInterrupt() khởi động timer và bật MTIE/MEIE.
+ *
+ * CPU hai nhân trên FPGA (NEON_FX1_POLLED_IRQ, cmake NEON_MDF_FX1_POLLED_IRQ):
+ * CPU này treo hẳn khi nhận ngắt giữa lúc truy cập bus
+ * (docs/md/fpga/cpu_irq_hang.md của superproject), nên mie luôn bằng 0
+ * và không có trap nào: các handler vẫn như cũ nhưng được gọi từ
+ * NEON_FX1_IRQ_Poll(), tại chỗ port bật lại ngắt (ra khỏi critical section,
+ * portmacro.h) và lúc rảnh; chuyển task là lời gọi hàm
+ * (neon_freertos_fx1_polled.S). Task tính lâu mà không gọi FreeRTOS thì đặt
+ * NEON_FX1_IRQ_POLL_POINT(), hoặc biên dịch với -pg.
  */
 #include "neon_freertos_fx1.h"
 #include "task.h"
@@ -39,7 +48,9 @@ void NEON_FX1_FreeRTOS_Init(void)
     fx1_set_msip(0, 0);
     __asm__ volatile("csrw mtvec, %0" :: "r"(&freertos_risc_v_trap_handler) : "memory");
     fx1_mb();
+#if !defined(NEON_FX1_POLLED_IRQ)
     fx1_irq_enable(FX1_MIE_MEIE);
+#endif
 }
 
 BaseType_t NEON_FX1_IRQ_Register(uint32_t source, uint32_t priority,
@@ -81,13 +92,26 @@ BaseType_t NEON_FX1_IRQ_Unregister(uint32_t source,
     return pdPASS;
 }
 
+#if defined(NEON_FX1_POLLED_IRQ)
+#if !FX1_HAS_TICK_TIMER
+#error "NEON_FX1_POLLED_IRQ needs the FU3 tick timer"
+#endif
+#define TICK_CYCLES ((uint32_t)(FX1_TICK_TIMER_HZ / configTICK_RATE_HZ))
+/* mcycle mà từ đó tick kế tiếp được tính; lệch nửa tick so với lúc timer reload nên hỏi đúng lúc đếm đúng một. */
+static uint32_t tick_due;
+#endif
+
 #if FX1_HAS_TICK_TIMER
 /* Port RISCV_no_extensions gọi hàm này trong xPortStartScheduler(), MIE còn
  * tắt; xPortStartFirstTask() bật MIE khi vào task đầu tiên. */
 void vPortSetupTimerInterrupt(void)
 {
     if (!fx1_tick_timer_start((uint32_t)configTICK_RATE_HZ)) fx1_fail(0xF103);
+#if defined(NEON_FX1_POLLED_IRQ)
+    tick_due = (uint32_t)fx1_mtime() + TICK_CYCLES / 2u;
+#else
     fx1_irq_enable(FX1_MIE_MTIE | FX1_MIE_MEIE);
+#endif
 }
 #endif
 
@@ -111,10 +135,25 @@ static void diag_report(void)
 }
 #endif
 
+#if FX1_HAS_TICK_TIMER
+/* Bão ngắt: một nguồn PLIC giữ mức cao (hoặc MEIP cao mà claim đọc 0) làm mọi task đứng, trông giống CPU chết. Giữa hai
+ * tick 1 ms (chế độ hỏi: trong một lượt phục vụ) không thể có chừng này ngắt ngoài: dừng với tên nguồn thay cho im lặng. */
+#define IRQ_STORM_LIMIT 20000u
+static uint32_t irq_count;
+static void irq_storm(uint32_t source)
+{
+    fx1_log_hex("IRQ storm, PLIC source", source);
+    fx1_fail(0xF104);
+}
+#endif
+
 static BaseType_t plic_dispatch(void)
 {
     uint32_t source = fx1_plic_claim(FX1_PLIC_CONTEXT_HART_M(0));
     BaseType_t woken = pdFALSE;
+#if FX1_HAS_TICK_TIMER
+    if (++irq_count > IRQ_STORM_LIMIT) irq_storm(source);
+#endif
 #if defined(NEON_FX1_DIAG_TICK)
     ++diag_ext;
     diag_last_source = source;
@@ -142,6 +181,8 @@ void freertos_risc_v_application_interrupt_handler(uint32_t mcause)
     } else if (mcause == (FX1_MCAUSE_INTERRUPT | FX1_IRQ_M_TIMER)) {
         /* Một reload = một tick; đọc STATUS bằng 0 là ngắt giả (đường mức chưa
          * kịp hạ sau lần ack trước), không đếm. */
+        irq_count = 0;
+        FX1_TRACE('t');
         if (fx1_tick_timer_ack()) woken = xTaskIncrementTick();
 #endif
     } else {
@@ -154,6 +195,71 @@ void freertos_risc_v_application_interrupt_handler(uint32_t mcause)
 #endif
     portYIELD_FROM_ISR(woken);
 }
+
+#if defined(NEON_FX1_POLLED_IRQ)
+extern size_t xCriticalNesting;
+extern BaseType_t vPortCallOnISRStack(BaseType_t (*function)(void));
+
+static uint32_t poll_active;
+static NEON_FX1_IRQ_PollStats_t poll_stats;
+static uint32_t poll_caller;
+
+/* Timer reload là một cờ duy nhất: hỏi trễ vài ms thì số tick phải bù lấy từ mcycle. */
+static BaseType_t poll_tick(void)
+{
+    BaseType_t woken = pdFALSE;
+    FX1_TRACE('t');
+    (void)fx1_tick_timer_ack();
+    const uint32_t now = (uint32_t)fx1_mtime();
+    const uint32_t late = now - (tick_due + TICK_CYCLES / 2u);
+    if ((int32_t)late > 0 && late > poll_stats.max_late_cycles) {
+        poll_stats.max_late_cycles = late;
+        poll_stats.max_late_caller = poll_caller;
+        const char *name = pcTaskGetName(NULL); /* chép: task có thể bị xoá trước lần đọc */
+        for (uint32_t i = 0; i < sizeof(poll_stats.max_late_task); ++i) poll_stats.max_late_task[i] = name[i];
+    }
+    while ((int32_t)(now - tick_due) >= 0) {
+        tick_due += TICK_CYCLES;
+        if (xTaskIncrementTick() != pdFALSE) woken = pdTRUE;
+    }
+    return woken;
+}
+
+static BaseType_t poll_service(void)
+{
+    BaseType_t woken = pdFALSE;
+    uint32_t pending;
+    irq_count = 0;
+    while ((pending = fx1_read_mip() & (FX1_MIE_MTIE | FX1_MIE_MEIE)) != 0u) {
+        if ((pending & FX1_MIE_MTIE) != 0u && poll_tick() != pdFALSE) woken = pdTRUE;
+        if ((pending & FX1_MIE_MEIE) != 0u && plic_dispatch() != pdFALSE) woken = pdTRUE;
+    }
+    return woken;
+}
+
+/* Như một ngắt đến đúng chỗ này. Không làm gì trong critical section (đếm lồng của port, hoặc MIE do
+ * SDK_IRQ_EnterCritical() tắt), trong handler, và trước khi scheduler chạy (xCriticalNesting khởi đầu khác 0). */
+void NEON_FX1_IRQ_Poll(void)
+{
+    uint32_t mstatus;
+    if (poll_active != 0u || xCriticalNesting != 0u) return;
+    __asm__ volatile("csrr %0, mstatus" : "=r"(mstatus));
+    if ((mstatus & FX1_MSTATUS_MIE) == 0u) return;
+    poll_active = 1u;
+    poll_caller = (uint32_t)(uintptr_t)__builtin_return_address(0);
+    const BaseType_t woken = vPortCallOnISRStack(poll_service);
+    poll_active = 0u;
+    if (woken != pdFALSE) vPortYieldPolled(); /* không phải portYIELD(): macro đó lại hỏi ngắt, đệ quy khi ngắt dồn dập */
+}
+
+void NEON_FX1_IRQ_GetPollStats(NEON_FX1_IRQ_PollStats_t *stats)
+{
+    taskENTER_CRITICAL();
+    *stats = poll_stats;
+    poll_stats.max_late_cycles = 0u;
+    taskEXIT_CRITICAL();
+}
+#endif /* NEON_FX1_POLLED_IRQ */
 
 void freertos_risc_v_application_exception_handler(uint32_t mcause)
 {
@@ -202,7 +308,13 @@ void vApplicationIdleHook(void)
 {
 #if defined(NEON_FX1_IDLE_SPIN)
     idle_spin();
+#elif defined(NEON_FX1_POLLED_IRQ)
+    FX1_TRACE('z');
+    while ((fx1_read_mip() & (FX1_MIE_MTIE | FX1_MIE_MEIE)) == 0u) {
+    }
+    NEON_FX1_IRQ_Poll();
 #else
+    FX1_TRACE('z');
     fx1_wfi();
 #endif
 }

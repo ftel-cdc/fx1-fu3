@@ -16,6 +16,11 @@ target_link_libraries(neon_mdf_mbedtls PUBLIC neon_mdf_kconfig)
 target_link_libraries(neon_mdf_mbedtls PRIVATE neon_mdf::net)
 # Upstream code is compiled as released.
 target_compile_options(neon_mdf_mbedtls PRIVATE -w)
+# FX1 dual-core CPU: FreeRTOS polls for interrupts, also at the entry of every function built with -pg (a handshake
+# computes for long without a FreeRTOS call).
+if(NEON_MDF_FX1_POLLED_IRQ)
+  target_compile_options(neon_mdf_mbedtls PRIVATE -pg)
+endif()
 
 # lwIP's altcp TLS layer (lwip/altcp_tls.h), ported to mbedTLS 3.6, serves raw API users (lwIP
 # MQTT/HTTP clients) in both modes: bare metal, or FreeRTOS inside the tcpip thread / under

@@ -104,6 +104,9 @@ function(neon_mdf_add_freertos TARGET_NAME CONFIG_DIR)
 
   add_subdirectory(${NEON_MDF_PATH}/rtos/FreeRTOS-Kernel ${CMAKE_BINARY_DIR}/FreeRTOS-Kernel)
 
+  if(NEON_MDF_FX1_POLLED_IRQ)
+    target_sources(freertos_kernel_port PRIVATE ${NEON_MDF_PATH}/rtos/port/fx1/neon_freertos_fx1_polled.S)
+  endif()
   if(_family STREQUAL "FX1")
     # Đặt archive BSP sau kernel để resolve libc kể cả khi app không gọi memset.
     target_link_libraries(freertos_kernel PUBLIC ${NEON_MDF_DEVICE_TARGET})

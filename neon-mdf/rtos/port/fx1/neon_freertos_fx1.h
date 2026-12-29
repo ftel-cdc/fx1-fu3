@@ -25,4 +25,16 @@ BaseType_t NEON_FX1_IRQ_Unregister(uint32_t source,
                                   NEON_FX1_IRQ_Handler handler, void *user);
 void NEON_FX1_RTOS_Assert(const char *file, int line) __attribute__((noreturn));
 
+/* CPU hai nhân trên FPGA: không ngắt nào được nhận, port tự hỏi cờ ngắt (neon_freertos_fx1.c). Đoạn tính lâu hơn vài
+ * trăm micro giây mà không gọi FreeRTOS đặt NEON_FX1_IRQ_POLL_POINT() (fx1_fw.h) trong vòng lặp. */
+#if defined(NEON_FX1_POLLED_IRQ)
+/* Lần hỏi trễ nhất từ lần đọc trước: số chu kỳ sau khi tick đến hạn, địa chỉ gọi và task đang chạy lúc đó. */
+typedef struct {
+    uint32_t max_late_cycles;
+    uint32_t max_late_caller;
+    char max_late_task[configMAX_TASK_NAME_LEN];
+} NEON_FX1_IRQ_PollStats_t;
+void NEON_FX1_IRQ_GetPollStats(NEON_FX1_IRQ_PollStats_t *stats);
+#endif
+
 #endif

@@ -414,3 +414,30 @@ PC: `tools/fx1_fpga/tests/run_test.sh`.
 (compiler): SRTP, AES-GCM và UDP mỗi gói chạy từ ISRAM, SHA-256 phần mềm ra khỏi ISRAM. ISP CH0 có thể ra 1280x720
 (`CONFIG_CAM_STREAM_ISP_720P`). Theo dõi ứng dụng đang chạy mà không dừng nó:
 `fx1_fpga_uart.py watch [--seconds N] [--key K] [--until T] [--log F]`. Cả ba mới build và kiểm trên PC.
+
+### 9.5 PDI `profile3_ddr4_2912`: Profile 3, 80 MHz, CPU có cache (2026-12-29)
+
+PDI `/home/shared/fx1_fpga/runs/profile3_ddr4_2912/m_fpt_fx1_camera_board_top.pdi` (fx1_v2_fpga `dev` `974a757`: D-cache của CPU trong block RAM). Bản
+`profile3_ddr4_2812` cùng ngày chạy như nhau với firmware. Khác bản 2512: `clk_sys` 80 MHz (CPU, bus, ISP, NPU; H.264, camera và DDR4 giữ nguyên), CPU
+cache DDR4 từ `0xB0000000`. Log boot không in hai điều này; probe in `uart_divisor` (43: 80 MHz, 54: 100 MHz) và `cached_region`.
+
+| | |
+|---|---|
+| Target | `FX1_FPGA_CAM_DUAL` với `-DNEON_MDF_FX1_SYS_MHZ=80` |
+| FCAM lên App FPT, có box | preset `FCAM_FPT_NPU_DUAL80` (720p) |
+| Kiểm PDI mới từng bước, không cần cloud | preset `FCAM_PDI_CHECK_DUAL80`, khoảng 80 s; gửi lưu lượng mạng tới bo trong lúc chạy |
+
+- **Đúng clock mới chạy.** Ảnh build cho clock khác dừng ngay lúc khởi động với mã `0xC1`. Loader và `fx1_fpga_uart.py` tự nhận ra clock khi đổi baud.
+- **CPU không được nhận ngắt.** CPU hai nhân của các PDI 2212, 2512, 2812, 2912 treo hẳn khi nhận ngắt lúc đang truy cập bus; chỉ nạp lại PDI mới chạy tiếp.
+  Target này vì vậy bật `NEON_MDF_FX1_POLLED_IRQ`: FreeRTOS tự hỏi cờ ngắt khi ra khỏi critical section, sau mỗi lần nhường CPU và lúc rảnh, rồi gọi đúng
+  handler cũ. API không đổi. Khi có PDI sửa CPU: build với `OFF`; `tools/fx1_fpga/probe/fx1_irq_hang.c` cho biết CPU đã hết lỗi chưa.
+- **Đoạn tính lâu phải có điểm hỏi.** Task tính quá vài trăm micro giây mà không gọi FreeRTOS thì giữ luôn CPU, kể cả với task ưu tiên cao hơn. Đặt
+  `NEON_FX1_IRQ_POLL_POINT()` trong vòng lặp, hoặc build cả thư viện với `-pg` (đã làm cho mbedTLS, `neon_npu_yolo`, `neon_overlay`).
+  `NEON_FX1_IRQ_GetPollStats()` cho lần hỏi trễ nhất và task gây ra; FCAM in ở `poll_late_us`. Thư viện 3A dựng sẵn giữ CPU 20–25 ms mỗi lần chạy, nên
+  FCAM build 3A từ nguồn với `-pg` trên target này.
+- `fx1_irq_enable()` báo lỗi lúc biên dịch trên target này.
+- **ISP 720p** cần camera 15 khung/s (`IMX274_TIMING_MODE=2`): ở 80 MHz, với 30 và cả 20 khung/s, cứ hai khung thì một khung bị ISP cắt. `cam_isp.c` từ
+  chối build tổ hợp sai; FCAM tự chọn.
+- **Không đặt buffer DMA vào SYSRAM khi NPU chạy.** Ảnh trên target này không dùng SYSRAM lúc chạy nên nhìn như còn trống 4 MiB. Nhưng khi NPU, ISP hoặc
+  encoder dùng nó song song với DDR, encoder H.264 chậm rồi hết giờ chờ, và bus chậm mãi tới khi nạp lại PDI.
+- **Sau khi nạp PDI, monitor cần khoảng 65 s** mới trả `CAMERA READY` (thử camera, tính CRC một khung 3 MB). Chờ 120 s rồi hãy coi là lỗi.

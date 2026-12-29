@@ -139,6 +139,22 @@ void fx1_exit(int code) __attribute__((noreturn));
 /* Fail with `code` unless `condition` holds; prints `what`. */
 void fx1_check(int condition, uint32_t code, const char* what);
 
+/* Flight recorder for a CPU that stops for good (-DNEON_FX1_TRACE): one character per event straight into the UART's
+ * transmit FIFO, no waiting (keep it below about 5000 events/s). The UART sends the FIFO without the CPU, so the last
+ * characters on the console are the last events. */
+#if defined(NEON_FX1_TRACE) && defined(FX1_PLATFORM_FPGA)
+#define FX1_TRACE(c) fx1_write32(FX1_UART_BASE + FX1_UART_16550_THR_OFF, (uint8_t)(c))
+#else
+#define FX1_TRACE(c) ((void)0)
+#endif
+
+#if defined(FX1_PLATFORM_FPGA)
+/* Start-up code, before main(): fails when the image was built for another clk_sys than this PDI has
+ * (FX1_FPGA_SYS_MHZ), told by the UART divisor of the resident firmware. */
+void fx1_fpga_check_clock(void);
+#define FX1_FAIL_CLOCK 0xC1u
+#endif
+
 /* ---- time and CLINT -------------------------------------------------------
  * fx1_mtime/fx1_rdtime count at FX1_MTIME_HZ: CLINT mtime / the time CSR, or
  * mcycle where the platform has neither (FPGA). The CLINT calls do nothing
@@ -214,10 +230,15 @@ uint32_t fx1_trap_dispatch(uint32_t mcause, uint32_t mepc, uint32_t mtval);
 #define FX1_MIE_MEIE (1u << FX1_IRQ_M_EXT)
 #define FX1_MSTATUS_MIE (1u << 3)
 
+#if defined(NEON_FX1_POLLED_IRQ)
+void fx1_irq_enable(uint32_t mie_bits)
+    __attribute__((error("the CPU of this image stops for good when it takes an interrupt: NEON_FX1_IRQ_POLL_POINT()")));
+#else
 static inline void fx1_irq_enable(uint32_t mie_bits)
 {
     __asm__ volatile("csrs mie, %0" ::"r"(mie_bits));
 }
+#endif
 static inline void fx1_irq_disable(uint32_t mie_bits)
 {
     __asm__ volatile("csrc mie, %0" ::"r"(mie_bits));
@@ -247,6 +268,21 @@ static inline void fx1_wfi(void)
 {
     __asm__ volatile("wfi");
 }
+
+/* FPGA images with the dual-core CPU (NEON_FX1_POLLED_IRQ, cmake NEON_MDF_FX1_POLLED_IRQ): the CPU takes no interrupt,
+ * FreeRTOS asks for pending ones (rtos/port/fx1/neon_freertos_fx1.c). Code that computes or waits for longer than some
+ * hundred microseconds without a FreeRTOS call puts this into its loop; elsewhere it is empty. Task level only: a handler
+ * and other tasks may run right here, as with a real interrupt. Without FreeRTOS it does nothing. */
+#if defined(NEON_FX1_POLLED_IRQ)
+void NEON_FX1_IRQ_Poll(void);
+#define NEON_FX1_IRQ_POLL_POINT()                                              \
+    do {                                                                       \
+        if ((fx1_read_mip() & (FX1_MIE_MTIE | FX1_MIE_MEIE)) != 0u)            \
+            NEON_FX1_IRQ_Poll();                                               \
+    } while (0)
+#else
+#define NEON_FX1_IRQ_POLL_POINT() ((void)0)
+#endif
 
 #ifdef __cplusplus
 }

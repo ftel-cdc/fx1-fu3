@@ -15,7 +15,9 @@
  * Memories: SYSRAM and DDR4, and the ISRAM above the loader.
  *
  * Protocol (115200 8N1, set by the monitor; all words little endian):
- *   loader -> host  "FX1 LOADER READY\r\n"
+ *   loader -> host  "FX1 LOADER UART divisor <8 hex digits>\r\n" (the monitor's:
+ *                   tells the host clk_sys, for "FX1S"), then
+ *                   "FX1 LOADER READY\r\n"
  *   host -> loader  "FX1L" address size entry crc32       (crc32: IEEE, zlib)
  *   loader -> host  "OK\r\n" | "ERR range\r\n" | "ERR exec mcause=<cause> at
  *                   <entry>\r\n" (a two-instruction routine placed at the
@@ -85,6 +87,7 @@ static const struct loader_region s_regions[] = {
 
 static uint32_t s_crc_table[4][256];
 static uint32_t s_divisor;
+static uint32_t s_monitor_divisor;
 
 /* li a0, 42; ret */
 static const uint32_t s_probe_code[2] = {0x02A00513u, 0x00008067u};
@@ -216,11 +219,22 @@ static void set_divisor(uint32_t divisor)
     s_divisor = divisor;
 }
 
+/* The divisor as the monitor left it: it depends on clk_sys, which the loader does not have to be built for. */
+static uint32_t get_divisor(void)
+{
+    wait_tx_empty();
+    reg_write(FX1_UART_BASE + FX1_UART_16550_LCR_OFF, FX1_UART_16550_LCR_DLAB | FX1_UART_16550_LCR_8N1);
+    uint32_t divisor = reg_read(FX1_UART_BASE + FX1_UART_16550_THR_OFF) & 0xFFu;
+    divisor |= (reg_read(FX1_UART_BASE + FX1_UART_16550_DLM_OFF) & 0xFFu) << 8;
+    reg_write(FX1_UART_BASE + FX1_UART_16550_LCR_OFF, FX1_UART_16550_LCR_8N1);
+    return divisor != 0u ? divisor : FX1_FPGA_UART_MONITOR_DIVISOR;
+}
+
 /* The monitor's rate for whatever runs next, once the host had time to follow. */
 static void restore_speed(void)
 {
-    if (s_divisor != FX1_FPGA_UART_MONITOR_DIVISOR) {
-        set_divisor(FX1_FPGA_UART_MONITOR_DIVISOR);
+    if (s_divisor != s_monitor_divisor) {
+        set_divisor(s_monitor_divisor);
         delay_cycles(LOADER_SPEED_SETTLE_CYCLES);
     }
 }
@@ -352,12 +366,15 @@ static uint32_t load_blob(void)
 
 uint32_t fx1_loader_main(void)
 {
-    s_divisor = FX1_FPGA_UART_MONITOR_DIVISOR;
+    s_monitor_divisor = get_divisor();
+    s_divisor = s_monitor_divisor;
     crc32_init();
+    put_text("\r\nFX1 LOADER UART divisor ");
+    put_hex(s_monitor_divisor);
     put_text("\r\nFX1 LOADER READY\r\n");
 
     for (;;) {
-        int fast = s_divisor != FX1_FPGA_UART_MONITOR_DIVISOR;
+        int fast = s_divisor != s_monitor_divisor;
         uint32_t magic = get_magic(fast ? LOADER_SPEED_TIMEOUT_CYCLES : LOADER_HEADER_TIMEOUT_CYCLES);
         if (magic == LOADER_MAGIC) {
             break;

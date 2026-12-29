@@ -1,6 +1,6 @@
 /* Host build of the stage-2 loader's protocol (Source/fpga/fx1_fpga_loader.c, compiled unchanged through run_test.sh's
  * copy with the register, cycle and fence primitives replaced): UART on a pseudo terminal, DDR4 as mapped memory at the
- * board's addresses. Usage: loader_host <pty path file>. */
+ * board's addresses. Usage: loader_host <pty path file> <damaged byte or 0> <the monitor's UART divisor>. */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <poll.h>
@@ -14,6 +14,7 @@
 
 static int pty;
 static unsigned bytes_in, damage_at;
+static uint32_t lcr, divisor;
 
 uint32_t host_cycles(void) {
     struct timespec now;
@@ -30,6 +31,9 @@ uint32_t host_reg_read(uint32_t address) {
         }
         return lsr;
     }
+    if ((lcr & FX1_UART_16550_LCR_DLAB) != 0u) {
+        return address == FX1_UART_BASE + FX1_UART_16550_DLM_OFF ? divisor >> 8 : divisor & 0xFFu;
+    }
     unsigned char byte = 0;
     if (read(pty, &byte, 1) != 1) {
         exit(3);
@@ -42,7 +46,6 @@ uint32_t host_reg_read(uint32_t address) {
 }
 
 void host_reg_write(uint32_t address, uint32_t value) {
-    static uint32_t lcr;
     if (address == FX1_UART_BASE + FX1_UART_16550_LCR_OFF) {
         lcr = value;
     } else if ((lcr & FX1_UART_16550_LCR_DLAB) == 0u && address == FX1_UART_BASE + FX1_UART_16550_THR_OFF) {
@@ -51,6 +54,7 @@ void host_reg_write(uint32_t address, uint32_t value) {
             exit(3);
         }
     } else if (address == FX1_UART_BASE + FX1_UART_16550_THR_OFF) {
+        divisor = value;
         fprintf(stderr, "divisor %u\n", value);
     }
 }
@@ -67,11 +71,12 @@ void fx1_loader_start_image(uint32_t entry) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3 || mmap((void *)0xA0000000ul, 0x20000000u, PROT_READ | PROT_WRITE,
+    if (argc != 4 || mmap((void *)0xA0000000ul, 0x20000000u, PROT_READ | PROT_WRITE,
                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0) == MAP_FAILED) {
         return 2;
     }
     damage_at = (unsigned)atoi(argv[2]);
+    divisor = (uint32_t)atoi(argv[3]);
     pty = posix_openpt(O_RDWR | O_NOCTTY);
     grantpt(pty);
     unlockpt(pty);

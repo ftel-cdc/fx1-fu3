@@ -223,6 +223,22 @@ void fx1_exit(int code)
     fx1_fail((uint32_t)code);
 }
 
+#if defined(FX1_PLATFORM_FPGA)
+void fx1_fpga_check_clock(void)
+{
+    while ((fx1_read32(FX1_UART_BASE + FX1_UART_16550_LSR_OFF) & FX1_UART_16550_LSR_TEMT) == 0u) {
+    }
+    fx1_write32(FX1_UART_BASE + FX1_UART_16550_LCR_OFF, FX1_UART_16550_LCR_DLAB | FX1_UART_16550_LCR_8N1);
+    const uint32_t divisor = fx1_read32(FX1_UART_BASE + FX1_UART_16550_THR_OFF) & 0xFFu;
+    fx1_write32(FX1_UART_BASE + FX1_UART_16550_LCR_OFF, FX1_UART_16550_LCR_8N1);
+    /* Only the other known clock fails: any other value says nothing about it. */
+    if (divisor == FX1_FPGA_UART_OTHER_DIVISOR) {
+        fx1_log_hex("image for another clk_sys, UART divisor", divisor);
+        fx1_fail(FX1_FAIL_CLOCK);
+    }
+}
+#endif
+
 void fx1_check(int condition, uint32_t code, const char* what)
 {
     if (condition) return;
@@ -526,6 +542,13 @@ void fx1_tick_timer_stop(void)
 {
 }
 #endif /* FX1_HAS_TICK_TIMER */
+
+#if defined(NEON_FX1_POLLED_IRQ)
+/* Programs without FreeRTOS: nothing to run (the port has the real one). */
+__attribute__((weak)) void NEON_FX1_IRQ_Poll(void)
+{
+}
+#endif
 
 /* ---- VP sim-control test lines -------------------------------------------- */
 #if FX1_HAS_SIM_CTRL

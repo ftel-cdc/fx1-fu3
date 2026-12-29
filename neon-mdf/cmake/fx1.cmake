@@ -76,6 +76,12 @@ else()
   set(_fx1_march rv32imafc_zicsr_zifencei)
   set(_fx1_mabi ilp32f)
 endif()
+# clk_sys of the FPGA image: 80 MHz on camera Profile 3 PDIs built with PROFILE3_DUAL_SYS_MHZ=80 (the probe measures it;
+# an image built for the other clock stops at start-up).
+if(NEON_MDF_TARGET MATCHES "^FX1_FPGA")
+  set(NEON_MDF_FX1_SYS_MHZ 100 CACHE STRING "FX1 FPGA targets: clk_sys of the PDI in MHz (100 or 80)")
+  list(APPEND _fx1_platform_defs FX1_FPGA_SYS_MHZ=${NEON_MDF_FX1_SYS_MHZ})
+endif()
 list(TRANSFORM _fx1_platform_defs PREPEND "-D" OUTPUT_VARIABLE _fx1_platform_flags)
 # NEON_MDF_FX1_LINKER_DEFINES (optional, set by the application before including project.cmake): extra macros for
 # the linker script only, e.g. FX1_FPGA_FAST_TLS_PK_IN_WINDOW (Source/gcc/fx1_fpga_fast.ld.inc).
@@ -102,6 +108,19 @@ target_include_directories(neon_mdf_device_FX1 PUBLIC "${_fx1_root}/Include" "${
 target_compile_definitions(neon_mdf_device_FX1 PUBLIC FX1 NEON_MDF_ARCH_RISCV ${_fx1_platform_defs})
 target_compile_options(neon_mdf_device_FX1 PUBLIC
   -march=${_fx1_march} -mabi=${_fx1_mabi} -mcmodel=medany -fno-builtin ${_fx1_extra_flags})
+# The dual-core CPU (PDIs profile1_dualcpu_ddr4_2212, profile3_ddr4_2512, _2812 and _2912) stops for good when it takes an
+# interrupt while bus accesses are under way: FreeRTOS asks for pending interrupts instead
+# (rtos/port/fx1/neon_freertos_fx1.c). OFF for a PDI whose CPU is fixed; tools/fx1_fpga/probe/fx1_irq_hang.c tells.
+if(NEON_MDF_TARGET MATCHES "^FX1_FPGA")
+  set(_fx1_polled_irq OFF)
+  if(NEON_MDF_TARGET STREQUAL "FX1_FPGA_CAM_DUAL")
+    set(_fx1_polled_irq ON)
+  endif()
+  option(NEON_MDF_FX1_POLLED_IRQ "FX1 FPGA dual-core CPU: FreeRTOS polls for interrupts, the CPU takes none" ${_fx1_polled_irq})
+  if(NEON_MDF_FX1_POLLED_IRQ)
+    target_compile_definitions(neon_mdf_device_FX1 PUBLIC NEON_FX1_POLLED_IRQ)
+  endif()
+endif()
 target_link_options(neon_mdf_device_FX1 PUBLIC
   -march=${_fx1_march} -mabi=${_fx1_mabi} -mcmodel=medany
   -nostartfiles "LINKER:-u,_start")

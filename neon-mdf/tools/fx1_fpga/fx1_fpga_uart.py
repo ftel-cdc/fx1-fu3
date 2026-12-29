@@ -57,8 +57,9 @@ LOADER_CHUNK_BYTES = 1024
 LOADER_MAGIC_SPEED = b'FX1S'
 LOADER_MAGIC_BLOB = b'FX1B'
 LOADER_BLOB_BLOCK_BYTES = 4096
-UART_CLOCK_HZ = 100_000_000
 MONITOR_BAUD = 115200
+UART_CLOCK_STEP_HZ = 10_000_000
+UART_CLOCK_HZ = 100_000_000  # clk_sys of a loader that does not print the monitor's divisor
 
 
 def crc16_xmodem(data):
@@ -133,6 +134,8 @@ class Console:
         self.log = log
         self.text = b''
         self.time_scan = 0
+        self.clock_started = None
+        self.clock_stopped = None
 
     def read(self, seconds, until=None, silence=0.0):
         """Collect output for `seconds`, until a marker (a str or a tuple of str) appears, or until `silence` seconds
@@ -160,6 +163,7 @@ class Console:
                 self.log.write(chunk)
                 self.log.flush()
             self.answer_time()
+            self.time_clock()
             if any(marker.encode() in self.text[start_len:] for marker in markers):
                 break
         return self.text[start_len:]
@@ -171,6 +175,23 @@ class Console:
             self.time_scan = found + len(TIME_REQUEST)
             self.port.write(b'T%d\r' % int(time.time()))
             self.port.flush()
+
+    def time_clock(self):
+        """The probe marks a number of mcycle counts (`P clock_start`, `P clock_stop <cycles>`): the time between the
+        marks gives clk_sys, which nothing on the board can measure itself."""
+        now = time.monotonic()
+        if self.clock_started is None:
+            if b'P clock_start\r\n' in self.text:
+                self.clock_started = now
+        elif self.clock_stopped is None and b'P clock_stop' in self.text:
+            self.clock_stopped = now
+        if self.clock_stopped:
+            count = re.search(rb'P clock_stop (\d+)\s', self.text)
+            if count:
+                elapsed = self.clock_stopped - self.clock_started
+                print(f'[fx1_fpga] clk_sys {int(count.group(1)) / elapsed / 1e6:.2f} MHz '
+                      f'({count.group(1).decode()} cycles in {elapsed:.3f} s)')
+                self.clock_started, self.clock_stopped = float('inf'), 0.0  # once
 
     def command(self, line, seconds=1.5, until='eth> '):
         self.port.write(line.encode() + b'\r')
@@ -262,10 +283,18 @@ def load_blobs(blobs):
     return loaded
 
 
-def loader_speed(console, baud):
+def loader_clock(text):
+    """clk_sys of the board: the loader prints the divisor the monitor uses for 115200 Bd (54: 100 MHz, 43: 80 MHz)."""
+    found = re.search(rb'FX1 LOADER UART divisor ([0-9a-f]{8})', text)
+    if found is None:
+        return UART_CLOCK_HZ
+    return round(int(found.group(1), 16) * 16 * MONITOR_BAUD / UART_CLOCK_STEP_HZ) * UART_CLOCK_STEP_HZ
+
+
+def loader_speed(console, baud, clock):
     """Move the loader and the port to `baud` ("FX1S"); stays at the monitor's rate when that does not work."""
-    divisor = max(1, round(UART_CLOCK_HZ / 16 / baud))
-    actual = round(UART_CLOCK_HZ / 16 / divisor)
+    divisor = max(1, round(clock / 16 / baud))
+    actual = round(clock / 16 / divisor)
     console.port.write(LOADER_MAGIC_SPEED + struct.pack('<I', divisor))
     console.port.flush()
     if b'OK\r\n' not in console.read(3.0, ('OK\r\n', 'ERR')):
@@ -325,12 +354,15 @@ def loader_send_blob(console, path, address, data):
 
 def loader_send(console, address, image, entry, blobs=(), baud=MONITOR_BAUD):
     """Stage-2 loader protocol (fx1_fpga_loader.c); 0 when the loader starts the image."""
-    if b'FX1 LOADER READY' not in console.read(5.0, 'FX1 LOADER READY'):
+    greeting = console.read(5.0, 'FX1 LOADER READY')
+    if b'FX1 LOADER READY' not in greeting:
         print('[fx1_fpga] the stage-2 loader did not start', file=sys.stderr)
         return 3
+    clock = loader_clock(greeting)
+    print(f'[fx1_fpga] clk_sys {clock // 1_000_000} MHz')
     console.read(0.2)
     try:
-        while baud > MONITOR_BAUD and not loader_speed(console, baud):
+        while baud > MONITOR_BAUD and not loader_speed(console, baud, clock):
             baud //= 2  # which rates work depends on the board's USB-UART bridge and cable
         for path, blob_address, data in blobs:
             status = loader_send_blob(console, path, blob_address, data)
@@ -470,7 +502,7 @@ def main():
                                  'already holds it (repeatable)')
     run_parser.add_argument('--load-baud', type=int, default=MONITOR_BAUD,
                             help='baud rate of the stage-2 loader while it receives (default %(default)s; '
-                                 '100 MHz / 16 / n: 1250000, 781250, ...); applications keep 115200')
+                                 'clk_sys / 16 / n: 1250000, 625000, ...); applications keep 115200')
     run_parser.add_argument('--until', default='FX1 APP EXIT', help='stop capturing at this text')
     run_parser.add_argument('--timeout-s', type=float, default=600.0)
     run_parser.add_argument('--stop-after-s', type=float, default=0.0,

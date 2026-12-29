@@ -6,7 +6,7 @@
  * one "P <name> <values>" line per measurement and returns 0x00005555 to the
  * monitor when every expected property holds, else (failures << 16) | 0x3333.
  *
- * Checks: CPU CSRs; SYSRAM size, DDR4, ISRAM usage of the monitor; which
+ * Checks: clk_sys (UART divisor of the resident firmware, and two marks timed by the host); CPU CSRs; SYSRAM size, DDR4, ISRAM usage of the monitor; which
  * addresses execute (end of the 200 KiB window, ISRAM above the monitor,
  * outside the window); fetch/load speed; FU3 timer (register dump, counting
  * direction, period, interrupt on MTIP, ack); FU3 PLIC (register dump,
@@ -24,6 +24,8 @@
 
 #define UART_BASE 0x040E0000u
 #define UART_THR 0x00u
+#define UART_DLM 0x04u
+#define UART_LCR 0x0Cu
 #define UART_LSR 0x14u
 
 #define SYSRAM_BASE 0xC0000000u
@@ -189,6 +191,31 @@ void probe_trap(uint32_t mcause, uint32_t mepc, uint32_t mtval)
     REG(TIMER_BASE + TIMER_IER) = 0u;
     REG(PLIC_BASE + PLIC_ENABLE) = 0u;
     probe_exit(0xEEEE3333u);
+}
+
+/*
+ * clk_sys: 100 MHz, or 80 MHz on camera Profile 3 PDIs built with PROFILE3_DUAL_SYS_MHZ=80. Nothing on the chip tells
+ * (mcycle, the timer and the UART all run on it), so: the divisor the resident firmware gave the UART for 115200 Bd
+ * (54 or 43), and two marks CLOCK_MARK_CYCLES apart that the host times (fx1_fpga_uart.py prints the frequency).
+ */
+#define CLOCK_MARK_CYCLES 300000000u
+static void wait_tx_empty(void)
+{
+    while ((REG(UART_BASE + UART_LSR) & 0x40u) == 0u) {
+    }
+}
+
+static void probe_clock(void)
+{
+    wait_tx_empty();
+    REG(UART_BASE + UART_LCR) = 0x83u; /* DLAB: THR and IER become the divisor latch */
+    const uint32_t divisor = (REG(UART_BASE + UART_THR) & 0xFFu) | ((REG(UART_BASE + UART_DLM) & 0xFFu) << 8);
+    REG(UART_BASE + UART_LCR) = 0x03u;
+    line_dec("uart_divisor", divisor);
+    put_text("P clock_start\n");
+    wait_tx_empty();
+    delay_cycles(CLOCK_MARK_CYCLES);
+    line_dec("clock_stop", CLOCK_MARK_CYCLES);
 }
 
 static void probe_cpu(void)
@@ -756,7 +783,7 @@ static void probe_cache(void)
     REG(TIMER_BASE + TIMER_IER) = 0u;
     REG(TIMER_BASE + TIMER_STATUS) = 0xFu;
     line_dec("wfi_10ms_mcycles", slept);
-    expect(slept > 990000u && slept < 1010000u, "mcycle counts at 100 MHz through wfi");
+    expect(slept > 990000u && slept < 1010000u, "mcycle keeps counting through wfi (1 000 000 timer clocks)");
 }
 
 /* NEO NPU of camera Profile 2/3 (fx1_v2_fpga camera_bringup/PROFILE_3_DUAL.md): identity registers and one 1 KiB copy
@@ -821,6 +848,7 @@ static void probe_npu(void)
 uint32_t probe_main(void)
 {
     put_text("\nFX1 PROBE start\n");
+    probe_clock();
     probe_cpu();
     probe_memories();
     probe_exec();
@@ -831,7 +859,6 @@ uint32_t probe_main(void)
     probe_plic();
     line_dec("failures", s_failures);
     put_text(s_failures == 0u ? "FX1 PROBE PASS\n" : "FX1 PROBE FAIL\n");
-    while ((REG(UART_BASE + UART_LSR) & 0x40u) == 0u) {
-    }
+    wait_tx_empty();
     return s_failures == 0u ? 0x00005555u : ((s_failures << 16) | 0x3333u);
 }

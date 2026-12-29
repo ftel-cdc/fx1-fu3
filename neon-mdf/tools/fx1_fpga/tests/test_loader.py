@@ -16,13 +16,14 @@ image = bytes((i * 17 + 5) & 0xFF for i in range(70_000))
 failures = 0
 
 
-def session(name, blobs, baud, damage, expected):
-    """One loader run; `expected` texts must appear on the tool's output, in the loader's log or as the status."""
+def session(name, blobs, baud, damage, expected, divisor=54):
+    """One loader run on a board whose monitor uses `divisor` (54: clk_sys 100 MHz, 43: 80 MHz); `expected` texts must
+    appear on the tool's output, in the loader's log or as the status."""
     global failures
     path = out / 'pty'
     path.unlink(missing_ok=True) if sys.version_info >= (3, 8) else None
     log = open(out / 'loader.log', 'w+')
-    subprocess.run([str(out / 'loader_host'), str(path), str(damage)], stderr=log, check=True, timeout=20)
+    subprocess.run([str(out / 'loader_host'), str(path), str(damage), str(divisor)], stderr=log, check=True, timeout=20)
     console = tool.Console(path.read_text(), tool.MONITOR_BAUD, False, None)
     started = time.monotonic()
     status = tool.loader_send(console, 0xB0000000, image, 0xB0000000, blobs, baud)
@@ -38,6 +39,9 @@ def session(name, blobs, baud, damage, expected):
 session('image only, monitor rate', [], tool.MONITOR_BAUD, 0, ['start b0000000', 'status 0'])
 session('blob and image, fast', [('blob', 0xA5000000, blob)], 1_250_000, 0,
         ['divisor 5\n', 'divisor 54\n', 'start b0000000', 'status 0'])
+session('80 MHz board: same rates, its own divisors', [('blob', 0xA5000000, blob)], 1_250_000, 0,
+        ['divisor 4\n', 'divisor 43\n', 'start b0000000', 'status 0'], divisor=43)
+session('80 MHz board, monitor rate', [], tool.MONITOR_BAUD, 0, ['start b0000000', 'status 0'], divisor=43)
 session('damaged byte is repeated', [('blob', 0xA5000000, blob)], 1_250_000, 150_000, ['start b0000000', 'status 0'])
 session('second blob is found in memory', [('blob', 0xA5000000, blob), ('again', 0xA5000000, blob)], 1_250_000, 0,
         ['start b0000000', 'status 0'])

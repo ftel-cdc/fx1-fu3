@@ -24,7 +24,7 @@
  * Board measurements: tools/fx1_fpga/probe (guide/FX1_FPGA.md).
  *
  * The image has no CLINT (no mtime/mtimecmp, no MSIP), no time CSR, no A
- * extension, no cache and one hart. Time base: mcycle at 100 MHz. Tick: the
+ * extension, no cache and one hart. Time base: mcycle at clk_sys. Tick: the
  * FU3 timer's reload interrupt on MTIP. External interrupts: FU3 PLIC (not the
  * SiFive layout of the VP), Ethernet MAC on ID 6, every other input tied 0.
  */
@@ -52,9 +52,29 @@
 #undef FX1_NUM_HARTS
 #define FX1_NUM_HARTS FX1_U32(1)
 
-/* Time base: mcycle/mcycleh at the 100 MHz system clock (MMCM, board top). */
+/* clk_sys of the image (MMCM, board top): CPU, buses, FU3 timer, UART and Ethernet MAC, on the camera images also the ISP
+ * and the NPU. 100 MHz, but 80 MHz on camera Profile 3 PDIs built with PROFILE3_DUAL_SYS_MHZ=80 (fx1_v2_fpga f449464:
+ * profile3_ddr4_2812). The build sets it (CMake NEON_MDF_FX1_SYS_MHZ). No register tells the clock, only the divisor the
+ * resident firmware gave the UART for 115200 Bd: fx1_fpga_check_clock() compares it at start-up, tools/fx1_fpga/probe
+ * measures the clock. */
+#ifndef FX1_FPGA_SYS_MHZ
+#define FX1_FPGA_SYS_MHZ 100
+#endif
+#if FX1_FPGA_SYS_MHZ == 100
+#define FX1_FPGA_SYS_HZ FX1_U32(100000000)
+#define FX1_FPGA_UART_MONITOR_DIVISOR FX1_U32(54)
+#define FX1_FPGA_UART_OTHER_DIVISOR FX1_U32(43)
+#elif FX1_FPGA_SYS_MHZ == 80
+#define FX1_FPGA_SYS_HZ FX1_U32(80000000)
+#define FX1_FPGA_UART_MONITOR_DIVISOR FX1_U32(43)
+#define FX1_FPGA_UART_OTHER_DIVISOR FX1_U32(54)
+#else
+#error "FX1_FPGA_SYS_MHZ: 100 or 80"
+#endif
+
+/* Time base: mcycle/mcycleh at clk_sys. */
 #undef FX1_MTIME_HZ
-#define FX1_MTIME_HZ FX1_U32(100000000)
+#define FX1_MTIME_HZ FX1_FPGA_SYS_HZ
 
 /* ---- FU3 PLIC (APB, behind the CPU's 0x0C000000 decode) ------------------ */
 /* One context (hart 0 M-mode, MEIP). Source ID n uses bit n-1 of the pending,
@@ -78,7 +98,7 @@
 
 /* ---- FU3 timer (same APB bridge, right after the PLIC window) ----------- */
 #define FX1_TICK_TIMER_BASE FX1_U32(0x0C000200)
-#define FX1_TICK_TIMER_HZ FX1_U32(100000000)
+#define FX1_TICK_TIMER_HZ FX1_FPGA_SYS_HZ
 /* Measured (tools/fx1_fpga/probe, 2026-12-09): the counter counts up at
  * clock / (PSC + 1); with MODE = 1 it restarts from 0 after CNT == LOAD and
  * sets STATUS.OVF, so the period is (PSC + 1) * (LOAD + 1) clocks; MODE = 0
@@ -104,7 +124,7 @@
 
 /* ---- peripherals --------------------------------------------------------- */
 /* 16550-compatible UART0, 32-bit register stride, set to 115200 8N1 by the
- * monitor (divisor 54 at 100 MHz). Its interrupt is not wired. */
+ * monitor (FX1_FPGA_UART_MONITOR_DIVISOR). Its interrupt is not wired. */
 #undef FX1_UART_BASE
 #define FX1_UART_BASE FX1_U32(0x040E0000)
 #define FX1_UART_16550_THR_OFF FX1_U32(0x00)
@@ -113,12 +133,11 @@
 #define FX1_UART_16550_LSR_DR FX1_U32(0x01)
 #define FX1_UART_16550_LSR_THRE FX1_U32(0x20)
 #define FX1_UART_16550_LSR_TEMT FX1_U32(0x40)
-/* Baud rate: divisor latch (LCR bit 7) over THR (low byte) and IER (high byte), 100 MHz / 16 / divisor. */
+/* Baud rate: divisor latch (LCR bit 7) over THR (low byte) and IER (high byte), clk_sys / 16 / divisor; it reads back. */
 #define FX1_UART_16550_DLM_OFF FX1_U32(0x04)
 #define FX1_UART_16550_LCR_OFF FX1_U32(0x0C)
 #define FX1_UART_16550_LCR_DLAB FX1_U32(0x80)
 #define FX1_UART_16550_LCR_8N1 FX1_U32(0x03)
-#define FX1_FPGA_UART_MONITOR_DIVISOR FX1_U32(54) /* 115200 Bd, the resident firmware's setting */
 
 /* FTEL Ethernet MAC CSR (64 KiB aperture of a 1 MiB CFGBUS slot). */
 #undef FX1_ETH_CSR_BASE

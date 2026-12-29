@@ -32,6 +32,9 @@
  * with DMA, chosen when the PDI is built: the DDR4 0xB0000000..0xBFFFFFFF (PROFILE1_DUAL_CACHE=ddr: target
  * FX1_FPGA_CAM_DUAL) or the boot SRAM (boot: the other FX1_FPGA_CAM targets). tools/fx1_fpga/probe tells which.
  *
+ * Profile 3 dual (profile3_ddr4_2812, fx1_v2_fpga 974a757 camera_bringup/PROFILE_3_DUAL.md): Profile 1 dual plus the NEO
+ * NPU. clk_sys may be 80 MHz (FX1_FPGA_SYS_MHZ); H.264, camera and DDR4 clocks do not change. The probe tells both.
+ *
  * Applications run FreeRTOS (tick: FU3 timer) with the MAC, the encoder and
  * the ISP on PLIC sources (rtos/port/fx1/neon_freertos_fx1.c).
  */

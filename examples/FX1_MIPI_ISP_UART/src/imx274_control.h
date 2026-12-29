@@ -11,6 +11,10 @@
 #elif IMX274_TIMING_MODE == 1
 #define IMX274_HMAX 260u
 #define IMX274_VMAX 9231u
+#elif IMX274_TIMING_MODE == 2
+/* Mode 0 with lines twice as long: 15 frames/s, half the pixel rate into the ISP and half its DDR traffic. */
+#define IMX274_HMAX 2160u
+#define IMX274_VMAX 2220u
 #else
 #error Unsupported IMX274_TIMING_MODE
 #endif

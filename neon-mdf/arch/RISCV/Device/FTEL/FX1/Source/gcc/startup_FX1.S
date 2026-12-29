@@ -114,7 +114,8 @@ _start:
     sw      zero, 0(a0)
     addi    a0, a0, 4
     j       1b
-2:  call    main
+2:  call    fx1_fpga_check_clock
+    call    main
     call    fx1_exit
 
 /* void fx1_fpga_return(uint32_t code): back to the monitor, never returns. */
