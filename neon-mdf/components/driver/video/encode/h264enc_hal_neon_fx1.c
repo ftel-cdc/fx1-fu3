@@ -113,7 +113,10 @@ static int neon_mem_zero(void *ctx, uint32_t dma, uint32_t len)
     uint32_t a = neon_cpu_range(nf, dma, len);
     if (!a) return -1;
     while (len && (a & 3u)) { WR8(a, 0); a++; len--; }
-    for (; len >= 4u; len -= 4u, a += 4u) WR32(a, 0u);
+    for (; len >= 4u; len -= 4u, a += 4u) {
+        WR32(a, 0u);
+        if ((a & 0xFFCu) == 0u) NEON_FX1_IRQ_POLL_POINT();   /* 9 MB for 1080p: more than a second */
+    }
     while (len) { WR8(a, 0); a++; len--; }
     return 0;
 }

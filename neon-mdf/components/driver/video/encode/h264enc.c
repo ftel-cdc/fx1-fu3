@@ -14,7 +14,7 @@
 #include "h264enc_workaround.h"
 
 #define IDLE_TIMEOUT_US     100000u     /* BUSY must clear within 100 ms */
-#define PERF_TIMEOUT_US     100000u     /* PERF snapshot within 100 ms */
+#define PERF_TIMEOUT_US       3000u     /* PERF snapshot: microseconds after the completion, and only statistics */
 #define DEFAULT_TIMEOUT_US  2000000u    /* per frame, when cfg.timeout_us = 0 */
 
 static void zero(void *p, uint32_t n)
@@ -293,6 +293,7 @@ int h264enc_start(struct h264enc_ctx *ctx, uint32_t refm_addr)
     barrier(hal);
     ctx->refm = refm_addr;
     ctx->next_index = 0;
+    ctx->perf_lag = 0;
     ctx->state = H264ENC_STATE_RUNNING;
     return H264ENC_OK;
 }
@@ -390,8 +391,11 @@ int h264enc_encode_frame(struct h264enc_ctx *ctx, uint32_t cmb_addr, uint32_t na
 
     /* PERF snapshot of this activation: valid and ordinal == FMCNT - 1.
      * The completion can precede the final deblocking retirement, so
-     * `valid` alone may still show the previous frame. Not fatal. */
-    const uint32_t ordinal = (index + 1u) & 0xFFFFu;
+     * `valid` alone may still show the previous frame. Not fatal.
+     * The PERF block can miss an activation (FX1 FPGA image, NPU on the same
+     * DDR): its ordinal then stays behind until the next sequence. That frame
+     * waits for the time limit; the later ones expect the new ordinal. */
+    const uint32_t ordinal = (index + 1u - ctx->perf_lag) & 0xFFFFu;
     const uint64_t pend = hal->now_us(hal->ctx) + PERF_TIMEOUT_US;
     do {
         const uint32_t perf = rd(hal, H264ENC_REG_PERF_STATUS);
@@ -407,6 +411,8 @@ int h264enc_encode_frame(struct h264enc_ctx *ctx, uint32_t cmb_addr, uint32_t na
         st->perf_status = perf;
         hal->delay_us(hal->ctx, 0);
     } while (hal->now_us(hal->ctx) < pend);
+    if (!st->perf_valid && (st->perf_status & H264ENC_PERF_VALID))
+        ctx->perf_lag = (ctx->perf_lag + ordinal - H264ENC_PERF_ORDINAL(st->perf_status)) & 0xFFFFu;
 
     ctx->next_index = index + 1u;
     if (final || ctx->next_index >= c->frames) ctx->state = H264ENC_STATE_DONE;

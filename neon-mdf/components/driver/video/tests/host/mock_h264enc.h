@@ -33,6 +33,7 @@ typedef struct {
     uint32_t activations;     /* Activations since mock_reset(). */
     uint32_t next_has_header; /* The next chunk starts with the 3 slice header bytes. */
     uint32_t last_chunk_bytes;
+    uint32_t perf_missed;     /* Activations of this sequence missing in the PERF ordinal. */
     uint32_t cmb_log[MOCK_LOG_MAX]; /* CMB register of each activation. */
     uint32_t srst_count;
     uint32_t stop_count;      /* Activations with SCON.STOP (end of stream). */
@@ -51,6 +52,7 @@ typedef struct {
     int32_t error_at;         /* Activation (since mock_reset) that sets STAT.ERROR; -1 none. */
     int32_t hang_at;          /* Activation that never completes; -1 none. */
     uint32_t broken_mask;     /* Bit k: the boundary after sequence activation k is broken (WA1). */
+    int32_t perf_miss_at;     /* Activation that the PERF block does not count; -1 none. */
     /* Stream a bug-free encoder writes (all sequences since mock_reset). */
     uint8_t ideal[MOCK_STREAM_MAX];
     uint32_t ideal_len;

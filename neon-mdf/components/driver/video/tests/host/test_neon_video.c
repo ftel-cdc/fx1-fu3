@@ -704,6 +704,34 @@ static void test_strings(void) {
     CHECK(strcmp(neon_video_error_to_string((neon_video_error_t)99), "unknown error") == 0);
 }
 
+/* The PERF block misses the third activation: only that frame waits for the snapshot's time limit, the later ones and
+ * the next sequence do not. */
+static void test_perf_block_misses_a_frame(void) {
+    neon_video_enc_handle_t henc;
+    neon_video_enc_config_t config;
+    neon_video_enc_frame_order_t order;
+    neon_video_enc_frame_info_t info;
+    uint32_t sequence;
+
+    setup(&henc, &config, 8U, NEON_VIDEO_ENC_GOP_IP_M, NEON_VIDEO_ENC_GOP_IP_N, 1U);
+    mock.perf_miss_at = 2;
+    for (sequence = 0U; sequence < 2U; ++sequence) {
+        CHECK_EQ(neon_video_enc_start(&henc), NEON_OK);
+        while (neon_video_enc_get_next_frame(&henc, &order) == NEON_OK) {
+            const uint32_t missed = (sequence == 0U && order.encode_index == 2U) ? 1U : 0U;
+            const uint64_t start = mock.now_us;
+            CHECK_EQ(neon_video_enc_encode_frame(&henc, slot_addr(order.display_index), out_addr(0U),
+                                                 qcif.output_size_bytes, &info), NEON_OK);
+            CHECK_EQ((info.flags & NEON_VIDEO_ENC_FRAME_FLAG_PERF_VALID) != 0U, missed == 0U);
+            CHECK_EQ(mock.now_us - start >= 3000U, missed != 0U);
+            CHECK(mock.now_us - start < 6000U); /* statistics must not cost a frame */
+            CHECK(missed != 0U || mock.now_us - start < 1000U);
+        }
+    }
+    CHECK(captured_equals_ideal());
+    CHECK_EQ(neon_video_enc_deinit(&henc), NEON_OK);
+}
+
 /*==================================================================================================
 *                                              MAIN
 ==================================================================================================*/
@@ -737,6 +765,7 @@ int main(void) {
     RUN(test_encoder_errors);
     RUN(test_output_errors);
     RUN(test_deinit_delivers_and_trims);
+    RUN(test_perf_block_misses_a_frame);
     RUN(test_decoder_not_supported);
     RUN(test_strings);
     printf("%d checks, %d failures\n", g_checks, g_failures);

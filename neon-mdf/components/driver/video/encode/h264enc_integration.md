@@ -70,7 +70,7 @@ The order is the board-proven one of FX1 `fw/tests/cpu_h264_uart_app.c`. The SIS
 
 Notes on this sequence:
 - The handshake matters because the completion can come before the deblocking retires, so `valid` alone may still describe the previous frame.
-- A missing snapshot is not an error: `st.perf_valid` is then 0.
+- A missing snapshot is not an error: `st.perf_valid` is then 0. The PERF block can miss an activation; its ordinal then stays behind until the next sequence. That frame waits 3 ms, the later ones expect the new ordinal.
 - The only difference from the FX1 firmware is that `SPARA1` is also written before the first activation. It is the same value, and the guide asks for it on every activation.
 
 **Frame order.** `h264enc_next_frame()` gives the encode-order entry: display index, type, and `final`.

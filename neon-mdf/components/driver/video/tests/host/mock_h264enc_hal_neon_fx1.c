@@ -27,6 +27,7 @@ void mock_reset(void) {
     memset(&mock, 0, sizeof(mock));
     mock.error_at = -1;
     mock.hang_at = -1;
+    mock.perf_miss_at = -1;
 }
 
 void mock_dma_event(uint32_t complete, uintptr_t addr, uint32_t bytes, fx1_dma_dir_t dir) {
@@ -148,6 +149,9 @@ static uint32_t mock_reg_rd(void *ctx, uint32_t off) {
                 return s | H264ENC_STAT_BUSY;
             }
             mock.active = 0U;
+            if ((int32_t)mock.activations - 1 == mock.perf_miss_at) {
+                mock.perf_missed++;
+            }
             mock.fmcnt++;
             mock.seq_index++;
             return (mock.fmcnt & 0xFFFFU) | H264ENC_STAT_NORMAL | H264ENC_STAT_BUSY; /* busy until disabled */
@@ -158,7 +162,7 @@ static uint32_t mock_reg_rd(void *ctx, uint32_t off) {
         }
         return s | ((mock.fmcnt > 1U) ? H264ENC_STAT_NORMAL : 0U);
     case H264ENC_REG_PERF_STATUS:
-        return H264ENC_PERF_VALID | (((mock.fmcnt - 1U) & 0xFFFFU) << 16);
+        return H264ENC_PERF_VALID | (((mock.fmcnt - 1U - mock.perf_missed) & 0xFFFFU) << 16);
     case H264ENC_REG_PERF_CYCLES:
         return 100000U + mock.fmcnt;
     case H264ENC_REG_PERF_MEM_WAIT:
@@ -175,6 +179,9 @@ static uint32_t mock_reg_rd(void *ctx, uint32_t off) {
 static void mock_reg_wr(void *ctx, uint32_t off, uint32_t value) {
     (void)ctx;
     mock.regs[(off / 4U) & 15U] = value;
+    if (off == H264ENC_REG_PERF_STATUS) {
+        mock.perf_missed = 0U; /* clears the ordinal */
+    }
     if (off != H264ENC_REG_SCON) {
         return;
     }
@@ -314,4 +321,16 @@ void h264enc_hal_neon_fx1_set_yield(struct h264enc_hal_neon_fx1 *nf, h264enc_neo
     }
     nf->yield = yield;
     nf->yield_ctx = yield_ctx;
+}
+
+/* The mock completes by polling; the test does not configure an interrupt. */
+int h264enc_hal_neon_fx1_set_irq(struct h264enc_hal *hal, struct h264enc_hal_neon_fx1 *nf,
+                                 h264enc_neon_fx1_irq_arm_fn arm, h264enc_neon_fx1_irq_wait_fn wait, void *irq_ctx) {
+    if (hal == NULL || nf == NULL || (arm == NULL) != (wait == NULL)) {
+        return -1;
+    }
+    nf->irq_arm = arm;
+    nf->irq_wait = wait;
+    nf->irq_ctx = irq_ctx;
+    return 0;
 }

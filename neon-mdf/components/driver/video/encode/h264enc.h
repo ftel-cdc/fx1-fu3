@@ -160,6 +160,7 @@ struct h264enc_ctx {
     uint32_t refm;          /* REFM DMA address of the running sequence */
     uint32_t next_index;    /* activation index of the next encode_frame call */
     uint32_t last_stat;     /* STAT seen last (diagnosis) */
+    uint32_t perf_lag;      /* activations of the running sequence that the PERF block did not count */
     struct h264enc_gop_iter gop;   /* cache for h264enc_frame_info() */
     struct h264enc_frame_info gop_last;
     uint32_t gop_last_valid;
